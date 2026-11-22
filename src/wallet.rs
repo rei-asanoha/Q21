@@ -237,6 +237,26 @@ pub struct Wallet {
 /// Most name transactions a wallet remembers ([`Wallet::record_name_tx`]).
 pub const MAX_NAME_TXS: usize = 64;
 
+#[cfg(test)]
+thread_local! {
+    /// Walks of [`Wallet::spendable`] made on this thread: the tests count
+    /// how often a send reads the wallet's coins.
+    pub(crate) static SPENDABLE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Sorts coins the way a selection takes them: the largest first, the
+/// outpoint breaking ties (see [`Wallet::select_coins_among`]). Coins
+/// already in this order are sorted again in a single pass: a send sorts
+/// its coins once, and each pass of its fee then finds them in order.
+pub fn largest_first(coins: &mut [(OutPoint, TxOut, u32)]) {
+    coins.sort_by(|a, b| {
+        b.1.value
+            .units()
+            .cmp(&a.1.value.units())
+            .then(a.0.cmp(&b.0))
+    });
+}
+
 /// Wipes the seed when the wallet is dropped.
 ///
 /// Does not protect against an adversary who reads the process memory while
@@ -1317,6 +1337,8 @@ impl Wallet {
     /// explanation. This method therefore returns only what is true;
     /// [`Wallet::frozen_amount`] says what is missing and why.
     pub fn spendable(&self, utxo: &UtxoSet, height: u64) -> Vec<(OutPoint, TxOut, u32)> {
+        #[cfg(test)]
+        SPENDABLE_WALKS.with(|n| n.set(n.get() + 1));
         let one_time = self.scheme.is_one_time();
         let mut v = Vec::new();
         for (h, index) in &self.known {
@@ -1597,8 +1619,33 @@ impl Wallet {
         avoid: &dyn Fn(&OutPoint) -> bool,
         pending: &[(OutPoint, TxOut)],
     ) -> Result<(Vec<(OutPoint, TxOut, u32)>, u64), WalletError> {
-        let mut available = self.spendable(utxo, height);
-        available.retain(|e| !avoid(&e.0) && !self.locked.contains(&e.0));
+        self.select_coins_among(&self.spendable(utxo, height), needed, avoid, pending)
+    }
+
+    /// [`Self::select_coins_avoiding`] among `spendable`, what
+    /// [`Self::spendable`] returned for the output set at hand.
+    ///
+    /// # Why the coins are read once (0.6.3)
+    ///
+    /// [`Self::spendable`] walks every address of the wallet, and a send read
+    /// them all again for each pass of its fee and once more for the spend
+    /// itself: up to six walks, under the node's lock. On a wallet of ten
+    /// thousand coins they held that lock some thirty milliseconds a send,
+    /// and the explorer of the same node waited behind them. A send now
+    /// reads its coins once and chooses among them for every pass.
+    #[allow(clippy::type_complexity)]
+    pub fn select_coins_among(
+        &self,
+        spendable: &[(OutPoint, TxOut, u32)],
+        needed: u64,
+        avoid: &dyn Fn(&OutPoint) -> bool,
+        pending: &[(OutPoint, TxOut)],
+    ) -> Result<(Vec<(OutPoint, TxOut, u32)>, u64), WalletError> {
+        let mut available: Vec<(OutPoint, TxOut, u32)> = spendable
+            .iter()
+            .filter(|e| !avoid(&e.0) && !self.locked.contains(&e.0))
+            .copied()
+            .collect();
         // --- The largest coins first (0.4.7).
         //
         // The order was the outpoint's: arbitrary as to value. After a load
@@ -1607,12 +1654,7 @@ impl Wallet {
         // transaction too heavy for any block. Largest first pays with the
         // fewest coins, hence the smallest fee; the outpoint keeps the order
         // deterministic at equal value.
-        available.sort_by(|a, b| {
-            b.1.value
-                .units()
-                .cmp(&a.1.value.units())
-                .then(a.0.cmp(&b.0))
-        });
+        largest_first(&mut available);
         let mut pending_coins: Vec<(OutPoint, TxOut, u32)> = Vec::new();
         let one_time_scheme = self.scheme.is_one_time();
         for (o, output) in pending {
@@ -1826,6 +1868,22 @@ impl Wallet {
         avoid: &dyn Fn(&OutPoint) -> bool,
         pending: &[(OutPoint, TxOut)],
     ) -> Result<PreparedSpend, WalletError> {
+        let spendable = self.spendable(utxo, height);
+        self.prepare_spend_among(&spendable, height, destinations, fee, avoid, pending)
+    }
+
+    /// [`Self::prepare_spend_avoiding`] among `spendable`, what
+    /// [`Self::spendable`] returned at `height` (see
+    /// [`Self::select_coins_among`]).
+    pub fn prepare_spend_among(
+        &mut self,
+        spendable: &[(OutPoint, TxOut, u32)],
+        height: u64,
+        destinations: &[(Address, Amount)],
+        fee: Amount,
+        avoid: &dyn Fn(&OutPoint) -> bool,
+        pending: &[(OutPoint, TxOut)],
+    ) -> Result<PreparedSpend, WalletError> {
         if destinations.is_empty() {
             return Err(WalletError::ZeroAmount);
         }
@@ -1868,7 +1926,7 @@ impl Wallet {
             .checked_add(fee.units())
             .filter(|t| *t <= crate::consensus::MAX_SUPPLY)
             .ok_or(WalletError::AmountOutOfRange)?;
-        let (chosen, total) = self.select_coins_avoiding(utxo, height, needed, avoid, pending)?;
+        let (chosen, total) = self.select_coins_among(spendable, needed, avoid, pending)?;
 
         let mut outputs: Vec<TxOut> = destinations
             .iter()

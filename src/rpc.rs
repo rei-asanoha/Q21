@@ -296,11 +296,13 @@ struct FeeEstimate {
 ///
 /// The rate is the median of the pending transactions, never below the relay
 /// floor; the fee never goes below [`DEFAULT_FEE`]. A higher fee can require
-/// one more coin, hence a few passes; the last one is checked.
+/// one more coin, hence a few passes; the last one is checked. Every pass
+/// chooses among `coins`, what [`Wallet::spendable`] returned for the
+/// output set at hand: read once, not once a pass.
 fn automatic_fee(
     g: &Wallet,
-    c: &crate::chain::Chain,
     m: &crate::mempool::Mempool,
+    coins: &[(crate::tx::OutPoint, crate::tx::TxOut, u32)],
     total_out: u64,
     n_destinations: u64,
     pending: &[(crate::tx::OutPoint, crate::tx::TxOut)],
@@ -313,8 +315,7 @@ fn automatic_fee(
             .checked_add(fee)
             .filter(|t| *t <= MAX_SUPPLY)
             .ok_or(crate::wallet::WalletError::AmountOutOfRange)?;
-        let (chosen, total) =
-            g.select_coins_avoiding(&c.utxo, c.height(), needed, &|o| m.spends(o), pending)?;
+        let (chosen, total) = g.select_coins_among(coins, needed, &|o| m.spends(o), pending)?;
         let n = chosen.len() as u64;
         let change = total - needed;
         // The recipients, plus the change if there is any.
@@ -345,8 +346,7 @@ fn automatic_fee(
         .checked_add(fee)
         .filter(|t| *t <= MAX_SUPPLY)
         .ok_or(crate::wallet::WalletError::AmountOutOfRange)?;
-    let (chosen, total) =
-        g.select_coins_avoiding(&c.utxo, c.height(), needed, &|o| m.spends(o), pending)?;
+    let (chosen, total) = g.select_coins_among(coins, needed, &|o| m.spends(o), pending)?;
     let n = chosen.len() as u64;
     let n_outputs = n_destinations + 1;
     let base_size = 8 + n * 48 + n_outputs * 41;
@@ -6211,7 +6211,11 @@ impl RpcContext {
         // wallet's own pending sends.
         let (estimate, pending_count) = self.node.with_chain_and_mempool(|c, m| {
             let pending = own_pending_coins(&g, c, m);
-            (automatic_fee(&g, c, m, units, 1, &pending), m.len() as u64)
+            let coins = g.spendable(&c.utxo, c.height());
+            (
+                automatic_fee(&g, m, &coins, units, 1, &pending),
+                m.len() as u64,
+            )
         });
         let FeeEstimate {
             fee,
@@ -6976,6 +6980,12 @@ impl RpcContext {
                 }
             }
             let pending = own_pending_coins(g, c, m);
+            // The wallet's coins, read once for every pass of the fee and for
+            // the spend: each read walks all its addresses, under this lock
+            // (see `Wallet::select_coins_among`). Sorted once as the passes
+            // take them, each pass finds them in order.
+            let mut coins = g.spendable(&c.utxo, c.height());
+            crate::wallet::largest_first(&mut coins);
             let fee = match fee {
                 Some(f) => Ok(f),
                 None => {
@@ -6984,14 +6994,14 @@ impl RpcContext {
                         .try_fold(0u64, |a, (_, v)| a.checked_add(v.units()))
                         .ok_or(crate::wallet::WalletError::AmountOutOfRange);
                     total_out.and_then(|t| {
-                        automatic_fee(g, c, m, t, destinations.len() as u64, &pending)
+                        automatic_fee(g, m, &coins, t, destinations.len() as u64, &pending)
                             .map(|e| e.fee)
                     })
                 }
             };
             let r = fee.and_then(|fee| {
-                g.prepare_spend_avoiding(
-                    &c.utxo,
+                g.prepare_spend_among(
+                    &coins,
                     c.height(),
                     destinations,
                     Amount::from_units(fee),
@@ -7011,8 +7021,7 @@ impl RpcContext {
             // and after the block it was refused for lack of funds.
             if let Err(crate::wallet::WalletError::InsufficientFunds { requested, .. }) = &r {
                 let mine = |o: &crate::tx::TxOut| g.owns_output(o);
-                let free: u64 = g
-                    .spendable(&c.utxo, c.height())
+                let free: u64 = coins
                     .iter()
                     .filter(|(o, _, _)| !m.spends(o))
                     .map(|(_, t, _)| t.value.units())
@@ -7023,7 +7032,8 @@ impl RpcContext {
                     .map(|(_, t)| t.value.units())
                     .sum();
                 if free.saturating_add(change) >= *requested
-                    && g.select_coins(&c.utxo, c.height(), *requested).is_ok()
+                    && g.select_coins_among(&coins, *requested, &|_| false, &[])
+                        .is_ok()
                 {
                     return Err(None);
                 }
@@ -9761,6 +9771,117 @@ mod tests {
             units.contains(&100_000) && units.contains(&200_000),
             "both requested amounts must appear among the outputs: {units:?}"
         );
+    }
+
+    /// A send reads the wallet's coins once, under the node's lock, whatever
+    /// the passes of its fee. Each read walks every address of the wallet:
+    /// up to 0.6.2 a send read them once per pass and once more for the
+    /// spend, and on a wallet of ten thousand coins the explorer of the
+    /// same node waited behind those walks at every send.
+    #[test]
+    fn a_send_reads_the_wallet_coins_once() {
+        use crate::wallet::SPENDABLE_WALKS;
+        let c = context_with_funds();
+        let to = Wallet::from_seed([0x13; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        for (method, params) in [
+            (
+                "sendtoaddress",
+                format!(r#"{{"address":"{to}","units":150000}}"#),
+            ),
+            (
+                "sendmany",
+                format!(
+                    r#"{{"destinations":[{{"address":"{to}","units":110000}},{{"address":"{to}","units":120000}}]}}"#
+                ),
+            ),
+        ] {
+            SPENDABLE_WALKS.with(|n| n.set(0));
+            call_ok(&c, method, &params);
+            assert_eq!(
+                SPENDABLE_WALKS.with(|n| n.get()),
+                1,
+                "{method} walked the wallet's addresses more than once"
+            );
+        }
+    }
+
+    /// The explorer answers while a send of the same node writes the
+    /// wallet's pending payments, and the send is answered only once they
+    /// are written.
+    ///
+    /// The write is held here until the explorer has answered, as a slow
+    /// disk would hold it. Up to 0.6.2 it ran under the node's lock: every
+    /// call of the explorer, `getinfo` included, waited for the disk at each
+    /// send of the wallet.
+    #[test]
+    fn the_explorer_answers_while_a_send_writes_its_pending_payments() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let c = Arc::new(context_with_funds());
+        let (started, writing) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let (started, released) = (Mutex::new(started), Mutex::new(released));
+        c.node.with_mempool(|m| {
+            m.set_local_sink(Box::new(move |_| {
+                let _ = started.lock().unwrap().send(());
+                // Never longer than this, whatever happens to the test.
+                let _ = released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30));
+            }))
+        });
+        let to = Wallet::from_seed([0x14; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let sender = {
+            let c = c.clone();
+            std::thread::spawn(move || {
+                call(
+                    &c,
+                    "sendtoaddress",
+                    &format!(r#"{{"address":"{to}","units":150000}}"#),
+                )
+            })
+        };
+        writing
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the send reaches the write of its pending payments");
+        let (answered, answers) = mpsc::channel();
+        let reader = {
+            let c = c.clone();
+            std::thread::spawn(move || {
+                for method in ["getinfo", "getmempool", "getsupply"] {
+                    let r = call(&c, method, "{}");
+                    let _ = answered.send((method, r.get("error").is_none()));
+                }
+            })
+        };
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            match answers.recv_timeout(Duration::from_secs(5)) {
+                Ok(a) => got.push(a),
+                Err(_) => break,
+            }
+        }
+        let sent_early = sender.is_finished();
+        // Let the write go before any assertion: a failing test must not
+        // leave the send hanging.
+        let _ = release.send(());
+        reader.join().unwrap();
+        let r = sender.join().unwrap();
+        assert_eq!(
+            got,
+            vec![("getinfo", true), ("getmempool", true), ("getsupply", true)],
+            "the explorer waited for the wallet's write"
+        );
+        assert!(
+            !sent_early,
+            "the send was answered before its pending payments were written"
+        );
+        assert!(r.get("result").is_some(), "the send: {}", r.encode());
     }
 
     #[cfg(feature = "mldsa")]

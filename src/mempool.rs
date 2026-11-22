@@ -39,7 +39,9 @@ use crate::sig::SchemeId;
 use crate::tx::{OutPoint, Transaction, TxOut};
 use crate::utxo::{UtxoEntry, UtxoSet, UtxoView};
 use crate::validate::{self, ValidationError};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 /// Maximum size of the mempool, in serialized bytes.
 ///
@@ -347,6 +349,84 @@ impl UtxoView for MempoolView<'_> {
 /// accepted (see [`Mempool::set_local_sink`]).
 pub type LocalSink = Box<dyn Fn(&[Transaction]) + Send + Sync>;
 
+/// The sink, and the last state of the wallet's pending transactions it
+/// wrote.
+///
+/// States are numbered under the node's lock, in the order the pool reached
+/// them, and written outside it: two sends finishing together may reach
+/// the disk in the other order. A state older than the one written is not
+/// written over it: the file would lose the newer payment, though its
+/// sender was told it was safe. The newer state holds the older one's
+/// payments, or they left the pool since.
+struct LocalWriter {
+    sink: LocalSink,
+    written: Mutex<u64>,
+}
+
+impl LocalWriter {
+    fn write(&self, state: u64, txs: &[Transaction]) {
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if *written >= state {
+            return;
+        }
+        (self.sink)(txs);
+        *written = state;
+    }
+}
+
+type AfterUnlock = Box<dyn FnOnce()>;
+
+thread_local! {
+    /// The writes queued by this thread while it holds the node's lock, run
+    /// once the lock is let go. `None`: not under the lock, a write runs at
+    /// once.
+    static AFTER_UNLOCK: RefCell<Option<Vec<AfterUnlock>>> = const { RefCell::new(None) };
+}
+
+/// Runs `write` once the node's lock is let go if this thread holds it
+/// through [`writing_after_unlock`], at once otherwise.
+fn after_unlock(write: AfterUnlock) {
+    let queued = AFTER_UNLOCK.with(|q| match q.borrow_mut().as_mut() {
+        Some(jobs) => {
+            jobs.push(write);
+            None
+        }
+        None => Some(write),
+    });
+    if let Some(write) = queued {
+        write();
+    }
+}
+
+/// Runs `locked`, which takes the node's lock and lets it go before it
+/// returns; the wallet's pending transactions it handed to the sink are
+/// written after, on this thread, before this returns.
+///
+/// # The defect this closes (0.6.3)
+///
+/// They were written under the lock: the whole file, every pending payment
+/// of the wallet with its signatures, synced to the disk, at each send. The
+/// explorer of the same node, a block arriving, a peer asking: everything
+/// waited for the disk. A caller still returns only once the file holds its
+/// payment, as before: a send is answered "accepted" when a crash can no
+/// longer forget it.
+pub fn writing_after_unlock<R>(locked: impl FnOnce() -> R) -> R {
+    /// Puts back what the thread had queued before, and runs what was queued
+    /// since, even if `locked` unwinds.
+    struct Writes(Option<Vec<AfterUnlock>>);
+    impl Drop for Writes {
+        fn drop(&mut self) {
+            let jobs =
+                AFTER_UNLOCK.with(|q| std::mem::replace(&mut *q.borrow_mut(), self.0.take()));
+            for write in jobs.into_iter().flatten() {
+                write();
+            }
+        }
+    }
+    let _writes = Writes(AFTER_UNLOCK.with(|q| q.borrow_mut().replace(Vec::new())));
+    locked()
+}
+
 #[derive(Default)]
 pub struct Mempool {
     /// Called with the wallet's own pending transactions, parents first,
@@ -355,7 +435,13 @@ pub struct Mempool {
     /// after a send forgot a payment already broadcast — the wallet showed
     /// its coins free again, and a second payment could confirm beside the
     /// first (challenge after campaign 14, C5-1).
-    local_sink: Option<LocalSink>,
+    ///
+    /// Under the node's lock, the write waits until the lock is let go: see
+    /// [`writing_after_unlock`].
+    local_sink: Option<Arc<LocalWriter>>,
+    /// States of the wallet's pending transactions handed to the sink so far
+    /// (see [`LocalWriter`]).
+    local_states: u64,
     entries: HashMap<Hash256, MempoolEntry>,
     /// Outputs committed by the mempool: detects double spends.
     committed: HashMap<OutPoint, Hash256>,
@@ -727,9 +813,7 @@ impl Mempool {
     ) -> Result<Hash256, MempoolError> {
         let accepted = self.accept_with(tx, utxo, network, height, true, false);
         if accepted.is_ok() {
-            if let Some(sink) = &self.local_sink {
-                sink(&self.ordered_local_transactions());
-            }
+            self.hand_to_sink();
         }
         accepted
     }
@@ -737,7 +821,23 @@ impl Mempool {
     /// Sets where the wallet's own pending transactions are written each
     /// time one is accepted.
     pub fn set_local_sink(&mut self, sink: LocalSink) {
-        self.local_sink = Some(sink);
+        self.local_sink = Some(Arc::new(LocalWriter {
+            sink,
+            written: Mutex::new(0),
+        }));
+    }
+
+    /// Hands the wallet's own pending transactions, as they stand now, to
+    /// the sink: at once, or, under the node's lock, as soon as the lock is
+    /// let go (see [`writing_after_unlock`]).
+    fn hand_to_sink(&mut self) {
+        let Some(writer) = self.local_sink.clone() else {
+            return;
+        };
+        self.local_states += 1;
+        let state = self.local_states;
+        let txs = self.ordered_local_transactions();
+        after_unlock(Box::new(move || writer.write(state, &txs)));
     }
 
     /// The wallet's own pending transactions, parents before children.
@@ -1254,9 +1354,7 @@ impl Mempool {
         // A payment of this wallet that a reorganization put back is pending
         // again: on disk again, like one just sent (D2-1).
         if own_back {
-            if let Some(sink) = &self.local_sink {
-                sink(&self.ordered_local_transactions());
-            }
+            self.hand_to_sink();
         }
         back
     }
@@ -3012,6 +3110,50 @@ mod tests_chains {
             .is_err());
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(m.ordered_local_transactions().len(), 2);
+    }
+
+    /// Under the node's lock, the wallet's pending payments are written once
+    /// the lock is let go, and before the caller gets the answer back.
+    #[test]
+    fn a_local_payment_is_written_once_the_lock_is_let_go() {
+        use std::sync::{Arc, Mutex};
+        let (mut single, _, c) = two_wallets();
+        let lock = Mutex::new(Mempool::new());
+        let seen: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        lock.lock().unwrap().set_local_sink(Box::new(move |txs| {
+            s.lock().unwrap().push(txs.len());
+        }));
+        let first = spend_with_pending(&mut single, &c, &lock.lock().unwrap(), 1_000);
+        let accepted = writing_after_unlock(|| {
+            let mut m = lock.lock().unwrap();
+            let r = m.accept_local(&first, &c.utxo, NETWORK, c.height());
+            assert!(seen.lock().unwrap().is_empty(), "written under the lock");
+            r
+        });
+        assert!(accepted.is_ok());
+        assert_eq!(*seen.lock().unwrap(), vec![1], "not written once let go");
+    }
+
+    /// A state of the wallet's pending payments older than the one written
+    /// is never written over it: two sends finishing together may reach the
+    /// disk in the other order.
+    #[test]
+    fn an_older_state_of_the_pending_payments_is_not_written_over_a_newer_one() {
+        use std::sync::{Arc, Mutex};
+        let (mut single, _, c) = two_wallets();
+        let tx = spend_with_pending(&mut single, &c, &Mempool::new(), 1_000);
+        let seen: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let writer = LocalWriter {
+            sink: Box::new(move |txs| s.lock().unwrap().push(txs.len())),
+            written: Mutex::new(0),
+        };
+        // The second state holds two payments, the first one only.
+        writer.write(2, &[tx.clone(), tx.clone()]);
+        writer.write(1, std::slice::from_ref(&tx));
+        writer.write(3, &[tx.clone(), tx.clone(), tx]);
+        assert_eq!(*seen.lock().unwrap(), vec![2, 3]);
     }
 
     /// At a full pool, a child never makes room by evicting the very parent it

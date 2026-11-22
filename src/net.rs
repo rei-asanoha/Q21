@@ -4264,9 +4264,14 @@ impl Node {
         f(&mut g.chain)
     }
 
+    /// Runs `f` with exclusive access to the mempool. What it hands to the
+    /// wallet's file of pending payments is written once the lock is let
+    /// go, before this returns: see [`crate::mempool::writing_after_unlock`].
     pub fn with_mempool<R>(&self, f: impl FnOnce(&mut Mempool) -> R) -> R {
-        let mut g = self.shared.lock().unwrap();
-        f(&mut g.mempool)
+        crate::mempool::writing_after_unlock(|| {
+            let mut g = self.shared.lock().unwrap();
+            f(&mut g.mempool)
+        })
     }
 
     /// Runs `f` with exclusive access to the chain **and** the mempool.
@@ -4274,14 +4279,19 @@ impl Node {
     /// Both live under the same lock. Calling `with_chain` inside
     /// `with_mempool` — or the reverse — would take it twice and freeze the
     /// node on the spot. Any operation that needs both goes through here.
+    ///
+    /// As [`Self::with_mempool`], the wallet's file of pending payments is
+    /// written once the lock is let go.
     pub fn with_chain_and_mempool<R>(&self, f: impl FnOnce(&mut Chain, &mut Mempool) -> R) -> R {
-        let mut g = self.shared.lock().unwrap();
-        let Shared {
-            ref mut chain,
-            ref mut mempool,
-            ..
-        } = *g;
-        f(chain, mempool)
+        crate::mempool::writing_after_unlock(|| {
+            let mut g = self.shared.lock().unwrap();
+            let Shared {
+                ref mut chain,
+                ref mut mempool,
+                ..
+            } = *g;
+            f(chain, mempool)
+        })
     }
 
     pub fn shutdown(&self) {
