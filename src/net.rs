@@ -358,6 +358,75 @@ impl FrameBudget {
 pub const INBOUND_ARRIVALS_PER_GROUP: usize = 6;
 pub const INBOUND_ARRIVALS_WINDOW: Duration = Duration::from_secs(60);
 
+/// The reason an entry point gives, in a `reject` for the command `version`,
+/// just before it closes an inbound connection it has no room for: its
+/// address group has all its [`INBOUND_PER_GROUP`] slots. The refused node
+/// can then say why, where it saw only a closed connection: the fifth node of
+/// a household waited forever, and nothing told its holder (testnet, 0.6.2).
+///
+/// Every node since 0.4.0 reads a `reject` and ignores it, before the
+/// handshake as after it: nothing changes in the protocol, the protection
+/// stays the same, and an older node simply learns nothing.
+pub const REFUSED_GROUP_FULL: &str = "group-full";
+/// Its address group arrived too often: see [`INBOUND_ARRIVALS_PER_GROUP`].
+pub const REFUSED_GROUP_ARRIVALS: &str = "group-arrivals";
+/// No inbound slot is free, and none could be made.
+pub const REFUSED_FULL: &str = "full";
+/// How long the refusal an entry point explained is remembered, for the
+/// status.
+pub const REFUSAL_MEMORY: Duration = Duration::from_secs(600);
+
+/// The log reason of a refusal for a group that has all its slots.
+const GROUP_SLOTS_TAKEN: &str = "its address group already has all its slots";
+
+/// A refusal code this version knows, as its constant; `None` otherwise.
+fn refusal_code(reason: &str) -> Option<&'static str> {
+    match reason {
+        REFUSED_GROUP_FULL => Some(REFUSED_GROUP_FULL),
+        REFUSED_GROUP_ARRIVALS => Some(REFUSED_GROUP_ARRIVALS),
+        REFUSED_FULL => Some(REFUSED_FULL),
+        _ => None,
+    }
+}
+
+/// What a refusal code means, for the log and `q21 diagnostic`; `None` for a
+/// code this version does not know.
+pub fn refusal_explanation(code: &str) -> Option<String> {
+    match refusal_code(code)? {
+        REFUSED_GROUP_FULL => Some(format!(
+            "too many nodes from your network are already connected to it (at most \
+             {INBOUND_PER_GROUP} per home connection)"
+        )),
+        REFUSED_GROUP_ARRIVALS => Some(
+            "too many connections from your network within the last minute: it takes them \
+             again a minute later"
+                .to_string(),
+        ),
+        _ => Some("it has no free slot for a new connection".to_string()),
+    }
+}
+
+/// Tells a refused caller why, in one `reject` frame, then closes. Never
+/// waits: a few dozen bytes on a fresh socket, written once without blocking,
+/// and lost if they do not fit — a caller that reads nothing does not hold
+/// the accept loop. What the caller already sent is read first, so that the
+/// close is an ordinary one and the frame is not cut short by a reset.
+fn send_refusal(stream: TcpStream, magic: [u8; 4], code: &str) {
+    use std::io::Write;
+    let frame = Message::Reject {
+        command: "version".to_string(),
+        reason: code.to_string(),
+    }
+    .frame(magic);
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let _ = (&stream).write(&frame);
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let mut sink = [0u8; 1024];
+    let _ = (&stream).read(&mut sink);
+}
+
 /// A group whose callers hung up this many times within their first minute,
 /// within [`INBOUND_REDIAL_WINDOW`], redials: its seats lose the newcomer's
 /// first-minute grace. A seat kept young by hanging up and calling again
@@ -2250,6 +2319,10 @@ struct Shared {
     /// When each inbound address group last arrived, within the window of
     /// [`INBOUND_ARRIVALS_PER_GROUP`].
     inbound_arrivals: HashMap<NetGroup, Vec<Instant>>,
+    /// The last entry point that explained its refusal of our connection,
+    /// and when, by code ([`REFUSED_GROUP_FULL`] and the others): three
+    /// entries at most.
+    entry_refusals: HashMap<&'static str, (SocketAddr, Instant)>,
     /// Hang-ups of callers within their first minute, by address group,
     /// within [`INBOUND_REDIAL_WINDOW`]. See [`INBOUND_REDIALS`].
     inbound_hangups: HashMap<NetGroup, Vec<Instant>>,
@@ -2667,6 +2740,7 @@ impl Node {
                 reach_kept_at: HashMap::new(),
                 reach_deferred: HashMap::new(),
                 inbound_arrivals: HashMap::new(),
+                entry_refusals: HashMap::new(),
                 inbound_hangups: HashMap::new(),
                 addr_from_inbound: HashMap::new(),
                 reach_bucket: TokenBucket {
@@ -3629,7 +3703,7 @@ impl Node {
                 .filter(|p| inbound_group(p.addr) == Some(gr))
                 .count();
             if same >= INBOUND_PER_GROUP {
-                return InboundDecision::Refuse("its address group already has all its slots");
+                return InboundDecision::Refuse(GROUP_SLOTS_TAKEN);
             }
         }
         let inbound = g.peers.values().filter(|p| !p.outbound).count();
@@ -4217,28 +4291,63 @@ impl Node {
                 match stream {
                     Ok(s) => {
                         let address = s.peer_addr().ok();
-                        if !node.note_arrival(address) {
-                            report_rejection(address, "its address group arrived too often");
-                            continue;
-                        }
-                        match node.inbound_decision(address) {
-                            InboundDecision::Refuse(reason) => {
-                                report_rejection(address, reason);
-                                continue;
-                            }
-                            InboundDecision::Evict(id) => {
-                                node.stats.inbound_evicted.fetch_add(1, Ordering::Relaxed);
-                                node.disconnect(id);
-                            }
-                            InboundDecision::Admit => {}
-                        }
-                        node.start_peer(s, false);
+                        node.accept_inbound(s, address);
                     }
                     Err(_) => break,
                 }
             }
         });
         Ok(local)
+    }
+
+    /// Admits an inbound connection from `address`, or refuses it, saying
+    /// why to the log and to the caller ([`REFUSED_GROUP_FULL`]).
+    fn accept_inbound(&self, s: TcpStream, address: Option<SocketAddr>) {
+        if !self.note_arrival(address) {
+            report_rejection(address, "its address group arrived too often");
+            send_refusal(s, self.magic, REFUSED_GROUP_ARRIVALS);
+            return;
+        }
+        match self.inbound_decision(address) {
+            InboundDecision::Refuse(reason) => {
+                report_rejection(address, reason);
+                let code = if reason == GROUP_SLOTS_TAKEN {
+                    REFUSED_GROUP_FULL
+                } else {
+                    REFUSED_FULL
+                };
+                send_refusal(s, self.magic, code);
+                return;
+            }
+            InboundDecision::Evict(id) => {
+                self.stats.inbound_evicted.fetch_add(1, Ordering::Relaxed);
+                self.disconnect(id);
+            }
+            InboundDecision::Admit => {}
+        }
+        self.start_peer(s, false);
+    }
+
+    /// The entry point that last explained, within [`REFUSAL_MEMORY`], that
+    /// it refused our connection for `code` ([`REFUSED_GROUP_FULL`] and the
+    /// others).
+    pub fn entry_refusal(&self, code: &str) -> Option<SocketAddr> {
+        let g = self.shared.lock().unwrap();
+        g.entry_refusals
+            .get(code)
+            .filter(|(_, at)| at.elapsed() < REFUSAL_MEMORY)
+            .map(|(a, _)| *a)
+    }
+
+    /// Why `addr` last refused our connection, within [`REFUSAL_MEMORY`], if
+    /// it said so.
+    pub fn refusal_from(&self, addr: SocketAddr) -> Option<&'static str> {
+        let g = self.shared.lock().unwrap();
+        g.entry_refusals
+            .iter()
+            .filter(|(_, (a, at))| *a == addr && at.elapsed() < REFUSAL_MEMORY)
+            .max_by_key(|(_, (_, at))| *at)
+            .map(|(code, _)| *code)
     }
 
     /// Connects to a peer and starts the handshake.
@@ -6174,7 +6283,33 @@ impl Node {
                         }
                     }
                 }
-                Message::Reject { .. } => {}
+                // An entry point we called says why it does not take us.
+                // Read from a peer we dialed only, before its handshake: the
+                // explanation of a refusal, nothing more.
+                Message::Reject {
+                    ref command,
+                    ref reason,
+                } => {
+                    let dialed = g
+                        .peers
+                        .get(&id)
+                        .filter(|p| p.outbound && !handshaked)
+                        .map(|p| p.addr);
+                    if let (Some(addr), Some(code), "version") =
+                        (dialed, refusal_code(reason), command.as_str())
+                    {
+                        let told = g
+                            .entry_refusals
+                            .get(code)
+                            .is_some_and(|(a, at)| *a == addr && at.elapsed() < REFUSAL_MEMORY);
+                        g.entry_refusals.insert(code, (addr, Instant::now()));
+                        if !told {
+                            if let Some(why) = refusal_explanation(code) {
+                                eprintln!("  entry point {addr} refused this connection: {why}");
+                            }
+                        }
+                    }
+                }
 
                 // --- Where name owners can be reached (protocol 6).
                 //
@@ -8772,6 +8907,112 @@ mod tests {
         let neighbor: SocketAddr = "198.51.100.7:40000".parse().unwrap();
         assert_eq!(a.inbound_rejection(Some(neighbor)), None);
         a.shutdown();
+    }
+
+    /// The household's fifth node learns why, not only the entry point's
+    /// log: the entry point sends the reason before it closes, and the node
+    /// it refused records it — while the entry point gives no seat away.
+    /// The same for a group that arrived too often.
+    #[test]
+    fn a_refused_household_node_is_told_why() {
+        let entry = node();
+        let household =
+            |k: u16| -> SocketAddr { format!("203.0.113.45:{}", 40000 + k).parse().unwrap() };
+        for k in 0..INBOUND_PER_GROUP as u16 {
+            fake_peer(&entry, 300 + u64::from(k), household(k), false);
+        }
+        let wait = |n: &Node, addr: SocketAddr, code: &str| {
+            let t = Instant::now();
+            while n.refusal_from(addr) != Some(refusal_code(code).unwrap()) {
+                assert!(
+                    t.elapsed() < Duration::from_secs(10),
+                    "the refused node was not told: {code}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // As the listening loop does, for a connection from that household.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let at = listener.local_addr().unwrap();
+        let fifth = node();
+        fifth.connect(at).expect("connect");
+        let (s, _) = listener.accept().expect("accept");
+        entry.accept_inbound(s, Some(household(99)));
+        assert_eq!(entry.peer_count(), INBOUND_PER_GROUP, "a seat was given");
+        wait(&fifth, at, REFUSED_GROUP_FULL);
+        assert_eq!(fifth.entry_refusal(REFUSED_GROUP_FULL), Some(at));
+        assert_eq!(fifth.entry_refusal(REFUSED_FULL), None);
+        let t = Instant::now();
+        while fifth.peer_count() > 0 {
+            assert!(t.elapsed() < Duration::from_secs(10), "not closed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let why = refusal_explanation(REFUSED_GROUP_FULL).unwrap();
+        assert!(why.contains(&format!("at most {INBOUND_PER_GROUP} per home connection")));
+
+        // Another household, arriving too often within the minute.
+        let other =
+            |k: u16| -> SocketAddr { format!("198.51.100.7:{}", 40000 + k).parse().unwrap() };
+        for k in 0..INBOUND_ARRIVALS_PER_GROUP as u16 {
+            assert!(entry.note_arrival(Some(other(k))));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let at = listener.local_addr().unwrap();
+        let caller = node();
+        caller.connect(at).expect("connect");
+        let (s, _) = listener.accept().expect("accept");
+        entry.accept_inbound(s, Some(other(99)));
+        assert_eq!(entry.peer_count(), INBOUND_PER_GROUP, "a seat was given");
+        wait(&caller, at, REFUSED_GROUP_ARRIVALS);
+        assert_eq!(caller.entry_refusal(REFUSED_GROUP_FULL), None);
+        for n in [&entry, &fifth, &caller] {
+            n.shutdown();
+        }
+    }
+
+    /// A refusal is read only from a node this one dialed, before its
+    /// handshake, and only for a code it knows: an inbound peer, or one
+    /// already handshaked, cannot make this node say it was turned away.
+    #[test]
+    fn a_refusal_is_read_only_from_an_entry_point_being_called() {
+        let n = node();
+        let addr: SocketAddr = "203.0.113.9:21121".parse().unwrap();
+        let reject = |code: &str| Message::Reject {
+            command: "version".to_string(),
+            reason: code.to_string(),
+        };
+        fake_peer(&n, 1, addr, false);
+        // Read and let go, never punished: what every node since 0.4.0
+        // does with a `reject`, the version before this one included.
+        assert!(n.handle(1, reject(REFUSED_GROUP_FULL)));
+        assert_eq!(n.refusal_from(addr), None, "from an inbound peer");
+        fake_peer(&n, 2, addr, true);
+        n.shared
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&2)
+            .unwrap()
+            .handshaked = true;
+        assert!(n.handle(2, reject(REFUSED_GROUP_FULL)));
+        assert_eq!(n.refusal_from(addr), None, "after the handshake");
+        fake_peer(&n, 3, addr, true);
+        assert!(n.handle(3, reject("something-else")));
+        assert!(n.handle(
+            3,
+            Message::Reject {
+                command: "tx".to_string(),
+                reason: REFUSED_GROUP_FULL.to_string(),
+            },
+        ));
+        assert_eq!(
+            n.refusal_from(addr),
+            None,
+            "an unknown code, another command"
+        );
+        assert!(n.handle(3, reject(REFUSED_GROUP_FULL)));
+        assert_eq!(n.refusal_from(addr), Some(REFUSED_GROUP_FULL));
+        n.shutdown();
     }
 
     /// Number of peers whose handshake is **complete** — the only ones

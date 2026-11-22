@@ -1548,8 +1548,19 @@ pub const SYNC_NO_PEER: &str = "No peer connected: this node cannot know whether
 pub const SYNC_UP_TO_DATE: &str = "Up to date with the known peers.";
 pub const SYNC_IN_PROGRESS: &str =
     "Synchronization in progress. The balances shown are incomplete.";
+/// No peer, and an entry point said it refused this node because its address
+/// group, the home connection, has all its slots
+/// ([`crate::net::REFUSED_GROUP_FULL`]).
+pub const SYNC_NO_PEER_GROUP_FULL: &str = "No peer connected: an entry point refused this \
+     connection because too many nodes from your network are already connected to it (at most \
+     4 per home connection).";
 /// All of them, for the checks.
-pub const SYNC_NOTES: [&str; 3] = [SYNC_NO_PEER, SYNC_UP_TO_DATE, SYNC_IN_PROGRESS];
+pub const SYNC_NOTES: [&str; 4] = [
+    SYNC_NO_PEER,
+    SYNC_UP_TO_DATE,
+    SYNC_IN_PROGRESS,
+    SYNC_NO_PEER_GROUP_FULL,
+];
 
 /// Shortest identifier prefix the search completes. See `search`.
 const MIN_ID_PREFIX: usize = 8;
@@ -6319,15 +6330,31 @@ impl RpcContext {
         let peers = self.node.peer_count() as u64;
         let target = self.node.max_announced_height().max(height);
         let remaining = target.saturating_sub(height);
+        let refused_group = self
+            .node
+            .entry_refusal(crate::net::REFUSED_GROUP_FULL)
+            .is_some();
         Json::obj()
             .set("height", Json::u64(height))
             .set("network_height", Json::u64(target))
             .set("blocks_remaining", Json::u64(remaining))
             .set("peers", Json::u64(peers))
             .set("synced", Json::Bool(remaining == 0 && peers > 0))
+            // Alone because an entry point turned this node away, and said
+            // why: the reason code, else null.
+            .set(
+                "refused",
+                if peers == 0 && refused_group {
+                    Json::str(crate::net::REFUSED_GROUP_FULL)
+                } else {
+                    Json::Null
+                },
+            )
             .set(
                 "note",
-                Json::str(if peers == 0 {
+                Json::str(if peers == 0 && refused_group {
+                    SYNC_NO_PEER_GROUP_FULL
+                } else if peers == 0 {
                     SYNC_NO_PEER
                 } else if remaining == 0 {
                     SYNC_UP_TO_DATE
@@ -8962,6 +8989,52 @@ mod tests {
         assert_eq!(r.get("active"), Some(&Json::Bool(true)));
         let tip = call_ok(&c, "getblock", "{}");
         assert_eq!(tip.get("active"), Some(&Json::Bool(true)));
+    }
+
+    /// Alone because an entry point turned this node away for its home
+    /// connection, and said so: the status says it too, in words the page
+    /// translates, with the limit the entry point applies.
+    #[test]
+    fn the_status_says_when_an_entry_point_refused_the_home_connection() {
+        use std::io::{Read, Write};
+        let c = context(false);
+        let note = |c: &RpcContext| {
+            call_ok(c, "getsyncstatus", "{}")
+                .get("note")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
+        assert_eq!(note(&c).as_deref(), Some(SYNC_NO_PEER));
+        assert!(SYNC_NO_PEER_GROUP_FULL.contains(&format!(
+            "at most {} per home connection",
+            crate::net::INBOUND_PER_GROUP
+        )));
+        // An entry point of 0.6.3, as the wire sees it: the reason, then
+        // the close.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        c.node.connect(at).unwrap();
+        let (mut s, _) = listener.accept().unwrap();
+        let frame = crate::wire::Message::Reject {
+            command: "version".to_string(),
+            reason: crate::net::REFUSED_GROUP_FULL.to_string(),
+        }
+        .frame(crate::net::magic_for(NETWORK));
+        s.write_all(&frame).unwrap();
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        let _ = s.read(&mut [0u8; 1024]);
+        drop(s);
+        let t = std::time::Instant::now();
+        while note(&c).as_deref() != Some(SYNC_NO_PEER_GROUP_FULL) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "not said");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let r = call_ok(&c, "getsyncstatus", "{}");
+        assert_eq!(
+            r.get("refused").and_then(|v| v.as_str()),
+            Some(crate::net::REFUSED_GROUP_FULL)
+        );
+        c.node.shutdown();
     }
 
     #[test]

@@ -3127,6 +3127,9 @@ fn cmd_diagnostic(datadir: &Path, args: &[String]) -> Result<(), String> {
                     done = true;
                     break;
                 }
+                if node.refusal_from(*sa).is_some() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(100));
             }
             if done {
@@ -3158,9 +3161,26 @@ fn cmd_diagnostic(datadir: &Path, args: &[String]) -> Result<(), String> {
                         network_name(network)
                     );
                 }
+            } else if let Some(why) = node
+                .refusal_from(*sa)
+                .and_then(q21_core::net::refusal_explanation)
+            {
+                // The entry point said why (0.6.3 and later).
+                println!("      handshake    REFUSED by the entry point: {why}");
+                if node.refusal_from(*sa) == Some(q21_core::net::REFUSED_GROUP_FULL) {
+                    println!(
+                        "      -> it counts every node behind the same home connection: stop \
+                         one of the others, then try again"
+                    );
+                }
             } else {
                 println!("      handshake    FAILED — the port answers but the peer turns us away");
-                println!("      -> entry point full, or a different network");
+                println!(
+                    "      -> entry point full, or a different network; or too many nodes from \
+                     your network already connected to it (at most {} per home connection: an \
+                     entry point before 0.6.3 does not say so)",
+                    q21_core::net::INBOUND_PER_GROUP
+                );
             }
             let _ = std::io::stdout().flush();
         }
