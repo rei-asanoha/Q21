@@ -1463,3 +1463,104 @@ fn a_payment_made_as_the_last_settles_leaves_after_its_revoke() {
     net.a.shutdown();
     net.b.shutdown();
 }
+
+/// A maintenance round that ends a session silent while its channel waits,
+/// then is held up on another connection whose reader is busy in the
+/// manager, while the peer negotiates the next session at once: the round
+/// tells the manager about the session it ended before it lets go of that
+/// connection, never afterwards. Told late, the manager dropped the link of
+/// the new session, ignored every record of it, and no later round mended
+/// it.
+#[test]
+fn a_held_up_maintenance_round_never_unlinks_the_next_session() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut hit = false;
+    for attempt in 0..4u8 {
+        let net = setup(
+            &format!("stall-race-{attempt}"),
+            [0xe1u8 + attempt; 32],
+            [0xd1u8 + attempt; 32],
+        );
+        let cap = 4_000_000u64;
+        let cid = net.open(cap);
+        assert!(pay_as_rpc(&net.fmgr, net.bid, cid, 100_000));
+        let mut others = Vec::new();
+        for k in 0..5u8 {
+            let seed = [0x90 + 16 * attempt + k; 32];
+            let dir = net.dir.join(format!("c{k}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let w = Arc::new(Mutex::new(
+                Wallet::from_seed_scheme(seed, NET, SchemeId::MlDsa87).unwrap(),
+            ));
+            let c = Node::new(NET, Chain::new(NET, genesis_block(NET)));
+            let cmgr = Arc::new(ChannelManager::new(
+                NET,
+                RATE,
+                seed,
+                dir,
+                DELAY,
+                DEPTH,
+                hooks(w, c.clone(), net.pending.clone(), false),
+            ));
+            c.set_channel_sink(ChannelTransport::new(cmgr.clone()));
+            let at = c.listen("127.0.0.1:0").expect("listen c");
+            net.a.connect(at).expect("a dials c");
+            others.push((c, cmgr));
+        }
+        assert!(
+            wait(
+                || net.fmgr.sessions().len() == 6
+                    && others.iter().all(|(_, m)| !m.sessions().is_empty()),
+                20
+            ),
+            "the other sessions did not come up"
+        );
+        let _lost = net.fmgr.pay(cid, 50_000).unwrap();
+        net.ft.set_stall_after(Duration::from_secs(1));
+        net.ft.tick();
+        std::thread::sleep(Duration::from_millis(1300));
+        net.ft.set_reply_delay(Duration::from_secs(4));
+        for (_, m) in &others {
+            let peer = m.sessions()[0].0;
+            let hello = m.open(peer, cap, None, None).unwrap();
+            assert!(m.send(peer, hello));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let ft = net.ft.clone();
+        let round = std::thread::spawn(move || ft.tick());
+        round.join().unwrap();
+        net.ft.set_reply_delay(Duration::ZERO);
+        std::thread::sleep(Duration::from_secs(6));
+        let session = net.ft.has_session(net.bid);
+        let linked = net.fmgr.peer_node_id(net.bid).is_some();
+        eprintln!("attempt {attempt}: transport session {session}, manager link {linked}");
+        if session && !linked {
+            hit = true;
+            for _ in 0..5 {
+                net.ft.tick();
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            let info = net.fmgr.info(cid).unwrap();
+            eprintln!(
+                "after 5 more rounds: session {}, link {}, synced {}, in flight {}, pay: {:?}",
+                net.ft.has_session(net.bid),
+                net.fmgr.peer_node_id(net.bid).is_some(),
+                info.synced,
+                info.in_flight,
+                net.fmgr.pay(cid, 1_000).err()
+            );
+        }
+        net.a.shutdown();
+        net.b.shutdown();
+        for (c, _) in &others {
+            c.shutdown();
+        }
+        if hit {
+            break;
+        }
+    }
+    assert!(
+        !hit,
+        "a session is up in the transport while the manager holds no link for it"
+    );
+}

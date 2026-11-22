@@ -957,10 +957,10 @@ impl ChannelTransport {
             .lock()
             .unwrap()
             .retain(|_, since| since.elapsed() < timeout);
-        // Asked before any connection's lock: the manager has a lock of its own.
+        // Asked once for the round. A connection's lock comes before the
+        // manager's, as when a record is handled, never after it.
         let waiting = self.mgr.waiting_connections();
         let stall_after = *self.stall_after.read().unwrap();
-        let mut stalled = Vec::new();
         let conns: Vec<(u64, Arc<Mutex<Conn>>)> = self
             .conns
             .lock()
@@ -970,8 +970,11 @@ impl ChannelTransport {
             .collect();
         for (peer, conn) in conns {
             let mut c = conn.lock().unwrap();
+            // The manager is told before the connection's lock is let go:
+            // told later, after this round waited on another connection, it
+            // could drop the link of the next session, negotiated meanwhile.
             if self.stalled(peer, &mut c, waiting.contains(&peer), stall_after) {
-                stalled.push(peer);
+                self.mgr.on_session_closed(peer);
             }
             let expired = match &c.handshake {
                 Handshake::Initiating(_, since) | Handshake::Responding(_, since) => {
@@ -1012,9 +1015,6 @@ impl ChannelTransport {
             if c.wanted && !backed_off {
                 self.start_handshake(peer, &mut c);
             }
-        }
-        for peer in stalled {
-            self.mgr.on_session_closed(peer);
         }
     }
 
