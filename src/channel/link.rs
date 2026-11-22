@@ -19,6 +19,15 @@
 //! resynchronizes every channel through the manager's reestablish, as a
 //! reconnection does.
 //!
+//! A record lost with nothing after it leaves no gap to see: the last one of
+//! a payment's exchange, and both sides waited for good. So a session on
+//! which a channel waits for its peer ([`ChannelManager::waiting_connections`])
+//! and from which nothing is heard for [`STALL_AFTER`] is ended the same way,
+//! and a new one negotiated; each time it happens again with nothing settled
+//! in between, the next wait is twice as long, up to [`MAX_STALL`]. An honest
+//! peer answers within a round trip: the cost is one handshake per wait, for
+//! a peer that keeps a channel waiting.
+//!
 //! # Work a stranger can cause
 //!
 //! A responder signs before its peer has proven anything, and either side
@@ -59,9 +68,10 @@
 //! with a `Reset`, for the dialer that got there first and whose `Init` was
 //! dropped.
 //!
-//! Beyond a budget a frame is dropped, not answered. The P2P layer's own
-//! per-peer rate on channel messages ([`crate::net::CHAN_RATE_PER_SEC`]) and
-//! frame bound come first.
+//! Beyond a budget a handshake frame is dropped, not answered. The P2P
+//! layer's own per-peer rate on channel messages
+//! ([`crate::net::CHAN_RATE_PER_SEC`]) and frame bound come first; past that
+//! rate a peer's messages wait to be read, they are not dropped.
 
 use crate::channel::manager::ChannelManager;
 use crate::channel::transport::{
@@ -104,6 +114,11 @@ pub const MAX_PENDING_HANDSHAKES: usize = 64;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Connections tracked at once. The P2P layer bounds its peers well below.
 const MAX_CONNECTIONS: usize = 1024;
+/// How long a session may stay silent while a channel waits for its peer,
+/// before another is negotiated (see the module documentation).
+pub const STALL_AFTER: Duration = Duration::from_secs(30);
+/// The longest such wait, once doubled after each one in a row.
+pub const MAX_STALL: Duration = Duration::from_secs(16 * 60);
 
 /// The bounds above, as one value a test may change.
 #[derive(Clone, Copy, Debug)]
@@ -193,6 +208,9 @@ enum Handshake {
 
 struct Established {
     session: Session,
+    /// When the peer was last heard on it: the session came up, or a record
+    /// opened.
+    heard: Instant,
 }
 
 /// One channel-capable connection.
@@ -218,6 +236,12 @@ struct Conn {
     unanswered: u32,
     /// Initiator: no retry before then (see [`UNANSWERED_BEFORE_BACKOFF`]).
     next_try: Option<Instant>,
+    /// Since when a channel on this connection has waited for its peer, as
+    /// the last [`ChannelTransport::tick`] saw it.
+    waiting_since: Option<Instant>,
+    /// Sessions ended in a row because they stayed silent while one did:
+    /// each doubles the next wait (see [`STALL_AFTER`]).
+    stalls: u32,
 }
 
 /// What a handshake frame left to do once the connection's lock is released.
@@ -303,6 +327,10 @@ pub struct ChannelTransport {
     rekey: RwLock<Limits>,
     /// Whether channels are open; absent, they always are.
     gate: RwLock<Option<Box<Gate>>>,
+    /// The first wait of a silent session (see [`STALL_AFTER`]).
+    stall_after: RwLock<Duration>,
+    /// A pause between handling a record and sealing its answers, for tests.
+    reply_delay: RwLock<Duration>,
     /// The gate's value at the last look, to act once when it opens.
     was_open: AtomicBool,
     /// Handshakes started or answered: each an ephemeral key and a signature.
@@ -324,6 +352,8 @@ impl ChannelTransport {
             dos: RwLock::new(dos),
             rekey: RwLock::new(Limits::default()),
             gate: RwLock::new(None),
+            stall_after: RwLock::new(STALL_AFTER),
+            reply_delay: RwLock::new(Duration::ZERO),
             was_open: AtomicBool::new(true),
             attempts: AtomicU64::new(0),
         });
@@ -406,6 +436,20 @@ impl ChannelTransport {
         *self.rekey.write().unwrap() = limits;
     }
 
+    /// Changes how long a silent session may keep a channel waiting (see
+    /// [`STALL_AFTER`]), for tests.
+    #[doc(hidden)]
+    pub fn set_stall_after(&self, after: Duration) {
+        *self.stall_after.write().unwrap() = after;
+    }
+
+    /// Pauses between handling a record and sealing its answers, as a busy
+    /// machine may, for tests.
+    #[doc(hidden)]
+    pub fn set_reply_delay(&self, delay: Duration) {
+        *self.reply_delay.write().unwrap() = delay;
+    }
+
     fn dos(&self) -> DosLimits {
         *self.dos.read().unwrap()
     }
@@ -443,6 +487,8 @@ impl ChannelTransport {
             resp_failures: 0,
             unanswered: 0,
             next_try: None,
+            waiting_since: None,
+            stalls: 0,
         }));
         g.insert(peer, c.clone());
         Some(c)
@@ -461,6 +507,11 @@ impl ChannelTransport {
             return false;
         };
         let mut c = conn.lock().unwrap();
+        self.seal_and_queue(peer, &mut c, frame)
+    }
+
+    /// [`ChannelTransport::send`], under the connection's lock already held.
+    fn seal_and_queue(&self, peer: u64, c: &mut Conn, frame: Vec<u8>) -> bool {
         let Some(est) = c.session.as_mut() else {
             return false;
         };
@@ -615,44 +666,49 @@ impl ChannelTransport {
     }
 
     fn on_record(&self, peer: u64, conn: &Arc<Mutex<Conn>>, bytes: &[u8]) -> u32 {
-        let opened = {
-            let mut c = conn.lock().unwrap();
-            let Some(est) = c.session.as_mut() else {
-                // The peer still holds a session we no longer do: ours
-                // failed, or a handshake to replace it is under way.
-                if c.link.outbound {
-                    if matches!(c.handshake, Handshake::Idle) {
-                        self.start_handshake(peer, &mut c);
-                    }
-                } else {
-                    self.send_reset(peer, &mut c);
+        let mut c = conn.lock().unwrap();
+        let Some(est) = c.session.as_mut() else {
+            // The peer still holds a session we no longer do: ours
+            // failed, or a handshake to replace it is under way.
+            if c.link.outbound {
+                if matches!(c.handshake, Handshake::Idle) {
+                    self.start_handshake(peer, &mut c);
                 }
-                return 0;
-            };
-            match est.session.open(bytes) {
-                Ok(plaintext) => Ok(plaintext),
-                Err(e) => {
-                    let had = self.fail_session(peer, &mut c);
-                    Err((e, had))
-                }
+            } else {
+                self.send_reset(peer, &mut c);
             }
+            return 0;
         };
-        match opened {
+        match est.session.open(bytes) {
             Ok(plaintext) => {
+                est.heard = Instant::now();
+                // Handled, and its answers sealed and queued, under the
+                // connection's lock: a frame another thread sends once it
+                // sees what this one changed is numbered after them. Sealed
+                // after the lock was released, the Revoke that settles a
+                // payment could follow the next payment's Update, made as
+                // soon as the first showed settled: the peer, without the
+                // point that Revoke announces, could not sign that Update,
+                // and the payment stayed in flight.
                 let r = self.mgr.deliver(peer, &plaintext);
+                let delay = *self.reply_delay.read().unwrap();
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
                 for frame in r.frames {
-                    self.send(peer, frame);
+                    self.seal_and_queue(peer, &mut c, frame);
                 }
                 r.penalize
             }
-            Err((e, had)) => {
+            Err(e) => {
+                let had = self.fail_session(peer, &mut c);
+                drop(c);
                 if had {
                     eprintln!("channel session on peer {peer} ended ({e:?}); negotiating another");
                     self.mgr.on_session_closed(peer);
                 }
                 match e {
-                    // A record lost on the way, most likely dropped by a rate
-                    // limit on this side: nothing the peer did.
+                    // A record lost on the way: nothing the peer did.
                     TransportError::Gap | TransportError::Exhausted => 0,
                     _ => MISCONDUCT_CHANNEL,
                 }
@@ -760,7 +816,13 @@ impl ChannelTransport {
                 session.set_limits(*self.rekey.read().unwrap());
                 // The Fin leaves before any record of the new session.
                 self.raw_send(peer, fin);
-                let closed = c.session.replace(Established { session }).is_some();
+                let closed = c
+                    .session
+                    .replace(Established {
+                        session,
+                        heard: Instant::now(),
+                    })
+                    .is_some();
                 After {
                     closed,
                     established: Some(identity_of(&peer_info)),
@@ -793,7 +855,13 @@ impl ChannelTransport {
         match r.finish(bytes) {
             Ok((mut session, peer_info)) => {
                 session.set_limits(*self.rekey.read().unwrap());
-                let closed = c.session.replace(Established { session }).is_some();
+                let closed = c
+                    .session
+                    .replace(Established {
+                        session,
+                        heard: Instant::now(),
+                    })
+                    .is_some();
                 After {
                     closed,
                     established: Some(identity_of(&peer_info)),
@@ -889,6 +957,10 @@ impl ChannelTransport {
             .lock()
             .unwrap()
             .retain(|_, since| since.elapsed() < timeout);
+        // Asked before any connection's lock: the manager has a lock of its own.
+        let waiting = self.mgr.waiting_connections();
+        let stall_after = *self.stall_after.read().unwrap();
+        let mut stalled = Vec::new();
         let conns: Vec<(u64, Arc<Mutex<Conn>>)> = self
             .conns
             .lock()
@@ -898,6 +970,9 @@ impl ChannelTransport {
             .collect();
         for (peer, conn) in conns {
             let mut c = conn.lock().unwrap();
+            if self.stalled(peer, &mut c, waiting.contains(&peer), stall_after) {
+                stalled.push(peer);
+            }
             let expired = match &c.handshake {
                 Handshake::Initiating(_, since) | Handshake::Responding(_, since) => {
                     since.elapsed() >= timeout
@@ -938,6 +1013,42 @@ impl ChannelTransport {
                 self.start_handshake(peer, &mut c);
             }
         }
+        for peer in stalled {
+            self.mgr.on_session_closed(peer);
+        }
+    }
+
+    /// Whether the session of connection `peer` stayed silent too long while
+    /// a channel on it waits for its peer (`waiting`), and so was ended, and
+    /// another asked for (see [`STALL_AFTER`]).
+    fn stalled(&self, peer: u64, c: &mut Conn, waiting: bool, stall_after: Duration) -> bool {
+        let now = Instant::now();
+        let Some(heard) = c.session.as_ref().map(|e| e.heard) else {
+            c.waiting_since = None;
+            return false;
+        };
+        if !waiting {
+            // Settled: the next wait starts from the first again.
+            c.waiting_since = None;
+            c.stalls = 0;
+            return false;
+        }
+        let since = *c.waiting_since.get_or_insert(now);
+        let silent = now.saturating_duration_since(heard.max(since));
+        let wait = stall_after
+            .saturating_mul(1 << c.stalls.min(16))
+            .min(MAX_STALL.max(stall_after));
+        if silent < wait {
+            return false;
+        }
+        eprintln!(
+            "channel session on peer {peer}: nothing heard for {} s while a channel waits for \
+             its peer; negotiating another, which sends again what was lost",
+            silent.as_secs()
+        );
+        c.waiting_since = None;
+        c.stalls = c.stalls.saturating_add(1);
+        self.fail_session(peer, c)
     }
 }
 

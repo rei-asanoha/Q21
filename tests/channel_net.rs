@@ -132,6 +132,8 @@ struct Net {
     aseed: [u8; 32],
     dir: std::path::PathBuf,
     b_listen: std::net::SocketAddr,
+    /// The funder's transport, as installed at setup.
+    ft: Arc<ChannelTransport>,
 }
 
 /// These tests each stand up two mining nodes; run serially so one test's
@@ -190,7 +192,8 @@ fn setup_as(tag: &str, funder_seed: [u8; 32], acceptor_seed: [u8; 32], funder_di
         DEPTH,
         hooks(bwallet.clone(), b.clone(), pending.clone(), false),
     ));
-    a.set_channel_sink(ChannelTransport::new(fmgr.clone()));
+    let ft = ChannelTransport::new(fmgr.clone());
+    a.set_channel_sink(ft.clone());
     b.set_channel_sink(ChannelTransport::new(amgr.clone()));
 
     // Give the funder some coinbase, then mine enough burn blocks that ALL of
@@ -241,6 +244,7 @@ fn setup_as(tag: &str, funder_seed: [u8; 32], acceptor_seed: [u8; 32], funder_di
         aseed: acceptor_seed,
         dir,
         b_listen,
+        ft,
     }
 }
 
@@ -1276,6 +1280,186 @@ fn crossed_payments_merge_and_the_channel_keeps_paying() {
         || net.fmgr.info(cid).map(|i| i.local_balance) == Some(cap - expect_b + 1_000),
         10
     ));
+    net.a.shutdown();
+    net.b.shutdown();
+}
+
+/// Pays as `channelpay` does: the payment, then a wait of at most ten seconds
+/// for the payer's side to settle it. Returns whether it settled.
+fn pay_as_rpc(mgr: &ChannelManager, peer: u64, cid: Hash256, amount: u64) -> bool {
+    let before = mgr.info(cid).map_or(0, |s| s.state_number);
+    let Ok(frame) = mgr.pay(cid, amount) else {
+        return false;
+    };
+    assert!(mgr.send(peer, frame), "the peer is connected");
+    wait(
+        || {
+            mgr.info(cid)
+                .is_some_and(|s| s.state_number > before && !s.in_flight)
+        },
+        10,
+    )
+}
+
+/// Both nodes' maintenance, as their main loops run it, until dropped.
+struct Maintenance {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Maintenance {
+    fn start(net: &Net) -> Maintenance {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (a, b, s) = (net.a.clone(), net.b.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            while !s.load(std::sync::atomic::Ordering::SeqCst) {
+                a.maintain_peers();
+                b.maintain_peers();
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+        Maintenance {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Maintenance {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Whether both sides of `cid` settled at one state, the acceptor holding
+/// `to_acceptor` of `cap`.
+fn settled_at(net: &Net, cid: Hash256, cap: u64, to_acceptor: u64) -> bool {
+    let (f, a) = (net.fmgr.info(cid), net.amgr.info(cid));
+    matches!((f, a), (Some(f), Some(a))
+        if !f.in_flight && !a.in_flight
+            && f.state_number == a.state_number
+            && a.local_balance == to_acceptor
+            && f.local_balance == cap - to_acceptor)
+}
+
+/// Eighty payments back to back, with no pause, between two nodes on one
+/// machine, both running their maintenance as a node does. Every one
+/// settles, on both sides, on the session they started on, and the channel
+/// still pays afterwards. A burst used to outrun the receiver's budget for
+/// channel messages: a record dropped beyond it either ended the session or,
+/// when it was the last one of its exchange, was never noticed at all, and
+/// the payment stayed in flight until one side restarted.
+#[test]
+fn a_burst_of_payments_never_leaves_one_in_flight() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let net = setup("burst", [0xf1u8; 32], [0xf2u8; 32]);
+    let cap = 4_000_000u64;
+    let cid = net.open(cap);
+    let maintenance = Maintenance::start(&net);
+    let session = net.fmgr.session_binding(net.bid);
+    let mut paid = 0u64;
+    let mut unsettled = 0;
+    for i in 0..80u64 {
+        let amount = 1_000 + i;
+        if pay_as_rpc(&net.fmgr, net.bid, cid, amount) {
+            paid += amount;
+        } else {
+            unsettled = 80 - i;
+            break;
+        }
+    }
+    let converged = unsettled == 0 && wait(|| settled_at(&net, cid, cap, paid), 30);
+    let (f, a) = (net.fmgr.info(cid).unwrap(), net.amgr.info(cid).unwrap());
+    assert!(
+        converged,
+        "a payment stayed in flight: {unsettled} not made; payer at state {} (in flight: \
+         {}), payee at state {} (in flight: {}), payee holds {} of {paid}",
+        f.state_number, f.in_flight, a.state_number, a.in_flight, a.local_balance
+    );
+    assert_eq!(
+        net.fmgr.session_binding(net.bid),
+        session,
+        "the burst ended the session"
+    );
+    // And the channel keeps paying.
+    assert!(pay_as_rpc(&net.fmgr, net.bid, cid, 5_000));
+    drop(maintenance);
+    net.a.shutdown();
+    net.b.shutdown();
+}
+
+/// A payment whose Update is lost on the way with nothing after it: no gap
+/// shows, and both sides used to wait for good — the payer for an answer,
+/// the payee for nothing. The payer's session, silent while its channel
+/// waits, is ended after a while and another negotiated, whose reestablish
+/// sends the Update again: the payment settles, counted once, and the
+/// channel pays on.
+#[test]
+fn a_payment_lost_with_nothing_after_it_settles_on_a_new_session() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let net = setup("lost-last", [0xf3u8; 32], [0xf4u8; 32]);
+    let cap = 4_000_000u64;
+    let cid = net.open(cap);
+    net.ft.set_stall_after(Duration::from_secs(2));
+    let maintenance = Maintenance::start(&net);
+    assert!(pay_as_rpc(&net.fmgr, net.bid, cid, 100_000));
+    let session = net.fmgr.session_binding(net.bid);
+    // Journaled and signed, then lost: never sent.
+    let _lost = net.fmgr.pay(cid, 50_000).unwrap();
+    assert!(net.fmgr.info(cid).unwrap().in_flight);
+    assert!(
+        wait(|| settled_at(&net, cid, cap, 150_000), 30),
+        "the lost payment stayed in flight"
+    );
+    assert_ne!(net.fmgr.session_binding(net.bid), session, "a new session");
+    assert!(pay_as_rpc(&net.fmgr, net.bid, cid, 5_000));
+    assert!(wait(|| settled_at(&net, cid, cap, 155_000), 10));
+    drop(maintenance);
+    net.a.shutdown();
+    net.b.shutdown();
+}
+
+/// The next payment, made the moment the last one shows settled, while the
+/// Revoke that settled it is not yet sealed — the payer's machine busy in
+/// between: its Update leaves after that Revoke, which announces the point
+/// the payee needs to sign it. Sealed first, it reached a payee that could
+/// not sign it, and stayed in flight; this is what a burst of payments hit
+/// now and then even within the receiver's budget.
+#[test]
+fn a_payment_made_as_the_last_settles_leaves_after_its_revoke() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let net = setup("after-revoke", [0xf5u8; 32], [0xf6u8; 32]);
+    let cap = 4_000_000u64;
+    let cid = net.open(cap);
+    net.ft.set_reply_delay(Duration::from_millis(300));
+    let mut paid = 0u64;
+    for amount in [10_000u64, 20_000, 30_000] {
+        let before = net.fmgr.info(cid).unwrap().state_number;
+        let frame = net.fmgr.pay(cid, amount).unwrap();
+        assert!(net.fmgr.send(net.bid, frame));
+        // Watched without a pause, as soon as it shows settled.
+        let start = Instant::now();
+        while !net
+            .fmgr
+            .info(cid)
+            .is_some_and(|s| s.state_number > before && !s.in_flight)
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the payment of {amount} stayed in flight"
+            );
+            std::thread::yield_now();
+        }
+        paid += amount;
+    }
+    net.ft.set_reply_delay(Duration::ZERO);
+    assert!(
+        wait(|| settled_at(&net, cid, cap, paid), 10),
+        "both sides settled every payment"
+    );
     net.a.shutdown();
     net.b.shutdown();
 }

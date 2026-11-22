@@ -205,3 +205,69 @@ fn the_channel_capability_travels_without_an_id() {
     assert_eq!(introduced_as(&plain, NET), base);
     plain.shutdown();
 }
+
+/// A sink that records the number each frame carries, in arrival order.
+struct Sequence {
+    got: std::sync::Mutex<Vec<u32>>,
+}
+
+impl ChannelSink for Sequence {
+    fn deliver(&self, _peer: u64, _link: &ChannelLink, bytes: &[u8]) -> ChannelOutcome {
+        let n = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        self.got.lock().unwrap().push(n);
+        ChannelOutcome::default()
+    }
+}
+
+/// Channel messages past the receiver's budget are taken later, never
+/// dropped: they are records of a session, numbered, and one dropped ended
+/// the session, or, last of its exchange, left a payment in flight for good.
+/// The budget still holds: past its burst, a sender is served at the steady
+/// rate, however fast it sends.
+#[test]
+fn channel_messages_past_the_budget_are_slowed_never_dropped() {
+    use q21_core::net::{CHAN_BUCKET_MAX, CHAN_RATE_PER_SEC};
+    let a = node();
+    let b = node();
+    a.set_channel_sink(Arc::new(Recorder {
+        count: AtomicU64::new(0),
+        last: Default::default(),
+    }));
+    let b_sink = Arc::new(Sequence {
+        got: Default::default(),
+    });
+    b.set_channel_sink(b_sink.clone());
+    let addr = a.listen("127.0.0.1:0").expect("listen");
+    b.connect(addr).expect("connect");
+    wait_established(&a, &b);
+    let to_b = a.channel_peers()[0];
+
+    // Twice the burst, all at once.
+    let sent = 2 * CHAN_BUCKET_MAX as u32;
+    let start = Instant::now();
+    for n in 0..sent {
+        let mut frame = n.to_le_bytes().to_vec();
+        frame.resize(64, 0);
+        assert!(a.send_channel(to_b, frame));
+    }
+    let deadline = Duration::from_secs(2 * u64::from(sent) / CHAN_RATE_PER_SEC + 10);
+    loop {
+        let got = b_sink.got.lock().unwrap().len() as u64;
+        // What the budget lets through by now, with one step of slack.
+        let allowed =
+            CHAN_BUCKET_MAX + (start.elapsed().as_millis() as u64) * CHAN_RATE_PER_SEC / 1000 + 1;
+        assert!(got <= allowed, "{got} taken, past the budget of {allowed}");
+        if got == u64::from(sent) || start.elapsed() > deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        *b_sink.got.lock().unwrap(),
+        (0..sent).collect::<Vec<u32>>(),
+        "every message taken, in order"
+    );
+    assert_eq!(b.peer_count_established(), 1, "the link stayed up");
+    a.shutdown();
+    b.shutdown();
+}

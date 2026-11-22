@@ -1474,6 +1474,14 @@ pub const TX_RATE_PER_SEC: u64 = 16;
 /// Per-peer budget for payment-channel messages (one unit each): a burst, then
 /// a steady rate. A channel update is at most three messages, so this is ample
 /// for an active channel and still bounds a flood to a trickle.
+///
+/// Beyond it, a channel message is not dropped: the peer's read loop waits
+/// for the budget before it reads on (`Node::wait_channel_budget`). Channel
+/// messages are records of an encrypted session, numbered in order, and the
+/// session never sends one twice: one dropped ended the session at the next,
+/// or, the last of its exchange, was never missed at all, and its payment
+/// stayed in flight until a restart. Eighty payments sent back to back
+/// between two nodes on one machine did it every time (0.6.2).
 pub const CHAN_BUCKET_MAX: u64 = 64;
 pub const CHAN_RATE_PER_SEC: u64 = 16;
 
@@ -1706,6 +1714,18 @@ impl TokenBucket {
     /// Allows `cost` units against a bucket of capacity `max` and a rate of
     /// `rate` per second.
     pub fn allow_with(&mut self, cost: u64, now: Instant, max: u64, rate: u64) -> bool {
+        let units = cost;
+        if self.has_with(units, now, max, rate) {
+            self.tokens -= units;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether `cost` units are there, once the bucket refilled as in
+    /// [`TokenBucket::allow_with`]; nothing is removed.
+    pub fn has_with(&mut self, cost: u64, now: Instant, max: u64, rate: u64) -> bool {
         let elapsed = now.saturating_duration_since(self.last).as_millis() as u64;
         // The refill is computed in milliseconds: below a millisecond, we
         // credit nothing and do not move the marker, otherwise a burst of very
@@ -1715,13 +1735,7 @@ impl TokenBucket {
             self.tokens = self.tokens.saturating_add(gain).min(max);
             self.last = now;
         }
-        let units = cost;
-        if self.tokens >= units {
-            self.tokens -= units;
-            true
-        } else {
-            false
-        }
+        self.tokens >= cost
     }
 }
 
@@ -4561,6 +4575,9 @@ impl Node {
                             self.penalize(id, MISCONDUCT_MALFORMED);
                             return false;
                         }
+                        if matches!(msg, Message::Channel(_)) {
+                            self.wait_channel_budget(id);
+                        }
                         if !self.handle(id, msg) {
                             return false;
                         }
@@ -4573,6 +4590,38 @@ impl Node {
                     }
                 }
             }
+        }
+    }
+
+    /// Waits, reading nothing more from peer `id`, until its budget for
+    /// channel messages has room for one (see [`CHAN_BUCKET_MAX`]). A peer
+    /// sending faster than the budget is slowed down, as TCP slows a sender
+    /// whose reader does not keep up, and its messages are taken in order: a
+    /// flood is still served at [`CHAN_RATE_PER_SEC`] at most, but an honest
+    /// burst loses nothing. Called by the peer's own read loop, outside every
+    /// lock; returns at once for a peer gone or a node stopping.
+    fn wait_channel_budget(&self, id: u64) {
+        let step = Duration::from_millis(1000 / CHAN_RATE_PER_SEC);
+        loop {
+            if self.is_stopped() {
+                return;
+            }
+            let room = {
+                let mut g = self.shared.lock().unwrap();
+                match g.peers.get_mut(&id) {
+                    Some(p) => p.chan_bucket.has_with(
+                        1,
+                        Instant::now(),
+                        CHAN_BUCKET_MAX,
+                        CHAN_RATE_PER_SEC,
+                    ),
+                    None => true,
+                }
+            };
+            if room {
+                return;
+            }
+            std::thread::sleep(step);
         }
     }
 
@@ -6454,8 +6503,9 @@ impl Node {
                             });
                             channel_in = link.map(|l| (bytes, l));
                         }
-                        // Beyond the rate we drop it silently: an honest peer
-                        // slows down and resends, as for snapshot chunks.
+                        // The read loop waited for the budget
+                        // (`wait_channel_budget`): beyond it, only a message
+                        // handed in some other way is dropped.
                     }
                 }
             }

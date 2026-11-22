@@ -2285,6 +2285,32 @@ impl ChannelManager {
         }
     }
 
+    /// The connections with a session on which a channel waits for its peer:
+    /// an update still settling, or, on an open channel, a reestablish not
+    /// answered yet, while the two copies of the channel were last seen in
+    /// step. An honest peer answers within a round trip; a session that stays
+    /// silent meanwhile lost a message, and the link layer negotiates another
+    /// (see [`crate::channel::link`]), whose reestablish sends it again.
+    pub fn waiting_connections(&self) -> Vec<u64> {
+        let g = self.inner.lock().unwrap();
+        let mut v: Vec<u64> = g
+            .channels
+            .values()
+            .filter(|c| {
+                g.links.contains_key(&c.peer)
+                    && matches!(c.machine.phase(), Phase::Open | Phase::Closing)
+                    && c.machine.sync() == SyncVerdict::InStep
+                    && !c.behind
+                    && (c.machine.update_in_flight()
+                        || (!c.synced && c.machine.phase() == Phase::Open))
+            })
+            .map(|c| c.peer)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
     /// The connections with an established session, and the node id each
     /// authenticated.
     pub fn sessions(&self) -> Vec<(u64, String)> {

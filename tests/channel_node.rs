@@ -4808,3 +4808,151 @@ fn a_channel_reestablished_after_a_restore_is_named_to_the_holder() {
     reconnect(&mut p);
     assert_eq!(p.funder.unknown_channels().len(), 1);
 }
+
+/// Ends the session between the pair, as a lost record does: whatever was
+/// still on its way is lost with it. Then a new session comes up, both sides
+/// exchange their reestablish, and the pump settles what each owes.
+fn kill_session(p: &mut Pair) {
+    p.queue.clear();
+    p.funder.on_session_closed(A_PEER);
+    p.acceptor.on_session_closed(F_PEER);
+    reconnect(p);
+}
+
+/// Delivers at most `n` of the queued frames, each reply joining the queue,
+/// as a session does until it ends.
+fn deliver_at_most(p: &mut Pair, n: usize) {
+    for _ in 0..n {
+        let Some((to, frame)) = p.queue.pop_front() else {
+            return;
+        };
+        let r = if to == 1 {
+            p.acceptor.deliver(F_PEER, &frame)
+        } else {
+            p.funder.deliver(A_PEER, &frame)
+        };
+        assert_eq!(r.penalize, 0, "a frame was treated as misconduct");
+        for f in r.frames {
+            p.queue.push_back((1 - to, f));
+        }
+    }
+}
+
+/// The reestablish counters of `cid` each side announces on a new session
+/// (its next commitment number, the peer's, the next revocation it sends and
+/// the next it expects), read from the reestablish it sends; the pump then
+/// settles the session, which owes nothing.
+fn announced_counters(p: &mut Pair, cid: Hash256) -> [[u64; 4]; 2] {
+    use q21_core::channel::messages::Message;
+    let binding = next_binding();
+    let (fid, aid) = (p.funder.node_id(), p.acceptor.node_id());
+    let from_f = p.funder.on_session(A_PEER, &aid, "", binding);
+    let from_a = p.acceptor.on_session(F_PEER, &fid, "", binding);
+    let read = |frames: &[Vec<u8>]| -> [u64; 4] {
+        let f = frames
+            .iter()
+            .find(|f| f[..32] == cid.0)
+            .expect("a reestablish for the channel");
+        match Message::decode(&f[33..]).expect("an engine message") {
+            Message::Reestablish {
+                local_commit_number,
+                remote_commit_number,
+                next_revocation_sent,
+                next_revocation_recv,
+                ..
+            } => [
+                local_commit_number,
+                remote_commit_number,
+                next_revocation_sent,
+                next_revocation_recv,
+            ],
+            other => panic!("not a reestablish: {other:?}"),
+        }
+    };
+    let counters = [read(&from_f), read(&from_a)];
+    p.queue.extend(from_f.into_iter().map(|f| (1, f)));
+    p.queue.extend(from_a.into_iter().map(|f| (0, f)));
+    p.pump();
+    counters
+}
+
+/// Both sides at one state, settled, synchronized, and holding `to_acceptor`
+/// on the acceptor's side of a channel of `capacity`: every payment counted
+/// once. Each holds its commitment at that state, the latest, unrevoked, and
+/// has revoked every one below it, and so has the peer.
+fn assert_converged(p: &mut Pair, cid: Hash256, capacity: u64, to_acceptor: u64, what: &str) {
+    let (f, a) = (p.funder.info(cid).unwrap(), p.acceptor.info(cid).unwrap());
+    assert!(
+        !f.in_flight && !a.in_flight && f.synced && a.synced,
+        "{what}: still settling"
+    );
+    assert_eq!(f.state_number, a.state_number, "{what}: one state");
+    assert_eq!(a.local_balance, to_acceptor, "{what}: the acceptor's side");
+    assert_eq!(
+        f.local_balance,
+        capacity - to_acceptor,
+        "{what}: the funder's side"
+    );
+    assert_eq!(f.remote_balance, a.local_balance, "{what}");
+    assert_eq!(a.remote_balance, f.local_balance, "{what}");
+    assert_eq!(f.pending_incoming + a.pending_incoming, 0, "{what}");
+    let n = f.state_number;
+    for (side, c) in announced_counters(p, cid).iter().enumerate() {
+        assert_eq!(
+            *c,
+            [n + 1, n + 1, n, n],
+            "{what}: side {side} holds state {n} unrevoked, and every state below revoked"
+        );
+    }
+    // Both copies of the latest commitment are signed and complete.
+    assert!(p.funder.signed_commitment(cid, n).is_some(), "{what}");
+    assert!(p.acceptor.signed_commitment(cid, n).is_some(), "{what}");
+}
+
+/// A session lost at every point of a payment — before its Update arrives,
+/// after it but before the Ack, after the Ack but before the Revoke, and
+/// once complete — by either side, and of two payments crossed at the same
+/// moment: the next session's reestablish sends again what was lost, and
+/// both sides reach the same state, every payment counted once, nothing
+/// revoked that either side still holds as its latest.
+#[test]
+fn a_session_lost_at_every_point_of_a_payment_reconciles_both_sides() {
+    let (mut p, _wallet, _chain, _dir, cid, capacity) =
+        open_channel([0xd7u8; 32], [0xd8u8; 32], "lost-every-point");
+    let mut to_acceptor = 0u64;
+    // One way, then the other: Update, Ack, Revoke.
+    for (payer, amount) in [(0u64, 300_000u64), (1, 50_000)] {
+        for lost_after in 0..=3 {
+            let what = format!("side {payer} paying, session lost after {lost_after} frames");
+            let mgr = if payer == 0 { &p.funder } else { &p.acceptor };
+            let frame = mgr.pay(cid, amount).unwrap();
+            p.queue.push_back((1 - payer, frame));
+            deliver_at_most(&mut p, lost_after);
+            kill_session(&mut p);
+            to_acceptor = if payer == 0 {
+                to_acceptor + amount
+            } else {
+                to_acceptor - amount
+            };
+            assert_converged(&mut p, cid, capacity, to_acceptor, &what);
+        }
+    }
+    // Both at once: two Updates, two Revokes, the merge's Update, its Ack
+    // and its Revoke.
+    for lost_after in 0..=8 {
+        let what = format!("crossed payments, session lost after {lost_after} frames");
+        let from_f = p.funder.pay(cid, 20_000).unwrap();
+        let from_a = p.acceptor.pay(cid, 7_000).unwrap();
+        p.queue.push_back((1, from_f));
+        p.queue.push_back((0, from_a));
+        deliver_at_most(&mut p, lost_after);
+        kill_session(&mut p);
+        to_acceptor = to_acceptor + 20_000 - 7_000;
+        assert_converged(&mut p, cid, capacity, to_acceptor, &what);
+    }
+    // And the channel keeps paying.
+    let m = p.funder.pay(cid, 1_000).unwrap();
+    p.queue.push_back((1, m));
+    p.pump();
+    assert_converged(&mut p, cid, capacity, to_acceptor + 1_000, "after");
+}
