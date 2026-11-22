@@ -1863,6 +1863,23 @@ impl ChannelManager {
         if let Some(why) = self.opens_refused.get() {
             return Err(why.clone());
         }
+        // The bounds every acceptor holds an opening to: one outside them is
+        // refused here, before a key index is spent or a Hello leaves. Sent,
+        // the acceptor answered, the channel was journaled, and the acceptor
+        // then refused its Open: a channel that could never be funded stayed
+        // in `opening` for a day.
+        if capacity < crate::channel::MIN_CAPACITY {
+            return Err(format!(
+                "the capacity is too small: a channel holds at least {} Q21",
+                crate::amount::Amount::from_units(crate::channel::MIN_CAPACITY)
+            ));
+        }
+        if capacity > crate::channel::MAX_CAPACITY {
+            return Err(format!(
+                "the capacity is too large: a channel holds at most {} Q21",
+                crate::amount::Amount::from_units(crate::channel::MAX_CAPACITY)
+            ));
+        }
         let identity = self
             .peer_node_id(peer)
             .ok_or("the peer holds no authenticated channel session")?;
@@ -4976,6 +4993,47 @@ mod tests {
                 .any(|(c, p)| *c == real && *p == former),
             "the real unknown channel was hidden by made-up ones"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A capacity outside a channel's bounds, which every acceptor refuses,
+    /// is refused before a key index is spent or a Hello leaves.
+    #[test]
+    fn an_opening_out_of_bounds_is_refused_before_anything() {
+        let dir = std::env::temp_dir().join(format!("q21-mgr-bounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hooks = Hooks {
+            splice: Box::new(|_, _, _, _, _| Err("no splices here".into())),
+            fund: Box::new(|_, _| Err("no".into())),
+            broadcast: Box::new(|_| Ok(())),
+            sweep_address: Box::new(|| Hash256::ZERO),
+            payout_address: Box::new(|| Hash256::ZERO),
+            reserve: Box::new(|_, _| {}),
+        };
+        let mgr = ChannelManager::new(
+            Network::Regtest,
+            10,
+            [0x79u8; 32],
+            dir.clone(),
+            12,
+            2,
+            hooks,
+        );
+        mgr.on_session(1, &"ab".repeat(32), "", [0; 32]);
+        let index = mgr.inner.lock().unwrap().next_index;
+        for capacity in [
+            0,
+            crate::channel::MIN_CAPACITY - 1,
+            crate::channel::MAX_CAPACITY + 1,
+            u64::MAX,
+        ] {
+            assert!(mgr.open(1, capacity, None, None).is_err(), "{capacity}");
+            assert_eq!(mgr.pending_opens(), (0, 0), "{capacity}");
+            assert_eq!(mgr.inner.lock().unwrap().next_index, index, "{capacity}");
+        }
+        for capacity in [crate::channel::MIN_CAPACITY, crate::channel::MAX_CAPACITY] {
+            assert!(mgr.open(1, capacity, None, None).is_ok(), "{capacity}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

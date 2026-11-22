@@ -2188,6 +2188,7 @@ impl RpcContext {
             .ok_or_else(|| rpc_error(ERR_PARAMS, "capacity (in units) is required"))?;
         let (delay, depth) = channel_open_terms(self.network, params)?;
         Self::channel_fee_within(params)?;
+        self.channel_funds_within(capacity)?;
         let frame = mgr
             .open(peer, capacity, delay, depth)
             .map_err(|e| rpc_error(ERR_REQUEST, &e))?;
@@ -2223,6 +2224,32 @@ impl RpcContext {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// An opening the wallet cannot fund is refused before anything is
+    /// recorded or sent: the coins it would take, `capacity` and the funding
+    /// fee, are looked for as the funding itself looks for them (confirmed,
+    /// held back by no other funding, spent by no pending send). The funding
+    /// is only built once the peer has answered: an opening past the
+    /// balance was accepted, and stayed in `opening` for a day, its funding
+    /// impossible (testnet, 0.6.2).
+    ///
+    /// A node without the wallet methods leaves it to the funding itself.
+    #[cfg(feature = "mldsa")]
+    fn channel_funds_within(&self, capacity: u64) -> Result<(), Json> {
+        let Some(w) = self.wallet.as_ref() else {
+            return Ok(());
+        };
+        let needed = capacity.saturating_add(CHANNEL_FUND_FEE);
+        let g = w
+            .lock()
+            .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
+        self.node
+            .with_chain_and_mempool(|c, m| {
+                g.select_coins_avoiding(&c.utxo, c.height(), needed, &|o| m.spends(o), &[])
+                    .map(|_| ())
+            })
+            .map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))
     }
 
     #[cfg(feature = "mldsa")]
@@ -8461,6 +8488,95 @@ mod tests {
         );
         let r = call(&c, "channelpay", r#"{"channel_id":"00","amount":1}"#);
         assert!(r.get("error").is_some());
+    }
+
+    /// An opening the wallet cannot fund, or of a capacity no acceptor takes,
+    /// is refused at once and leaves no trace: nothing sent to the peer,
+    /// nothing pending, nothing in `channellist`, nothing written in the
+    /// channel folder (testnet, 0.6.2: 99999999999999 units was accepted,
+    /// and stayed in `opening` for a day).
+    #[test]
+    #[cfg(feature = "mldsa")]
+    fn an_opening_the_wallet_cannot_fund_is_refused_and_leaves_nothing() {
+        use crate::channel::manager::{ChannelManager, Hooks};
+        let dir = std::env::temp_dir().join(format!("q21-rpc-open-funds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hooks = Hooks {
+            splice: Box::new(|_, _, _, _, _| Err("no splices here".into())),
+            fund: Box::new(|_, _| Err("no".into())),
+            broadcast: Box::new(|_| Ok(())),
+            sweep_address: Box::new(|| crate::hash::Hash256::ZERO),
+            payout_address: Box::new(|| crate::hash::Hash256::ZERO),
+            reserve: Box::new(|_, _| {}),
+        };
+        let mgr = Arc::new(ChannelManager::new(
+            NETWORK,
+            10,
+            [0x6bu8; 32],
+            dir.clone(),
+            12,
+            2,
+            hooks,
+        ));
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = sent.clone();
+        mgr.set_outbound(Box::new(move |_, _| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }));
+        mgr.on_session(1, &"ee".repeat(32), "", [0x50; 32]);
+        let mut c = context_with_funds();
+        c.channels = Some(mgr.clone());
+        let files = || -> Vec<std::path::PathBuf> {
+            let mut v: Vec<_> = std::fs::read_dir(&dir)
+                .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
+                .unwrap_or_default();
+            v.sort();
+            v
+        };
+        let before = files();
+        let spendable = call_ok(&c, "getbalance", "{}")
+            .get("spendable")
+            .and_then(|v| v.get("units"))
+            .and_then(|v| v.as_u64())
+            .expect("spendable");
+        // The fee counts: the whole balance cannot become the capacity.
+        let affordable = spendable - CHANNEL_FUND_FEE;
+        assert!(affordable > crate::channel::MIN_CAPACITY);
+        for (capacity, words) in [
+            (99_999_999_999_999u64, "insufficient funds"),
+            (spendable, "insufficient funds"),
+            (affordable + 1, "insufficient funds"),
+            (crate::channel::MIN_CAPACITY - 1, "too small"),
+            (crate::channel::MAX_CAPACITY + 1, "insufficient funds"),
+        ] {
+            let r = call(
+                &c,
+                "channelopen",
+                &format!(r#"{{"peer":1,"capacity":{capacity}}}"#),
+            );
+            let message = r
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| panic!("{capacity} accepted: {}", r.encode()))
+                .to_string();
+            assert!(message.contains(words), "{capacity}: {message}");
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(mgr.pending_opens(), (0, 0), "{capacity}: pending");
+            assert!(mgr.list().is_empty(), "{capacity}: listed");
+            assert_eq!(files(), before, "{capacity}: written");
+        }
+        // The same peer, for what the wallet holds: the opening leaves.
+        let r = call_ok(
+            &c,
+            "channelopen",
+            &format!(r#"{{"peer":1,"capacity":{affordable}}}"#),
+        );
+        assert_eq!(r.get("status").and_then(|v| v.as_str()), Some("opening"));
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(mgr.pending_opens(), (1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// On testnet `channelopen` takes only what a testnet peer accepts: a
