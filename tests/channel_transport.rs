@@ -811,3 +811,27 @@ fn a_resp_to_a_crossed_init_does_not_cost_the_handshake() {
     assert_eq!(pump(&ends, &wire, |_, f| Some(f)), 0);
     assert!(a.t.has_session(a.conn) && b.t.has_session(b.conn));
 }
+
+/// A maintenance round, which also runs for every block connected, never
+/// waits on a connection whose record is still being handled: the manager
+/// may be waiting there on the wallet. That connection is looked at again
+/// at the next round.
+#[test]
+fn a_round_does_not_wait_on_a_connection_busy_with_a_record() {
+    let (ends, wire) = link(47, 48, "busy");
+    connect(&ends, &wire);
+    assert!(ends[0].t.send(ends[0].conn, hello_from(&ends)));
+    let (to, record) = wire.lock().unwrap().pop_front().unwrap();
+    assert_eq!(to, 1);
+    let b = ends[1].t.clone();
+    b.set_reply_delay(Duration::from_secs(3));
+    let (conn, link) = (ends[1].conn, ends[1].link);
+    let reader = std::thread::spawn(move || b.deliver(conn, &link, &record).penalize);
+    std::thread::sleep(Duration::from_millis(300));
+    let start = std::time::Instant::now();
+    ends[1].t.tick();
+    let took = start.elapsed();
+    assert_eq!(reader.join().unwrap(), 0);
+    assert!(took < Duration::from_secs(1), "the round waited {took:?}");
+    assert_eq!(ends[1].t.manager().pending_opens(), (0, 1));
+}

@@ -81,7 +81,7 @@ use crate::hash::Hash256;
 use crate::net::{ChannelLink, ChannelOutcome, ChannelSender, ChannelSink, MISCONDUCT_CHANNEL};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
 /// Handshakes a connection may cause at once.
@@ -969,7 +969,19 @@ impl ChannelTransport {
             .map(|(p, c)| (*p, c.clone()))
             .collect();
         for (peer, conn) in conns {
-            let mut c = conn.lock().unwrap();
+            // A connection whose record is being handled is left to the next
+            // round: the manager may be waiting there on the wallet, and the
+            // round also runs for every block connected. The round channels
+            // open waits for each: its resets are sent once.
+            let mut c = if opened {
+                conn.lock().unwrap()
+            } else {
+                match conn.try_lock() {
+                    Ok(c) => c,
+                    Err(TryLockError::WouldBlock) => continue,
+                    Err(TryLockError::Poisoned(e)) => panic!("{e}"),
+                }
+            };
             // The manager is told before the connection's lock is let go:
             // told later, after this round waited on another connection, it
             // could drop the link of the next session, negotiated meanwhile.
