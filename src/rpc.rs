@@ -491,6 +491,35 @@ pub struct RpcContext {
     /// Absent off regtest and wherever channels are not wired.
     #[cfg(feature = "mldsa")]
     pub channels: Option<Arc<crate::channel::manager::ChannelManager>>,
+    /// The backup-code checks of the last minute (see [`BackupChecks`]).
+    pub backup_checks: BackupChecks,
+}
+
+/// Backup-code checks a wallet answers in a minute, whoever asks.
+pub const BACKUP_CHECKS_PER_MINUTE: usize = 5;
+
+/// The backup-code checks answered in the last minute, for the whole wallet.
+///
+/// A check answers yes or no, and a yes is the seed: whoever holds a code
+/// with a few characters missing could otherwise try the candidates one by
+/// one through the page. Counted for the wallet, not per client: every
+/// client of this node is the same computer.
+#[derive(Default)]
+pub struct BackupChecks(Mutex<Vec<std::time::Instant>>);
+
+impl BackupChecks {
+    /// Grants one more check at `now`, or not: at most
+    /// [`BACKUP_CHECKS_PER_MINUTE`] in any sixty seconds. A refused attempt
+    /// is not counted.
+    fn allow(&self, now: std::time::Instant) -> bool {
+        let mut done = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        done.retain(|t| now.saturating_duration_since(*t) < std::time::Duration::from_secs(60));
+        if done.len() >= BACKUP_CHECKS_PER_MINUTE {
+            return false;
+        }
+        done.push(now);
+        true
+    }
 }
 
 /// Chain scans a public service grants: a budget **per client**, and a net
@@ -1111,6 +1140,7 @@ impl RpcContext {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
+            backup_checks: BackupChecks::default(),
         }
     }
 
@@ -1904,7 +1934,7 @@ impl RpcContext {
             ),
             (
                 "checkbackup",
-                "[wallet] Whether a backup code restores this wallet (code); where a single slip is",
+                "[wallet] Whether a backup code restores this wallet (code); 5 a minute",
             ),
             ("listaddresses", "[wallet] Addresses known to the wallet"),
             (
@@ -3635,7 +3665,7 @@ impl RpcContext {
             "sendmany" => self.sendmany(params),
             "consolidate" => self.consolidate(params),
             "getwalletinfo" => self.getwalletinfo(),
-            "checkbackup" => self.checkbackup(params),
+            "checkbackup" => self.checkbackup(params, std::time::Instant::now()),
             "listaddresses" => self.listaddresses(),
             "setaddresslabel" => self.setaddresslabel(params),
             "addressbooklist" => self.addressbooklist(),
@@ -5360,39 +5390,36 @@ impl RpcContext {
 
     /// Whether the backup code the holder typed restores this wallet: the
     /// sheet of paper is checked long after the wallet was created, before
-    /// the day it is needed. A code that does not read says where a single
-    /// slip is, if there is one. The code is compared, never stored, and the
-    /// answer says nothing of the seed.
-    fn checkbackup(&self, params: &Json) -> Result<Json, Json> {
+    /// the day it is needed. The answer is yes or no and nothing else:
+    /// `matches`, or `not_right` for a code of another wallet, of another
+    /// network, an address or an unreadable code alike. Until 0.6.2 an
+    /// unreadable code got the position of a single slip and the character
+    /// that fit: part of the secret on screen, and help for whoever holds an
+    /// almost complete code. At most [`BACKUP_CHECKS_PER_MINUTE`] a minute
+    /// (see [`BackupChecks`]). The code is compared, never stored, and its
+    /// decoded bytes are wiped.
+    fn checkbackup(&self, params: &Json, now: std::time::Instant) -> Result<Json, Json> {
         let w = self.require_wallet()?;
         let code = params
             .get("code")
             .and_then(|v| v.as_str())
             .ok_or_else(|| rpc_error(ERR_PARAMS, "parameter 'code' expected"))?;
+        if !self.backup_checks.allow(now) {
+            return Err(rpc_error(
+                ERR_REQUEST,
+                "too many attempts: wait a minute before checking a backup code again",
+            ));
+        }
         let g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
-        let (status, slip) = match g.backup_matches(code) {
-            Ok(true) => ("matches", None),
-            Ok(false) => ("another_wallet", None),
-            Err(crate::wallet::WalletError::BackupForOtherNetwork) => ("other_network", None),
-            Err(crate::wallet::WalletError::BackupIsAnAddress) => ("an_address", None),
-            Err(_) => ("unreadable", Wallet::backup_slip(code, self.network)),
-        };
-        let slip = match slip {
-            Some((pos, typed, fits)) => Json::obj()
-                .set("position", Json::u64(pos as u64))
-                .set("group", Json::u64(((pos - 1) / 4 + 1) as u64))
-                .set("in_group", Json::u64(((pos - 1) % 4 + 1) as u64))
-                .set("typed", Json::str(typed.to_string()))
-                .set("fits", Json::str(fits.to_string()))
-                .build(),
-            None => Json::Null,
-        };
+        let matches = matches!(g.backup_matches(code), Ok(true));
         Ok(Json::obj()
-            .set("status", Json::str(status))
-            .set("matches", Json::Bool(status == "matches"))
-            .set("slip", slip)
+            .set(
+                "status",
+                Json::str(if matches { "matches" } else { "not_right" }),
+            )
+            .set("matches", Json::Bool(matches))
             .build())
     }
 
@@ -7226,6 +7253,7 @@ mod tests {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
+            backup_checks: BackupChecks::default(),
             index: None,
             // The RPC tests see mining as possible: that is what makes it
             // possible to check that the switch responds, and that without a
@@ -7273,6 +7301,7 @@ mod tests {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
+            backup_checks: BackupChecks::default(),
             index: None,
             mining: Some(Arc::new(crate::mining::Mining::new(false))),
             node: Arc::new(Node::new(NETWORK, c)),
@@ -7700,40 +7729,88 @@ mod tests {
         );
     }
 
-    /// The holder checks the sheet of paper against the wallet: its own code
-    /// matches, another's does not, and a single slip is located by its
-    /// group of four.
+    /// The holder checks the sheet of paper against the wallet, and the
+    /// answer is yes or no, nothing else: another wallet's code, another
+    /// network's, an address, a one-character slip and garbage all read
+    /// `not_right`, and no field says where a slip is or what fits (until
+    /// 0.6.2, `slip` named both).
     #[test]
     fn the_backup_code_is_checked_against_the_wallet() {
         let c = context_with_funds();
         let code = c.wallet.as_ref().unwrap().lock().unwrap().backup_code();
+        let mut typo: Vec<char> = code.chars().collect();
+        let last = typo.len() - 1;
+        typo[last] = if typo[last] == 'q' { 'p' } else { 'q' };
+        let typo: String = typo.into_iter().collect();
+        let cases = [
+            (code.clone(), true),
+            (
+                Wallet::from_seed([0x5d; 32], Network::Regtest).backup_code(),
+                false,
+            ),
+            (
+                Wallet::from_seed([0x5a; 32], Network::Testnet).backup_code(),
+                false,
+            ),
+            (
+                Wallet::from_seed([0x5d; 32], Network::Regtest)
+                    .new_address()
+                    .to_string_bech32(),
+                false,
+            ),
+            (typo, false),
+            ("not a code at all".to_string(), false),
+        ];
+        // A minute apart: the limit of checks is tested on its own below.
+        let t0 = std::time::Instant::now();
+        for (i, (text, good)) in cases.iter().enumerate() {
+            let params = Json::obj().set("code", Json::str(text.clone())).build();
+            let at = t0 + std::time::Duration::from_secs(61 * i as u64);
+            let r = c.checkbackup(&params, at).expect("an answer");
+            let expected = Json::obj()
+                .set(
+                    "status",
+                    Json::str(if *good { "matches" } else { "not_right" }),
+                )
+                .set("matches", Json::Bool(*good))
+                .build();
+            assert_eq!(r.encode(), expected.encode(), "case {i}");
+        }
+        // Through the dispatcher too.
         let r = call_ok(&c, "checkbackup", &format!(r#"{{"code":"{code}"}}"#));
         assert_eq!(r.get("status").and_then(|v| v.as_str()), Some("matches"));
-        assert_eq!(r.get("matches"), Some(&Json::Bool(true)));
-        let other = Wallet::from_seed([0x5d; 32], Network::Regtest).backup_code();
-        let r = call_ok(&c, "checkbackup", &format!(r#"{{"code":"{other}"}}"#));
-        assert_eq!(
-            r.get("status").and_then(|v| v.as_str()),
-            Some("another_wallet")
-        );
-        let pos = code.len() - 3;
-        let mut typo: Vec<char> = code.chars().collect();
-        typo[pos] = if typo[pos] == 'q' { 'p' } else { 'q' };
-        let typo: String = typo.into_iter().collect();
-        let r = call_ok(&c, "checkbackup", &format!(r#"{{"code":"{typo}"}}"#));
-        assert_eq!(r.get("status").and_then(|v| v.as_str()), Some("unreadable"));
-        let slip = r.get("slip").expect("a slip");
-        assert_eq!(
-            slip.get("position").and_then(|v| v.as_u64()),
-            Some(pos as u64 + 1)
-        );
-        assert_eq!(
-            slip.get("group").and_then(|v| v.as_u64()),
-            Some((pos / 4 + 1) as u64)
-        );
-        assert_eq!(
-            slip.get("in_group").and_then(|v| v.as_u64()),
-            Some((pos % 4 + 1) as u64)
+    }
+
+    /// Five checks a minute, for the whole wallet: a sixth is refused and
+    /// says so, whatever the code; a minute after the first, one more is
+    /// granted. The refused attempt is not counted.
+    #[test]
+    fn a_sixth_backup_check_within_a_minute_is_refused() {
+        let c = context(true);
+        let code = c.wallet.as_ref().unwrap().lock().unwrap().backup_code();
+        let params = Json::obj().set("code", Json::str(code)).build();
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        for i in 0..BACKUP_CHECKS_PER_MINUTE as u64 {
+            assert!(c.checkbackup(&params, at(i * 10)).is_ok(), "check {i}");
+        }
+        let refused = c.checkbackup(&params, at(59)).expect_err("a sixth");
+        let text = refused
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("");
+        assert!(text.starts_with("too many attempts"), "{text}");
+        // Sixty seconds after the first: one more, and only one.
+        assert!(c.checkbackup(&params, at(60)).is_ok());
+        assert!(c.checkbackup(&params, at(61)).is_err());
+        assert!(c.checkbackup(&params, at(70)).is_ok());
+        // Through the dispatcher, whatever the code: the five of the last
+        // minute (20, 30, 40, 60 and 70 s) still count.
+        let r = call(&c, "checkbackup", r#"{"code":"anything"}"#);
+        assert!(
+            error_text(&r).starts_with("too many attempts"),
+            "{}",
+            r.encode()
         );
     }
 
@@ -10383,6 +10460,7 @@ mod tests {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
+            backup_checks: BackupChecks::default(),
             index: None,
             mining: None,
             node: Arc::new(Node::new(NETWORK, chain)),
@@ -10865,6 +10943,7 @@ mod tests {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
+            backup_checks: BackupChecks::default(),
             index: None,
             mining: None,
             node,

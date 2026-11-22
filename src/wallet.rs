@@ -380,70 +380,21 @@ impl Wallet {
                 return Err(WalletError::BackupIsAnAddress);
             }
         }
-        let (hrp, data) = crate::bech32::decode(code).map_err(|_| WalletError::InvalidBackup)?;
-        if hrp != seed_hrp(network) {
-            return Err(WalletError::BackupForOtherNetwork);
-        }
-        if data.len() != 32 {
-            return Err(WalletError::InvalidBackup);
-        }
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(&data);
-        Ok(seed)
-    }
-
-    /// The one-character slip that would make an unreadable backup code
-    /// readable: its position (1 = the first character of the code as
-    /// typed, spaces left out), the character typed and the one that fits.
-    ///
-    /// Bech32m detects a slip, it does not say where. Trying the 32
-    /// characters of its alphabet at each position finds the code a single
-    /// substitution away, if there is exactly one: the holder is then told
-    /// where to look on the sheet, never handed a code to accept blindly.
-    /// Several candidates, or none: no suggestion.
-    pub fn backup_slip(code: &str, network: Network) -> Option<(usize, char, char)> {
-        const ALPHABET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-        // The same characters left out as the decoding leaves out, so that a
-        // position counts as the holder counts on the sheet.
-        let cleaned: Vec<char> = code
-            .chars()
-            .filter(|c| {
-                !c.is_whitespace()
-                    && !matches!(
-                        *c,
-                        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}'
-                    )
-            })
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        let decodes = |text: &str| {
-            Wallet::seed_from_backup(text, network)
-                .map(|mut seed| crate::kdf::wipe(&mut seed))
-                .is_ok()
+        // The decoded bytes are the seed, or most of it: wiped on every path,
+        // whatever the answer.
+        let (hrp, mut data) =
+            crate::bech32::decode(code).map_err(|_| WalletError::InvalidBackup)?;
+        let answer = if hrp != seed_hrp(network) {
+            Err(WalletError::BackupForOtherNetwork)
+        } else if data.len() != 32 {
+            Err(WalletError::InvalidBackup)
+        } else {
+            let mut seed = [0u8; 32];
+            seed.copy_from_slice(&data);
+            Ok(seed)
         };
-        if cleaned.len() > 200 || decodes(&cleaned.iter().collect::<String>()) {
-            return None;
-        }
-        let separator = cleaned.iter().rposition(|c| *c == '1')?;
-        let mut found = None;
-        for i in separator + 1..cleaned.len() {
-            for &a in ALPHABET {
-                let a = a as char;
-                if a == cleaned[i] {
-                    continue;
-                }
-                let mut attempt = cleaned.clone();
-                attempt[i] = a;
-                let text: String = attempt.iter().collect();
-                if decodes(&text) {
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some((i + 1, cleaned[i], a));
-                }
-            }
-        }
-        found
+        crate::kdf::wipe(&mut data);
+        answer
     }
 
     /// Whether `code` is the backup code of this wallet: what the holder
@@ -3545,59 +3496,22 @@ mod tests {
         );
     }
 
-    /// A single slip in a backup code is located, never applied: the holder
-    /// is told which character to check. Two or more slips, or a code that
-    /// reads already: no suggestion. And the wallet recognises its own code,
-    /// not another's.
+    /// A backup code is recognised by its own wallet only, and an unreadable
+    /// one is only said to be unreadable: since 0.6.3 nothing locates or
+    /// suggests a character, which would write part of the secret on screen
+    /// and help whoever holds an almost complete code.
     #[test]
-    fn a_single_slip_in_a_backup_code_is_located() {
+    fn a_backup_code_matches_its_own_wallet_only() {
         let w = Wallet::from_seed([0x4b; 32], Network::Regtest);
         let code = w.backup_code();
-        assert_eq!(Wallet::backup_slip(&code, Network::Regtest), None);
-        let sep = code.rfind('1').unwrap();
-        for pos in [sep + 1, sep + 10, code.len() - 1] {
-            let wrong = if code.as_bytes()[pos] == b'q' {
-                'p'
-            } else {
-                'q'
-            };
-            let mut typo: Vec<char> = code.chars().collect();
-            typo[pos] = wrong;
-            let typo: String = typo.into_iter().collect();
-            assert_eq!(
-                Wallet::backup_slip(&typo, Network::Regtest),
-                Some((pos + 1, wrong, code.as_bytes()[pos] as char)),
-                "slip at {pos}"
-            );
-            // Spaced in groups, as written on paper: positions count the
-            // characters, not the spaces.
-            let spaced: String = typo
-                .chars()
-                .enumerate()
-                .flat_map(|(i, c)| {
-                    if i > 0 && i % 4 == 0 {
-                        vec![' ', c]
-                    } else {
-                        vec![c]
-                    }
-                })
-                .collect();
-            assert_eq!(
-                Wallet::backup_slip(&spaced, Network::Regtest).map(|s| s.0),
-                Some(pos + 1)
-            );
-        }
-        let mut two: Vec<char> = code.chars().collect();
-        for pos in [sep + 2, sep + 20] {
-            two[pos] = if two[pos] == 'q' { 'p' } else { 'q' };
-        }
-        assert_eq!(
-            Wallet::backup_slip(&two.into_iter().collect::<String>(), Network::Regtest),
-            None
-        );
         assert_eq!(w.backup_matches(&code), Ok(true));
         let other = Wallet::from_seed([0x4c; 32], Network::Regtest).backup_code();
         assert_eq!(w.backup_matches(&other), Ok(false));
+        let mut typo: Vec<char> = code.chars().collect();
+        let last = typo.len() - 1;
+        typo[last] = if typo[last] == 'q' { 'p' } else { 'q' };
+        let typo: String = typo.into_iter().collect();
+        assert_eq!(w.backup_matches(&typo), Err(WalletError::InvalidBackup));
         assert!(w.backup_matches("anything").is_err());
     }
 

@@ -38,8 +38,11 @@ rm code.txt
 
 The setup page (`q21 wallet` in an empty folder) offers the same restore: the
 code goes through the body of a local request, never through an address or a
-command line. A code with a single wrong character is not accepted, and the
-message says which group of four to check on the sheet.
+command line. A code with a wrong character is not accepted, and the message
+only says that this backup code is not right: since 0.6.3 neither the setup
+page nor `q21 restore` says where a character is wrong or which one would fit
+— that wrote part of the secret on screen, or in a log, and helped whoever
+holds an almost complete code. Check the whole code against the sheet.
 
 **What the code restores, and what it does not.** The balance, every address
 and the names come back from the code alone. A payment channel lives in its
@@ -79,8 +82,24 @@ journal, beside the wallet in the data folder, and the code does not hold it:
   peer that answers as an old copy would, or says nothing, cannot be told
   apart from an honest one by the copy itself (red-team campaign 8).
 
-`checkbackup` (the wallet page: Info → Check my backup) checks the sheet
-against the wallet at any time, long before the day it is needed.
+`checkbackup` (the wallet page: Info → Test my backup code) checks the sheet
+against the wallet at any time, long before the day it is needed. Since
+0.6.3:
+
+- the answer is yes or no: `{"status":"matches","matches":true}` or
+  `{"status":"not_right","matches":false}` — another wallet's code, another
+  network's, an address and an unreadable code all read `not_right`, and
+  nothing says where a character is wrong;
+- five checks a minute at most, for the whole wallet, whoever asks; the sixth
+  is refused ("too many attempts: wait a minute…");
+- on the page, the code is typed from the sheet: pasting and dropping are
+  refused, nothing can be copied out of the field, and the field shows only
+  the prefix (`tq21seed1` on testnet), the next four characters and the last
+  four, a dot for each of the others. The page keeps the code in one
+  variable, never in the field, and forgets it as soon as the check is sent,
+  after two minutes without a keystroke, when the tab changes, when the
+  section is folded and when the page is hidden or left. The answer goes
+  away after thirty seconds.
 
 ## What the data directory remembers
 

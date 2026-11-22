@@ -167,6 +167,52 @@ fn v1_the_backup_code_no_longer_goes_through_the_command_line() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A restore from a code with one character changed says the code is not
+/// right, and nothing more: until 0.6.2 it named the group, the character
+/// typed and the one that fit — part of the secret on screen, and help for
+/// whoever holds an almost complete code.
+#[test]
+fn a_mistyped_backup_code_is_refused_without_naming_the_place() {
+    let d = test_dir("restore-typo");
+    std::fs::create_dir_all(&d).unwrap();
+    let passphrase = d.join("passphrase.txt");
+    private_file(&passphrase, "test passphrase\n");
+    let code = Wallet::from_seed([0x5a; 32], Network::Regtest).backup_code();
+    let mut typo: Vec<char> = code.chars().collect();
+    let last = typo.len() - 1;
+    let (typed, fits) = (if typo[last] == 'q' { 'p' } else { 'q' }, typo[last]);
+    typo[last] = typed;
+    let typo: String = typo.into_iter().collect();
+    let code_file = d.join("code.txt");
+    private_file(&code_file, &format!("{typo}\n"));
+    let target = d.join("wallet");
+    let s = Command::new(q21())
+        .arg("--datadir")
+        .arg(&target)
+        .arg("--passphrase-file")
+        .arg(&passphrase)
+        .arg("--backup-code-file")
+        .arg(&code_file)
+        .args(["restore", "regtest", "lamport"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("start");
+    assert!(!s.status.success(), "a mistyped code must not restore");
+    let err = String::from_utf8_lossy(&s.stderr).to_lowercase();
+    assert!(err.contains("this backup code is not right"), "{err}");
+    for told in [
+        "group",
+        "character",
+        "would make",
+        &format!("\"{typed}\""),
+        &format!("\"{fits}\""),
+    ] {
+        assert!(!err.contains(told), "the refusal says {told:?}:\n{err}");
+    }
+    assert!(!target.join("wallet.dat").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// V2 — `wallet.tmp` is born 0600, `addresses.dat` is 0600, the directory
 /// 0700.
 ///

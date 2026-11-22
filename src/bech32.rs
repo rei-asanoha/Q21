@@ -55,11 +55,13 @@ fn hrp_expand(hrp: &str) -> Vec<u8> {
 fn convert_bits(data: &[u8], from: u32, to: u32, pad: bool) -> Option<Vec<u8>> {
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
-    let mut out = Vec::new();
+    // Sized once: a vector that grows leaves copies of its bytes behind.
+    let mut out = Vec::with_capacity(data.len() * from as usize / to as usize + 1);
     let maxv: u32 = (1 << to) - 1;
 
     for &value in data {
         if (value as u32) >> from != 0 {
+            crate::kdf::wipe(&mut out);
             return None;
         }
         acc = (acc << from) | value as u32;
@@ -75,6 +77,7 @@ fn convert_bits(data: &[u8], from: u32, to: u32, pad: bool) -> Option<Vec<u8>> {
             out.push(((acc << (to - bits)) & maxv) as u8);
         }
     } else if bits >= from || ((acc << (to - bits)) & maxv) != 0 {
+        crate::kdf::wipe(&mut out);
         return None;
     }
     Some(out)
@@ -142,24 +145,31 @@ pub fn decode(s: &str) -> Result<(String, Vec<u8>), Bech32Error> {
         return Err(Bech32Error::InvalidHrp);
     }
 
+    // What is decoded here can be a seed (a backup code): every buffer that
+    // holds its digits is wiped before it is freed, whatever the answer.
     let mut values = Vec::with_capacity(s.len() - sep - 1);
     for c in s[sep + 1..].bytes() {
-        let pos = CHARSET
-            .iter()
-            .position(|&x| x == c)
-            .ok_or(Bech32Error::InvalidChar)?;
+        let Some(pos) = CHARSET.iter().position(|&x| x == c) else {
+            crate::kdf::wipe(&mut values);
+            return Err(Bech32Error::InvalidChar);
+        };
         values.push(pos as u8);
     }
 
-    let mut checksum_input = hrp_expand(hrp);
+    let mut checksum_input = Vec::with_capacity(hrp.len() * 2 + 1 + values.len());
+    checksum_input.extend_from_slice(&hrp_expand(hrp));
     checksum_input.extend_from_slice(&values);
-    if polymod(&checksum_input) != BECH32M_CONST {
-        return Err(Bech32Error::InvalidChecksum);
-    }
-
-    let data = &values[..values.len() - 6];
-    let bytes = convert_bits(data, 5, 8, false).ok_or(Bech32Error::InvalidPadding)?;
-    Ok((hrp.to_string(), bytes))
+    let valid = polymod(&checksum_input) == BECH32M_CONST;
+    crate::kdf::wipe(&mut checksum_input);
+    let answer = if !valid {
+        Err(Bech32Error::InvalidChecksum)
+    } else {
+        convert_bits(&values[..values.len() - 6], 5, 8, false)
+            .map(|bytes| (hrp.to_string(), bytes))
+            .ok_or(Bech32Error::InvalidPadding)
+    };
+    crate::kdf::wipe(&mut values);
+    answer
 }
 
 #[cfg(test)]

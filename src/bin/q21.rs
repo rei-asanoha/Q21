@@ -2939,34 +2939,28 @@ fn cmd_restore(
             Secret(typed)
         }
     };
-    let seed = Wallet::seed_from_backup(code.as_str(), chosen_network).map_err(|e| match e {
+    let seed = Wallet::seed_from_backup(code.as_str(), chosen_network)
+        .map_err(|e| backup_code_refusal(e, chosen_network))?;
+    cmd_init_with(datadir, network, scheme, passphrase_file, Some(seed))
+}
+
+/// Why a backup code does not restore, in the words the holder reads (the
+/// command line and the first-run screen alike).
+///
+/// An unreadable code is only said to be not right. Until 0.6.2 a single
+/// slip was located — its group, the character typed and the one that fit:
+/// part of the secret written on screen or in a log, and help for whoever
+/// holds an almost complete code. The holder checks the whole code against
+/// the sheet instead.
+fn backup_code_refusal(e: q21_core::wallet::WalletError, network: Network) -> String {
+    match e {
         q21_core::wallet::WalletError::BackupForOtherNetwork => {
             "this backup code belongs to another network".to_string()
         }
         q21_core::wallet::WalletError::BackupIsAnAddress => {
-            address_instead_of_code_message(chosen_network)
+            address_instead_of_code_message(network)
         }
-        _ => unreadable_code_message(code.as_str(), chosen_network),
-    })?;
-    cmd_init_with(datadir, network, scheme, passphrase_file, Some(seed))
-}
-
-/// Why a backup code does not read, and — when a single character is wrong —
-/// which one: by its group of four, as the code is written down, so the
-/// holder checks that place on the sheet. The correction is never applied
-/// for them.
-fn unreadable_code_message(code: &str, network: Network) -> String {
-    let base = "backup code unreadable: the checksum does not match. Check the copy — \
-                the alphabet used contains no 1, b, i or o.";
-    match Wallet::backup_slip(code, network) {
-        Some((pos, typed, fits)) => format!(
-            "{base} One character looks wrong: group {}, character {} of the group \
-             (character {pos} of the code) reads \"{typed}\"; \"{fits}\" would make the \
-             code readable. Check that place on your sheet.",
-            (pos - 1) / 4 + 1,
-            (pos - 1) % 4 + 1
-        ),
-        None => base.to_string(),
+        _ => "this backup code is not right".to_string(),
     }
 }
 
@@ -6138,6 +6132,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             })),
             #[cfg(feature = "mldsa")]
             channels: channel_manager,
+            backup_checks: Default::default(),
         };
         // The explorer shell is served without a token: it carries no data,
         // and it is the one that asks the user for the token. Every RPC
@@ -7836,13 +7831,7 @@ fn handle_setup(
                 Some(code) if !code.trim().is_empty() => {
                     match Wallet::seed_from_backup(code.trim(), network) {
                         Ok(g) => Some(g),
-                        Err(q21_core::wallet::WalletError::BackupForOtherNetwork) => {
-                            return error("this backup code belongs to another network")
-                        }
-                        Err(q21_core::wallet::WalletError::BackupIsAnAddress) => {
-                            return error(&address_instead_of_code_message(network))
-                        }
-                        Err(_) => return error(&unreadable_code_message(code.trim(), network)),
+                        Err(e) => return error(&backup_code_refusal(e, network)),
                     }
                 }
                 _ => None,
