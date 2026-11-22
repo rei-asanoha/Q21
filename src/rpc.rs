@@ -7421,7 +7421,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "mldsa")]
     fn error_text(r: &Json) -> String {
         r.get("error")
             .and_then(|e| e.get("message"))
