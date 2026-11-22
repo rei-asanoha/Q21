@@ -3141,7 +3141,9 @@ async function loadInfo(){
 // - the code lives in `backupCode` only. The field shows a mask of it — the
 //   prefix, the next four characters and the last four, dots elsewhere — and
 //   never receives the code itself. Each edit is read back from the mask at
-//   the caret, one shown character for one character of the code;
+//   the caret, one shown character for one character of the code. A
+//   character once shown as a dot stays a dot: erasing from the end no
+//   longer brings the hidden part back into view one character at a time;
 // - it is typed from the sheet: pasting and dropping are refused, and
 //   nothing can be copied or cut out of the field;
 // - it is forgotten as soon as the request is built, after two minutes
@@ -3153,14 +3155,17 @@ const BACKUP_PREFIXES = ["tq21seed1", "rq21seed1", "q21seed1"];
 const BACKUP_IDLE_MS = 120000;
 const BACKUP_RESULT_MS = 30000;
 let backupCode = "";
+// For each character of the code: whether it was never shown as a dot.
+let backupClear = [];
 let backupShown = "";
 let backupIdleTimer = null;
 let backupResultTimer = null;
 
 // What the field shows of a code: the network prefix as far as it is typed,
-// the four characters after it and the last four; a dot for each of the
-// others, so that a position in the field is a position in the code.
-function backupMask(code){
+// the four characters after it and the last four, each only if it was
+// never shown as a dot (`clear`); a dot for each of the others, so that a
+// position in the field is a position in the code.
+function backupMask(code, clear){
   const low = code.toLowerCase();
   let head = 0;
   for (const p of BACKUP_PREFIXES){
@@ -3171,20 +3176,22 @@ function backupMask(code){
   head += 4;
   let shown = "";
   for (let i = 0; i < code.length; i++){
-    shown += (i < head || i >= code.length - 4) ? code[i] : "•";
+    shown += (clear[i] && (i < head || i >= code.length - 4)) ? code[i] : "•";
   }
   return shown;
 }
 
 function paintBackupField(caret){
   const field = document.getElementById("backup-field");
-  field.value = backupMask(backupCode);
+  field.value = backupMask(backupCode, backupClear);
   backupShown = field.value;
+  backupClear = backupClear.map((clear, i) => clear && backupShown[i] !== "•");
   if (document.activeElement === field) field.setSelectionRange(caret, caret);
 }
 
 function forgetBackupCode(){
   backupCode = "";
+  backupClear = [];
   backupShown = "";
   clearTimeout(backupIdleTimer);
   backupIdleTimer = null;
@@ -3227,6 +3234,8 @@ function backupEdited(){
   while (head < most && old[head] === now[head]) head++;
   const typed = now.slice(head, caret).replace(/[\s\u200B\u200C\u200D\uFEFF\u00AD\u2022]/g, "");
   backupCode = backupCode.slice(0, head) + typed + backupCode.slice(old.length - tail);
+  backupClear = backupClear.slice(0, head).concat(
+    new Array(typed.length).fill(true), backupClear.slice(old.length - tail));
   paintBackupField(head + typed.length);
   backupKeystroke();
 }
@@ -9245,13 +9254,15 @@ mod tests {
         assert!(!assigned.is_empty());
         for value in &assigned {
             assert!(
-                ["backupMask(backupCode)", "backupShown"].contains(value),
+                ["backupMask(backupCode, backupClear)", "backupShown"].contains(value),
                 "the field receives {value}"
             );
         }
         assert!(part.contains(r#"document.getElementById("backup-field").value = "";"#));
         assert!(!part.contains(".value = code") && !part.contains(".value = backupCode"));
-        assert!(part.contains(r#"shown += (i < head || i >= code.length - 4) ? code[i] : "•";"#));
+        assert!(part.contains(
+            r#"shown += (clear[i] && (i < head || i >= code.length - 4)) ? code[i] : "•";"#
+        ));
         assert!(part.contains(r#"const BACKUP_PREFIXES = ["tq21seed1", "rq21seed1", "q21seed1"];"#));
         // Pasting and dropping refused, and said so; nothing copied out.
         assert!(part.contains(r#"field.addEventListener("paste", refuseBackupPaste);"#));
@@ -9312,6 +9323,93 @@ mod tests {
         ] {
             assert!(!PAGE.contains(gone), "still in the page: {gone}");
         }
+    }
+
+    /// The backup field, run as the page runs it: a code typed in full, then
+    /// erased from the end, or from just after the four characters shown at
+    /// its start. No character ever shown as a dot is shown again. The mask
+    /// used to follow the code alone: each Backspace moved the four clear
+    /// characters at the end one place left, and fifty of them read the
+    /// whole hidden part. Typed again, a character shows as it did.
+    ///
+    /// Runs the page's own functions under `node`; where `node` cannot be
+    /// started, says so and checks nothing more.
+    #[test]
+    fn erasing_the_backup_field_never_shows_a_hidden_character() {
+        let s = script();
+        let part = &s[s.find("const BACKUP_PREFIXES").unwrap()..];
+        let part = &part[..part.find("(function(){").unwrap()];
+        let harness = r#"
+const field = { value: "", selectionStart: 0, setSelectionRange(a){ this.selectionStart = a; } };
+const out = { innerHTML: "" };
+const document = { activeElement: field, getElementById: id => id === "backup-field" ? field : out };
+globalThis.setTimeout = () => 0;
+globalThis.clearTimeout = () => {};
+"#;
+        let attack = r#"
+const code = "tq21seed1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(2);
+let orig = [];
+function visible(){
+  const s = new Set();
+  for (let i = 0; i < field.value.length; i++) if (field.value[i] !== "•") s.add(orig[i]);
+  return s;
+}
+function type(ch){
+  const c = field.selectionStart;
+  field.value = field.value.slice(0, c) + ch + field.value.slice(c);
+  field.selectionStart = c + ch.length;
+  orig.splice(c, 0, orig.length ? Math.max(...orig) + 1 : 0);
+  backupEdited();
+}
+function backspace(){
+  const c = field.selectionStart;
+  field.value = field.value.slice(0, c - 1) + field.value.slice(c);
+  field.selectionStart = c - 1;
+  orig.splice(c - 1, 1);
+  backupEdited();
+}
+function attack(name, caret, times){
+  forgetBackupCode();
+  orig = [];
+  field.selectionStart = 0;
+  for (const ch of code) type(ch);
+  if (backupCode !== code) throw new Error(name + ": typed " + backupCode);
+  const shown = visible();
+  const hidden = [...Array(code.length).keys()].filter(i => !shown.has(i));
+  if (hidden.length < 50) throw new Error(name + ": only " + hidden.length + " hidden");
+  field.selectionStart = caret;
+  for (let k = 0; k < times; k++){
+    backspace();
+    for (const i of visible()) if (!shown.has(i)){
+      throw new Error(name + ": character " + i + " shown after " + (k + 1) + " erased");
+    }
+  }
+  const left = orig.map(i => code[i]).join("");
+  if (backupCode !== left) throw new Error(name + ": the code is " + backupCode + ", not " + left);
+  // Typed again: shown as before.
+  const ch = code[orig.length];
+  field.selectionStart = field.value.length;
+  type(ch);
+  if (field.value[field.value.length - 1] !== ch) throw new Error(name + ": a typed character hidden");
+}
+attack("from the end", code.length, 50);
+attack("after the start", "tq21seed1".length + 4, "tq21seed1".length + 4);
+console.log("no hidden character shown");
+"#;
+        let path = std::env::temp_dir().join(format!("q21-backup-field-{}.js", std::process::id()));
+        std::fs::write(&path, format!("{harness}\n{part}\n{attack}")).unwrap();
+        let run = std::process::Command::new("node").arg(&path).output();
+        let _ = std::fs::remove_file(&path);
+        let Ok(run) = run else {
+            eprintln!("node cannot be started: the backup field was not run");
+            return;
+        };
+        let said = String::from_utf8_lossy(&run.stdout).to_string()
+            + &String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success() && said.contains("no hidden character shown"),
+            "{said}"
+        );
     }
 
     /// A clock running late is said at the top of every tab, from the node's
