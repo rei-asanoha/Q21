@@ -1375,12 +1375,20 @@ fn channel_terms(network: Network, accepted_min_delay: Option<u16>) -> Json {
 /// The optional `max_fee` of a call that spends: the fee, in units, the holder
 /// saw and confirmed. A fee above it is refused, never paid.
 fn max_fee_param(params: &Json) -> Result<Option<u64>, Json> {
-    match params.get("max_fee") {
+    opt_u64_param(params, "max_fee", "an integer, in units")
+}
+
+/// An optional integer parameter: absent or null is `None`; present, it must
+/// be an integer of zero or more, or the call is refused (`what` says what is
+/// expected). A negative or unreadable value is never read as absent:
+/// `getblock {"height":-1}` answered with the tip (testnet, 0.6.2).
+fn opt_u64_param(params: &Json, name: &str, what: &str) -> Result<Option<u64>, Json> {
+    match params.get(name) {
         None | Some(Json::Null) => Ok(None),
         Some(v) => v
             .as_u64()
             .map(Some)
-            .ok_or_else(|| rpc_error(ERR_PARAMS, "parameter 'max_fee': an integer, in units")),
+            .ok_or_else(|| rpc_error(ERR_PARAMS, &format!("parameter '{name}': {what}"))),
     }
 }
 
@@ -4099,17 +4107,22 @@ impl RpcContext {
     /// (red-team campaign 9). And a side branch's transactions are never
     /// validated, only its shape and its work.
     fn getblock(&self, params: &Json, full: bool) -> Result<Json, Json> {
+        // A height or an id given and unreadable is refused: the tip is the
+        // answer to no parameter at all, never to a wrong one.
+        let height = opt_u64_param(params, "height", "a block height, an integer of 0 or more")?;
+        let id = match params.get("id") {
+            None | Some(Json::Null) => None,
+            Some(v) => Some(v.as_str().and_then(Hash256::from_hex).ok_or_else(|| {
+                rpc_error(ERR_PARAMS, "parameter 'id': a block id, 64 hex characters")
+            })?),
+        };
         // A header alone is read from the index, never from the body: a
         // five-hundred-byte answer read four megabytes (campaign 10).
         if !full {
             let header = self.node.with_chain(|c| {
-                let id = if let Some(h) = params.get("height").and_then(|v| v.as_u64()) {
+                let id = if let Some(h) = height {
                     c.active_at(h)
-                } else if let Some(id) = params
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .and_then(Hash256::from_hex)
-                {
+                } else if let Some(id) = id {
                     Some(id)
                 } else {
                     Some(c.tip_id())
@@ -4123,13 +4136,9 @@ impl RpcContext {
             };
         }
         let block = self.node.with_chain(|c| {
-            let b = if let Some(h) = params.get("height").and_then(|v| v.as_u64()) {
+            let b = if let Some(h) = height {
                 c.block_at(h)
-            } else if let Some(id) = params
-                .get("id")
-                .and_then(|v| v.as_str())
-                .and_then(Hash256::from_hex)
-            {
+            } else if let Some(id) = id {
                 c.block_by_id(&id)
             } else {
                 // Without a parameter: the tip block.
@@ -4360,10 +4369,11 @@ impl RpcContext {
     }
 
     fn getemission(&self, params: &Json) -> Result<Json, Json> {
-        let height = match params.get("height").and_then(|v| v.as_u64()) {
-            Some(h) => h,
-            None => self.node.with_chain(|c| c.height()),
-        };
+        let height =
+            match opt_u64_param(params, "height", "a block height, an integer of 0 or more")? {
+                Some(h) => h,
+                None => self.node.with_chain(|c| c.height()),
+            };
         let cumulative = emission::total_supply_at(height);
         Ok(Json::obj()
             .set("height", Json::u64(height))
@@ -5062,9 +5072,7 @@ impl RpcContext {
         // it (red-team campaign 6, round 4).
         let scheme = address.scheme;
         let mine = |o: &crate::tx::TxOut| o.pubkey_hash == key_hash && o.scheme == scheme;
-        let maximum = params
-            .get("max")
-            .and_then(|v| v.as_u64())
+        let maximum = opt_u64_param(params, "max", "an integer, from 1 to 200")?
             .unwrap_or(50)
             .clamp(1, 200) as usize;
 
@@ -5752,9 +5760,7 @@ impl RpcContext {
     /// makes people believe funds have vanished.
     fn listtransactions(&self, params: &Json) -> Result<Json, Json> {
         let w = self.require_wallet()?;
-        let limit = params
-            .get("limit")
-            .and_then(|v| v.as_u64())
+        let limit = opt_u64_param(params, "limit", "an integer, from 1 to 2000")?
             .unwrap_or(50)
             // A page asks for more with "Show more"; two thousand rows are
             // read once, on demand, not at every refresh of a closed tab.
@@ -6251,14 +6257,10 @@ impl RpcContext {
     /// transactions already pending pay.
     fn estimatefee(&self, params: &Json) -> Result<Json, Json> {
         let w = self.require_wallet()?;
-        let n_inputs = params
-            .get("inputs")
-            .and_then(|v| v.as_u64())
+        let n_inputs = opt_u64_param(params, "inputs", "an integer, from 1 to 100")?
             .unwrap_or(1)
             .clamp(1, 100);
-        let n_outputs = params
-            .get("outputs")
-            .and_then(|v| v.as_u64())
+        let n_outputs = opt_u64_param(params, "outputs", "an integer, from 1 to 100")?
             .unwrap_or(2)
             .clamp(1, 100);
 
@@ -8967,6 +8969,55 @@ mod tests {
         let c = context(false);
         let r = call_ok(&c, "getblock", "{}");
         assert!(r.get("header").is_some());
+    }
+
+    /// A height, a count or a block id given and unreadable — negative, a
+    /// string, a list — is refused with the parameter error, never read
+    /// as absent: `getblock {"height":-1}` answered with the tip (testnet,
+    /// 0.6.2). Absent or null still means the default.
+    #[test]
+    fn a_negative_or_unreadable_height_or_count_is_refused() {
+        let c = context_with_funds();
+        let address = c.wallet.as_ref().unwrap().lock().unwrap().new_address();
+        let address = address.to_string_bech32();
+        for (method, field, extra) in [
+            ("getblock", "height", ""),
+            ("getblockheader", "height", ""),
+            ("getemission", "height", ""),
+            ("getaddress", "max", &*format!(r#","address":"{address}""#)),
+            ("listtransactions", "limit", ""),
+            ("estimatefee", "inputs", ""),
+            ("estimatefee", "outputs", ""),
+        ] {
+            for bad in ["-1", "-9223372036854775808", r#""3""#, "true", "[]"] {
+                let r = call(&c, method, &format!(r#"{{"{field}":{bad}{extra}}}"#));
+                let e = r
+                    .get("error")
+                    .unwrap_or_else(|| panic!("{method} {field}={bad} answered: {}", r.encode()));
+                assert_eq!(
+                    e.get("code").and_then(|v| v.as_i64()),
+                    Some(ERR_PARAMS),
+                    "{method} {field}={bad}: {}",
+                    r.encode()
+                );
+            }
+            for fine in ["1", "null"] {
+                call_ok(&c, method, &format!(r#"{{"{field}":{fine}{extra}}}"#));
+            }
+        }
+        for method in ["getblock", "getblockheader"] {
+            for bad in [r#""zz""#, "7", r#""00""#] {
+                let r = call(&c, method, &format!(r#"{{"id":{bad}}}"#));
+                assert_eq!(
+                    r.get("error")
+                        .and_then(|e| e.get("code"))
+                        .and_then(|v| v.as_i64()),
+                    Some(ERR_PARAMS),
+                    "{method} id={bad}: {}",
+                    r.encode()
+                );
+            }
+        }
     }
 
     /// The fee is always stated - known, or admitted as unknown.

@@ -1681,15 +1681,16 @@ fn flaw_integers_beyond_i64_go_through_a_string() {
         "the field must not come back out as a string: {n}"
     );
 
-    // As a string: no more conversion. The parameter is simply absent, and
-    // `getemission` falls back to the chain height - zero here.
+    // As a string: no more conversion. The parameter is refused, never read
+    // as absent: `getemission` no longer falls back to the chain height
+    // (testnet, 0.6.2: `getblock {"height":-1}` answered with the tip).
     let s = body_of(&post_rpc(
         h.addr,
         r#"{"jsonrpc":"2.0","id":1,"method":"getemission","params":{"height":"18446744073709551615"}}"#,
     ))
     .to_string();
     assert!(
-        s.contains("\"height\":0"),
+        s.contains("-32602") && !s.contains("\"result\""),
         "a string must no longer count as an integer: {s}"
     );
     assert!(
