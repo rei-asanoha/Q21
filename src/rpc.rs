@@ -9063,9 +9063,10 @@ mod tests {
             crate::net::INBOUND_PER_GROUP
         )));
         // An entry point of 0.6.3, as the wire sees it: the reason, then
-        // the close.
+        // the close. Dialed as a bootstrap address is.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = listener.local_addr().unwrap();
+        c.node.note_entry_point(at);
         c.node.connect(at).unwrap();
         let (mut s, _) = listener.accept().unwrap();
         let frame = crate::wire::Message::Reject {

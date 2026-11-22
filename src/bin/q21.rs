@@ -3115,6 +3115,7 @@ fn cmd_diagnostic(datadir: &Path, args: &[String]) -> Result<(), String> {
             if node.is_connected_to(*sa) {
                 continue;
             }
+            node.note_entry_point(*sa);
             if node.connect(*sa).is_err() {
                 println!("      handshake    REFUSED at opening");
                 continue;
@@ -5981,6 +5982,9 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                         opened = true;
                         break;
                     }
+                    // An entry point: its refusal, if it says why, is
+                    // recorded for the status.
+                    node.note_entry_point(*sa);
                     match node.connect(*sa) {
                         Ok(_) => {
                             println!("  connecting to {a} ({sa})");
@@ -8491,6 +8495,7 @@ fn dial_missing(
                     if node.is_connected_to(sa) {
                         continue;
                     }
+                    node.note_entry_point(sa);
                     if node.connect(sa).is_ok() {
                         if !quiet {
                             println!("  reconnecting to {a} ({sa})");

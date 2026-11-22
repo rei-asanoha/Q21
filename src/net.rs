@@ -375,6 +375,9 @@ pub const REFUSED_FULL: &str = "full";
 /// How long the refusal an entry point explained is remembered, for the
 /// status.
 pub const REFUSAL_MEMORY: Duration = Duration::from_secs(600);
+/// Entry points kept as such ([`Node::note_entry_point`]): far more than
+/// the addresses a bootstrap list resolves to.
+pub const MAX_ENTRY_POINTS: usize = 256;
 
 /// The log reason of a refusal for a group that has all its slots.
 const GROUP_SLOTS_TAKEN: &str = "its address group already has all its slots";
@@ -2629,6 +2632,10 @@ pub struct Node {
     /// link to one of them can make a later link to the same node redundant:
     /// see the `Version` arm.
     configured: Arc<std::sync::RwLock<HashSet<SocketAddr>>>,
+    /// The bootstrap addresses dialed in the clear, as resolved: with
+    /// `configured`, the entry points whose refusal is recorded (see
+    /// [`Node::note_entry_point`]).
+    entry_points: Arc<std::sync::RwLock<HashSet<SocketAddr>>>,
     /// The payment-channel component, when this node runs channels (regtest,
     /// testnet).
     /// Its presence is what makes the node advertise the channel capability and
@@ -2772,6 +2779,7 @@ impl Node {
             reach_signer: Arc::new(std::sync::RwLock::new(None)),
             reach_announced: Arc::new(Mutex::new(None)),
             configured: Arc::new(std::sync::RwLock::new(HashSet::new())),
+            entry_points: Arc::new(std::sync::RwLock::new(HashSet::new())),
             channel_sink: Arc::new(std::sync::RwLock::new(None)),
             activation_warned: Arc::new(Mutex::new(HashSet::new())),
             activation_warned_at: Arc::new(Mutex::new(None)),
@@ -3006,6 +3014,29 @@ impl Node {
         if let Ok(mut g) = self.configured.write() {
             *g = labels.into_iter().collect();
         }
+    }
+
+    /// Records `addr` as an entry point: a bootstrap address, as resolved,
+    /// about to be dialed in the clear. Only an entry point's refusal is
+    /// recorded and shown: any address learned from gossip, once dialed,
+    /// could otherwise make this node say for ten minutes that an entry
+    /// point turned it away. At most [`MAX_ENTRY_POINTS`] are kept.
+    pub fn note_entry_point(&self, addr: SocketAddr) {
+        if let Ok(mut g) = self.entry_points.write() {
+            if g.len() < MAX_ENTRY_POINTS {
+                g.insert(addr);
+            }
+        }
+    }
+
+    /// Whether `addr` is an entry point: dialed in the clear as one (see
+    /// [`Node::note_entry_point`]), or, through Tor, the label of a
+    /// bootstrap address the operator configured.
+    fn is_entry_point(&self, addr: SocketAddr) -> bool {
+        let known = |set: &std::sync::RwLock<HashSet<SocketAddr>>| {
+            set.read().map(|g| g.contains(&addr)).unwrap_or(false)
+        };
+        known(&self.entry_points) || known(&self.configured)
     }
 
     /// Declares this node's own onion service, announced to every
@@ -6343,8 +6374,10 @@ impl Node {
                     }
                 }
                 // An entry point we called says why it does not take us.
-                // Read from a peer we dialed only, before its handshake: the
-                // explanation of a refusal, nothing more.
+                // Read from a peer we dialed only, before its handshake, and
+                // only at a bootstrap address: the explanation of a refusal,
+                // nothing more. Any address learned from gossip could send
+                // one too.
                 Message::Reject {
                     ref command,
                     ref reason,
@@ -6353,7 +6386,8 @@ impl Node {
                         .peers
                         .get(&id)
                         .filter(|p| p.outbound && !handshaked)
-                        .map(|p| p.addr);
+                        .map(|p| p.addr)
+                        .filter(|a| self.is_entry_point(*a));
                     if let (Some(addr), Some(code), "version") =
                         (dialed, refusal_code(reason), command.as_str())
                     {
@@ -8995,6 +9029,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
         let at = listener.local_addr().unwrap();
         let fifth = node();
+        fifth.note_entry_point(at);
         fifth.connect(at).expect("connect");
         let (s, _) = listener.accept().expect("accept");
         entry.accept_inbound(s, Some(household(99)));
@@ -9019,6 +9054,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
         let at = listener.local_addr().unwrap();
         let caller = node();
+        caller.note_entry_point(at);
         caller.connect(at).expect("connect");
         let (s, _) = listener.accept().expect("accept");
         entry.accept_inbound(s, Some(other(99)));
@@ -9031,12 +9067,14 @@ mod tests {
     }
 
     /// A refusal is read only from a node this one dialed, before its
-    /// handshake, and only for a code it knows: an inbound peer, or one
-    /// already handshaked, cannot make this node say it was turned away.
+    /// handshake, at a bootstrap address, and only for a code it knows: an
+    /// inbound peer, one already handshaked, or an address learned from
+    /// gossip cannot make this node say an entry point turned it away.
     #[test]
     fn a_refusal_is_read_only_from_an_entry_point_being_called() {
         let n = node();
         let addr: SocketAddr = "203.0.113.9:21121".parse().unwrap();
+        n.note_entry_point(addr);
         let reject = |code: &str| Message::Reject {
             command: "version".to_string(),
             reason: code.to_string(),
@@ -9072,6 +9110,16 @@ mod tests {
         );
         assert!(n.handle(3, reject(REFUSED_GROUP_FULL)));
         assert_eq!(n.refusal_from(addr), Some(REFUSED_GROUP_FULL));
+        // Dialed, before its handshake, but no entry point: an address
+        // learned from gossip.
+        let gossip: SocketAddr = "198.51.100.20:21121".parse().unwrap();
+        fake_peer(&n, 4, gossip, true);
+        assert!(n.handle(4, reject(REFUSED_GROUP_FULL)));
+        assert_eq!(n.refusal_from(gossip), None, "from an address of gossip");
+        // Through Tor, the label of a configured bootstrap address is one.
+        n.set_configured_targets(vec![gossip]);
+        assert!(n.handle(4, reject(REFUSED_GROUP_FULL)));
+        assert_eq!(n.refusal_from(gossip), Some(REFUSED_GROUP_FULL));
         n.shutdown();
     }
 
