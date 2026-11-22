@@ -502,8 +502,10 @@ pub const BACKUP_CHECKS_PER_MINUTE: usize = 5;
 ///
 /// A check answers yes or no, and a yes is the seed: whoever holds a code
 /// with a few characters missing could otherwise try the candidates one by
-/// one through the page. Counted for the wallet, not per client: every
-/// client of this node is the same computer.
+/// one through the page. A second line only: the code's own checksum lets
+/// them test candidates offline, without the node; keeping the sheet private
+/// is the protection. Counted for the wallet, not per client: every client
+/// of this node is the same computer.
 #[derive(Default)]
 pub struct BackupChecks(Mutex<Vec<std::time::Instant>>);
 
@@ -5454,8 +5456,10 @@ impl RpcContext {
     /// unreadable code got the position of a single slip and the character
     /// that fit: part of the secret on screen, and help for whoever holds an
     /// almost complete code. At most [`BACKUP_CHECKS_PER_MINUTE`] a minute
-    /// (see [`BackupChecks`]). The code is compared, never stored, and its
-    /// decoded bytes are wiped.
+    /// (see [`BackupChecks`]), a second line only: an almost complete code
+    /// can be tested offline with its checksum. The code is compared, never
+    /// stored; the copies made to read it and its decoded bytes are wiped,
+    /// not the request as the server read and parsed it.
     fn checkbackup(&self, params: &Json, now: std::time::Instant) -> Result<Json, Json> {
         let w = self.require_wallet()?;
         let code = params

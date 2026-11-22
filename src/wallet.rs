@@ -381,17 +381,25 @@ impl Wallet {
         // tab, a non-breaking space, a zero-width character. All of them are
         // removed before decoding, so that a correct code is always accepted,
         // whatever its formatting.
-        let cleaned: String = code
-            .chars()
-            .filter(|c| {
-                !c.is_whitespace()
-                    && !matches!(
-                        *c,
-                        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}'
-                    )
-            })
-            .collect();
-        let code = cleaned.as_str();
+        //
+        // Built at its final size, never grown: no copy of the code is left
+        // behind unwiped by a reallocation.
+        let mut cleaned = String::with_capacity(code.len());
+        cleaned.extend(code.chars().filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    *c,
+                    '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}'
+                )
+        }));
+        let answer = Wallet::seed_from_clean_backup(&cleaned, network);
+        // The cleaned copy of the code is wiped too, whatever the answer.
+        crate::kdf::wipe(&mut cleaned.into_bytes());
+        answer
+    }
+
+    /// [`Wallet::seed_from_backup`], for a code already cleaned.
+    fn seed_from_clean_backup(code: &str, network: Network) -> Result<[u8; 32], WalletError> {
         // A receiving address pasted here is recognized by its prefix, even
         // before decoding: it is the most likely mix-up, and it deserves its
         // own answer rather than the generic verdict.

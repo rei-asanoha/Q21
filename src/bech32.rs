@@ -133,8 +133,16 @@ pub fn decode(s: &str) -> Result<(String, Vec<u8>), Bech32Error> {
     if has_lower && has_upper {
         return Err(Bech32Error::MixedCase);
     }
-    let s = s.to_ascii_lowercase();
+    // What is decoded can be a seed: the lowercase copy of the code is wiped
+    // too, whatever the answer.
+    let lower = s.to_ascii_lowercase();
+    let answer = decode_lowercase(&lower);
+    crate::kdf::wipe(&mut lower.into_bytes());
+    answer
+}
 
+/// [`decode`], for a string already in lowercase.
+fn decode_lowercase(s: &str) -> Result<(String, Vec<u8>), Bech32Error> {
     let sep = s.rfind('1').ok_or(Bech32Error::MissingSeparator)?;
     if sep == 0 || sep + 7 > s.len() {
         return Err(Bech32Error::MissingSeparator);

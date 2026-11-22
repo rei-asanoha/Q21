@@ -91,15 +91,26 @@ against the wallet at any time, long before the day it is needed. Since
   network's, an address and an unreadable code all read `not_right`, and
   nothing says where a character is wrong;
 - five checks a minute at most, for the whole wallet, whoever asks; the sixth
-  is refused ("too many attempts: wait a minute…");
+  is refused ("too many attempts: wait a minute…"). This limit is a second
+  line only: whoever holds an almost complete code can test the candidates
+  offline with the code's own checksum, without asking the node. What
+  protects the code is keeping the sheet private;
+- the node compares the code and never stores it. The copies it makes to
+  read it (the code without its spaces, then in lowercase) and the bytes
+  decoded from it are wiped once compared; the request itself, as the RPC
+  server received and parsed it, is not;
 - on the page, the code is typed from the sheet: pasting and dropping are
   refused, nothing can be copied out of the field, and the field shows only
   the prefix (`tq21seed1` on testnet), the next four characters and the last
-  four, a dot for each of the others. The page keeps the code in one
-  variable, never in the field, and forgets it as soon as the check is sent,
-  after two minutes without a keystroke, when the tab changes, when the
-  section is folded and when the page is hidden or left. The answer goes
-  away after thirty seconds.
+  four, a dot for each of the others. A character once shown as a dot stays
+  a dot, even when the characters after it are erased: only characters typed
+  since show again. A keyboard that composes characters (an input method,
+  as for Japanese) shows what it is composing in clear until it is done;
+  the mask applies then. The page keeps the code in one variable, never in
+  the field, and forgets it as soon as the check is sent, after two minutes
+  without a keystroke, when the tab changes, when the section is folded and
+  when the page is hidden or left. The answer goes away after thirty
+  seconds.
 
 ## What the data directory remembers
 
