@@ -835,3 +835,37 @@ fn a_round_does_not_wait_on_a_connection_busy_with_a_record() {
     assert!(took < Duration::from_secs(1), "the round waited {took:?}");
     assert_eq!(ends[1].t.manager().pending_opens(), (0, 1));
 }
+
+/// An opening our own wallet can no longer fund once the peer accepted it
+/// (its coins went to another opening meanwhile) is nothing the acceptor
+/// did: it is not charged as misconduct, and the funder forgets the channel
+/// at once, its journal too, instead of leaving it in `opening` for a day.
+#[test]
+fn an_opening_our_wallet_cannot_fund_is_forgotten_and_blames_nobody() {
+    let (ends, wire) = link(49, 50, "unfundable");
+    connect(&ends, &wire);
+    assert!(ends[0].t.send(ends[0].conn, hello_from(&ends)));
+    assert_eq!(pump(&ends, &wire, |_, b| Some(b)), 0, "misconduct charged");
+    // The acceptor answered as far as its Accept: the funding is what failed.
+    assert_eq!(ends[1].t.manager().list().len(), 1);
+    let funder = ends[0].t.manager();
+    assert!(funder.list().is_empty(), "the funder still lists it");
+    assert_eq!(funder.pending_opens(), (0, 0));
+    assert_eq!(funder.openings_to_fund(u64::MAX), (0, 0));
+    let dir = std::env::temp_dir().join(format!(
+        "q21chan-transport-{}-unfundable-49",
+        std::process::id()
+    ));
+    let journals = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|x| x == "jrnl" || x == "peer")
+        })
+        .count();
+    assert_eq!(journals, 0, "the funder's journal stayed");
+    // And the session goes on.
+    assert!(ends[0].t.has_session(ends[0].conn) && ends[1].t.has_session(ends[1].conn));
+}

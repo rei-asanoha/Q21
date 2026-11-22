@@ -1185,6 +1185,29 @@ impl ChannelManager {
         (g.pending_funder.len(), g.pending_acceptor.len())
     }
 
+    /// The openings of ours that will still take coins from the wallet, and
+    /// what they take in all: each sent and not answered yet, or answered
+    /// and its funding not built yet. Its coins are only held back once it
+    /// is built. An opening sent to connection `replaced` is left out: the
+    /// next opening sent there replaces it.
+    pub fn openings_to_fund(&self, replaced: u64) -> (usize, u64) {
+        let mut g = self.inner.lock().unwrap();
+        g.expire_pending();
+        let sent = g
+            .pending_funder
+            .iter()
+            .filter(|(peer, _)| **peer != replaced)
+            .map(|(_, p)| p.capacity);
+        let answered = g
+            .unfunded_iter(false)
+            .filter(|c| {
+                c.machine.phase() == Phase::Opening && c.machine.funding_outpoint().is_none()
+            })
+            .map(|c| c.machine.params().capacity.units());
+        sent.chain(answered)
+            .fold((0, 0), |(n, sum), c| (n + 1, sum.saturating_add(c)))
+    }
+
     /// The network the channels live on.
     pub fn network(&self) -> Network {
         self.network
@@ -2698,7 +2721,33 @@ impl ChannelManager {
                 // the funder could enforce to get it back.
                 let funding_output = chan.machine.funding_output();
                 drop(g); // the fund hook takes the chain lock
-                let tx = (self.hooks.fund)(cid, funding_output)?;
+                let tx = match (self.hooks.fund)(cid, funding_output) {
+                    Ok(tx) => tx,
+                    // Our own wallet cannot fund it (its coins went to
+                    // another opening or a send meanwhile): nothing the
+                    // acceptor did, and nothing of ours is at stake. The
+                    // channel is forgotten at once rather than left in
+                    // `opening` for a day; the acceptor forgets it when no
+                    // Funding comes.
+                    Err(e) => {
+                        let mut g = self.inner.lock().unwrap();
+                        if g.channels
+                            .get(&cid)
+                            .is_some_and(|c| c.machine.funding_outpoint().is_none())
+                        {
+                            let held = self.forget(&mut g, cid);
+                            drop(g);
+                            if let Some(tx) = held {
+                                (self.hooks.reserve)(&tx, false);
+                            }
+                            eprintln!(
+                                "channel {}: the wallet cannot fund it ({e}); opening given up",
+                                cid.to_hex()
+                            );
+                        }
+                        return Ok(Vec::new());
+                    }
+                };
                 // Its coins are held back at once: until it is broadcast, a
                 // round trip from now, they are in no mempool, and any other
                 // spend would choose them again.

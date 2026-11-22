@@ -2207,7 +2207,7 @@ impl RpcContext {
             .ok_or_else(|| rpc_error(ERR_PARAMS, "capacity (in units) is required"))?;
         let (delay, depth) = channel_open_terms(self.network, params)?;
         Self::channel_fee_within(params)?;
-        self.channel_funds_within(capacity)?;
+        self.channel_funds_within(mgr, peer, capacity)?;
         let frame = mgr
             .open(peer, capacity, delay, depth)
             .map_err(|e| rpc_error(ERR_REQUEST, &e))?;
@@ -2251,15 +2251,27 @@ impl RpcContext {
     /// held back by no other funding, spent by no pending send). The funding
     /// is only built once the peer has answered: an opening past the
     /// balance was accepted, and stayed in `opening` for a day, its funding
-    /// impossible (testnet, 0.6.2).
+    /// impossible (testnet, 0.6.2). The openings already sent whose funding
+    /// is not built yet count too, each with its fee: their coins are only
+    /// held back once the peer answers, and two openings sent at once could
+    /// each pass on the same coins.
     ///
     /// A node without the wallet methods leaves it to the funding itself.
     #[cfg(feature = "mldsa")]
-    fn channel_funds_within(&self, capacity: u64) -> Result<(), Json> {
+    fn channel_funds_within(
+        &self,
+        mgr: &crate::channel::manager::ChannelManager,
+        peer: u64,
+        capacity: u64,
+    ) -> Result<(), Json> {
         let Some(w) = self.wallet.as_ref() else {
             return Ok(());
         };
-        let needed = capacity.saturating_add(CHANNEL_FUND_FEE);
+        let (others, committed) = mgr.openings_to_fund(peer);
+        let needed = capacity
+            .saturating_add(CHANNEL_FUND_FEE)
+            .saturating_add(committed)
+            .saturating_add(CHANNEL_FUND_FEE.saturating_mul(others as u64));
         let g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
@@ -8615,6 +8627,33 @@ mod tests {
         assert_eq!(r.get("status").and_then(|v| v.as_str()), Some("opening"));
         assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(mgr.pending_opens(), (1, 0));
+        // Another peer, before that opening is funded: its coins are not held
+        // back yet, and still count. Both passed, and the second funding
+        // failed once its peer had answered.
+        mgr.on_session(2, &"dd".repeat(32), "", [0x51; 32]);
+        let r = call(
+            &c,
+            "channelopen",
+            &format!(
+                r#"{{"peer":2,"capacity":{}}}"#,
+                crate::channel::MIN_CAPACITY
+            ),
+        );
+        let message = r
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| panic!("a second opening accepted: {}", r.encode()));
+        assert!(message.contains("insufficient funds"), "{message}");
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(mgr.pending_opens(), (1, 0));
+        // The same peer again: the new opening replaces the first one.
+        call_ok(
+            &c,
+            "channelopen",
+            &format!(r#"{{"peer":1,"capacity":{affordable}}}"#),
+        );
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
