@@ -559,6 +559,9 @@ enum CloseTracker {
 const UNKNOWN_TOLD_MAX: usize = 256;
 /// Of which, from any one peer.
 const UNKNOWN_TOLD_PER_PEER: usize = 2;
+/// Openings our wallet could not fund remembered, the latest (see
+/// `Inner::given_up`).
+const GIVEN_UP_MAX: usize = 64;
 
 /// Channels we accepted that are not yet funded on chain, across all peers.
 /// Each holds a journal and is reloaded at every start until it opens or
@@ -822,6 +825,12 @@ struct Inner {
     /// was restored from its backup code. Told once each, at most
     /// [`UNKNOWN_TOLD_MAX`] (campaign 14, RT2-1).
     unknown_told: Vec<(Hash256, String)>,
+    /// Openings of ours given up because our own wallet could not fund them
+    /// once accepted, the latest [`GIVEN_UP_MAX`]. The acceptor keeps each
+    /// up to [`INBOUND_FUNDING_TTL`] and offers its reestablish at every
+    /// session meanwhile: a channel this wallet dropped itself, not one it
+    /// lost to a restore, so nothing is told.
+    given_up: Vec<Hash256>,
     /// Acceptor indices offered in a HelloBack whose open never came:
     /// offered again first, so Hellos that lead nowhere spend no index.
     free_acceptor: Vec<u32>,
@@ -1009,6 +1018,7 @@ impl ChannelManager {
                 tip: 0,
                 tip_noted: false,
                 unknown_told: Vec::new(),
+                given_up: Vec::new(),
                 free_acceptor: Vec::new(),
                 key_hashes: None,
                 claimed: HashMap::new(),
@@ -1185,27 +1195,52 @@ impl ChannelManager {
         (g.pending_funder.len(), g.pending_acceptor.len())
     }
 
-    /// The openings of ours that will still take coins from the wallet, and
-    /// what they take in all: each sent and not answered yet, or answered
-    /// and its funding not built yet. Its coins are only held back once it
-    /// is built. An opening sent to connection `replaced` is left out: the
-    /// next opening sent there replaces it.
-    pub fn openings_to_fund(&self, replaced: u64) -> (usize, u64) {
+    /// The openings of ours that will still take coins from the wallet, by
+    /// the capacity each funds, in the order their fundings are most likely
+    /// built: those answered and not built yet, then those sent and not
+    /// answered yet, the oldest first in each. Their coins are only held
+    /// back once built. An opening sent to connection `replaced` is left
+    /// out: the next opening sent there replaces it.
+    ///
+    /// An answered opening counts only within [`PENDING_OPEN_TTL`] of its
+    /// journal: an honest acceptor answers within seconds. One whose Accept
+    /// never came — the peer went quiet, or our Open was lost — stays in
+    /// `opening` for a day, and counted all that time, refusing any opening
+    /// the wallet could not fund twice over. Should its Accept come later
+    /// and the wallet no longer fund it, it is given up then.
+    pub fn openings_to_fund(&self, replaced: u64) -> Vec<u64> {
         let mut g = self.inner.lock().unwrap();
         g.expire_pending();
-        let sent = g
-            .pending_funder
-            .iter()
-            .filter(|(peer, _)| **peer != replaced)
-            .map(|(_, p)| p.capacity);
-        let answered = g
+        let ttl = g.pending_ttl;
+        let mut answered: Vec<(std::time::Duration, Hash256, u64)> = g
             .unfunded_iter(false)
             .filter(|c| {
                 c.machine.phase() == Phase::Opening && c.machine.funding_outpoint().is_none()
             })
-            .map(|c| c.machine.params().capacity.units());
-        sent.chain(answered)
-            .fold((0, 0), |(n, sum), c| (n + 1, sum.saturating_add(c)))
+            .filter_map(|c| {
+                let cid = c.machine.channel_id();
+                // An age that cannot be read counts as none: still counted.
+                let age = std::fs::metadata(self.journal_path(cid))
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .unwrap_or_default();
+                (age < ttl).then(|| (age, cid, c.machine.params().capacity.units()))
+            })
+            .collect();
+        answered.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut sent: Vec<(std::time::Instant, u64)> = g
+            .pending_funder
+            .iter()
+            .filter(|(peer, _)| **peer != replaced)
+            .map(|(_, p)| (p.since, p.capacity))
+            .collect();
+        sent.sort_by_key(|s| s.0);
+        answered
+            .into_iter()
+            .map(|a| a.2)
+            .chain(sent.into_iter().map(|s| s.1))
+            .collect()
     }
 
     /// The network the channels live on.
@@ -2627,8 +2662,10 @@ impl ChannelManager {
                 // RT2-1). Only a claim — nothing ties a channel id to this
                 // wallet — so it is worded as one, and bounded per peer and in
                 // all: a stranger naming made-up channels gets one line or two,
-                // and cannot fill the list alone (B6-2).
-                let archived = g.archived.iter().any(|a| a.channel_id == cid);
+                // and cannot fill the list alone (B6-2). An opening of ours
+                // given up unfunded is no such channel (`Inner::given_up`).
+                let archived =
+                    g.archived.iter().any(|a| a.channel_id == cid) || g.given_up.contains(&cid);
                 let from_peer = g
                     .unknown_told
                     .iter()
@@ -2736,6 +2773,10 @@ impl ChannelManager {
                             .is_some_and(|c| c.machine.funding_outpoint().is_none())
                         {
                             let held = self.forget(&mut g, cid);
+                            if g.given_up.len() >= GIVEN_UP_MAX {
+                                g.given_up.remove(0);
+                            }
+                            g.given_up.push(cid);
                             drop(g);
                             if let Some(tx) = held {
                                 (self.hooks.reserve)(&tx, false);

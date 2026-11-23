@@ -2258,6 +2258,15 @@ impl RpcContext {
     /// held back once the peer answers, and two openings sent at once could
     /// each pass on the same coins.
     ///
+    /// Each opening is given its own coins, in turn, as its funding will
+    /// choose them, the new one last: a funding takes confirmed coins only,
+    /// and the change of the one before is not confirmed yet. One check for
+    /// the sum let a wallet holding a single coin of 10 open twice 4: the
+    /// first funding took the coin, and the second failed once its peer
+    /// had answered, the opening already announced as sent. A new opening
+    /// that could only be funded by taking an earlier one's coins is
+    /// refused: the earlier one is answered first.
+    ///
     /// A node without the wallet methods leaves it to the funding itself.
     #[cfg(feature = "mldsa")]
     fn channel_funds_within(
@@ -2269,18 +2278,22 @@ impl RpcContext {
         let Some(w) = self.wallet.as_ref() else {
             return Ok(());
         };
-        let (others, committed) = mgr.openings_to_fund(peer);
-        let needed = capacity
-            .saturating_add(CHANNEL_FUND_FEE)
-            .saturating_add(committed)
-            .saturating_add(CHANNEL_FUND_FEE.saturating_mul(others as u64));
+        let mut openings = mgr.openings_to_fund(peer);
+        openings.push(capacity);
+        let fee = Amount::from_units(CHANNEL_FUND_FEE);
         let g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
         self.node
             .with_chain_and_mempool(|c, m| {
-                g.select_coins_avoiding(&c.utxo, c.height(), needed, &|o| m.spends(o), &[])
-                    .map(|_| ())
+                let spendable = g.spendable(&c.utxo, c.height());
+                let mut taken = std::collections::HashSet::new();
+                for value in openings {
+                    let avoid = |o: &crate::tx::OutPoint| m.spends(o) || taken.contains(o);
+                    let (coins, _) = g.funding_coins(&spendable, value, fee, &avoid, &[])?;
+                    taken.extend(coins.into_iter().map(|e| e.0));
+                }
+                Ok(())
             })
             .map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))
     }
@@ -8658,6 +8671,89 @@ mod tests {
         );
         assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each opening not funded yet needs coins of its own: a funding takes
+    /// confirmed coins only, and the change of the one before is not
+    /// confirmed when the next is built. A wallet of one coin passed two
+    /// openings of less than half of it each, and the second funding failed
+    /// once its peer had answered; with two such coins, both are funded.
+    #[test]
+    #[cfg(feature = "mldsa")]
+    fn each_opening_is_funded_by_coins_of_its_own() {
+        use crate::channel::manager::{ChannelManager, Hooks};
+        for coins in [1u64, 2] {
+            let dir = std::env::temp_dir()
+                .join(format!("q21-rpc-open-coins-{}-{coins}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let hooks = Hooks {
+                splice: Box::new(|_, _, _, _, _| Err("no splices here".into())),
+                fund: Box::new(|_, _| Err("no".into())),
+                broadcast: Box::new(|_| Ok(())),
+                sweep_address: Box::new(|| crate::hash::Hash256::ZERO),
+                payout_address: Box::new(|| crate::hash::Hash256::ZERO),
+                reserve: Box::new(|_, _| {}),
+            };
+            let mgr = Arc::new(ChannelManager::new(
+                NETWORK,
+                10,
+                [0x6cu8; 32],
+                dir.clone(),
+                12,
+                2,
+                hooks,
+            ));
+            let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = sent.clone();
+            mgr.set_outbound(Box::new(move |_, _| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                true
+            }));
+            mgr.on_session(1, &"ee".repeat(32), "", [0x50; 32]);
+            mgr.on_session(2, &"dd".repeat(32), "", [0x51; 32]);
+            let mut c = context_with_coins(crate::sig::SchemeId::MlDsa87, coins);
+            c.channels = Some(mgr.clone());
+            let spendable = call_ok(&c, "getbalance", "{}")
+                .get("spendable")
+                .and_then(|v| v.get("units"))
+                .and_then(|v| v.as_u64())
+                .expect("spendable");
+            // Two openings, with their fees, fit in one coin.
+            let coin = spendable / coins;
+            let capacity = coin / 2 - CHANNEL_FUND_FEE - MIN_OUTPUT_VALUE;
+            assert!(capacity >= crate::channel::MIN_CAPACITY);
+            let open = |peer: u64| {
+                call(
+                    &c,
+                    "channelopen",
+                    &format!(r#"{{"peer":{peer},"capacity":{capacity}}}"#),
+                )
+            };
+            let opening = |r: &Json| {
+                r.get("result")
+                    .and_then(|r| r.get("status"))
+                    .and_then(|v| v.as_str())
+                    == Some("opening")
+            };
+            let r = open(1);
+            assert!(opening(&r), "{}", r.encode());
+            let r = open(2);
+            if coins == 1 {
+                let message = r
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| panic!("one coin, two openings: {}", r.encode()));
+                assert!(message.contains("insufficient funds"), "{message}");
+                assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 1);
+                assert_eq!(mgr.pending_opens(), (1, 0));
+            } else {
+                assert!(opening(&r), "two coins, two openings: {}", r.encode());
+                assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 2);
+                assert_eq!(mgr.pending_opens(), (2, 0));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// On testnet `channelopen` takes only what a testnet peer accepts: a

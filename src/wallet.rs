@@ -1990,13 +1990,10 @@ impl Wallet {
         if fee.units() > crate::consensus::MAX_SUPPLY {
             return Err(WalletError::AmountOutOfRange);
         }
-        let needed = value
-            .checked_add(fee.units())
-            .filter(|t| *t <= crate::consensus::MAX_SUPPLY)
-            .ok_or(WalletError::AmountOutOfRange)?;
-        let (chosen, total) = self.select_without_dust(utxo, height, needed, avoid, pending)?;
+        let spendable = self.spendable(utxo, height);
+        let (chosen, total) = self.funding_coins(&spendable, value, fee, avoid, pending)?;
         let mut outputs = vec![funding_output];
-        let change = total - needed;
+        let change = total - value - fee.units();
         if change >= crate::consensus::MIN_OUTPUT_VALUE {
             let change_address = self.new_address();
             outputs.push(TxOut {
@@ -2006,6 +2003,28 @@ impl Wallet {
             });
         }
         self.finish_prepare(chosen, outputs, height)
+    }
+
+    /// The coins [`Self::prepare_funding`] chooses among `spendable` for a
+    /// channel funding of `value` units and its `fee`, and their total.
+    /// `channelopen` runs it once per opening not funded yet, each leaving
+    /// out the coins the ones before it took: each funding needs coins of
+    /// its own, and the change of one is not confirmed when the next is
+    /// built.
+    #[allow(clippy::type_complexity)]
+    pub fn funding_coins(
+        &self,
+        spendable: &[(OutPoint, TxOut, u32)],
+        value: u64,
+        fee: Amount,
+        avoid: &dyn Fn(&OutPoint) -> bool,
+        pending: &[(OutPoint, TxOut)],
+    ) -> Result<(Vec<(OutPoint, TxOut, u32)>, u64), WalletError> {
+        let needed = value
+            .checked_add(fee.units())
+            .filter(|t| *t <= crate::consensus::MAX_SUPPLY)
+            .ok_or(WalletError::AmountOutOfRange)?;
+        self.select_without_dust_among(spendable, needed, avoid, pending)
     }
 
     /// [`Self::select_coins_avoiding`], but a change that would fall below
@@ -2023,14 +2042,28 @@ impl Wallet {
         avoid: &dyn Fn(&OutPoint) -> bool,
         pending: &[(OutPoint, TxOut)],
     ) -> Result<(Vec<(OutPoint, TxOut, u32)>, u64), WalletError> {
-        let (chosen, total) = self.select_coins_avoiding(utxo, height, needed, avoid, pending)?;
+        let spendable = self.spendable(utxo, height);
+        self.select_without_dust_among(&spendable, needed, avoid, pending)
+    }
+
+    /// [`Self::select_without_dust`] among `spendable`, what
+    /// [`Self::spendable`] returned for the output set at hand.
+    #[allow(clippy::type_complexity)]
+    fn select_without_dust_among(
+        &self,
+        spendable: &[(OutPoint, TxOut, u32)],
+        needed: u64,
+        avoid: &dyn Fn(&OutPoint) -> bool,
+        pending: &[(OutPoint, TxOut)],
+    ) -> Result<(Vec<(OutPoint, TxOut, u32)>, u64), WalletError> {
+        let (chosen, total) = self.select_coins_among(spendable, needed, avoid, pending)?;
         let change = total - needed;
         if change == 0 || change >= crate::consensus::MIN_OUTPUT_VALUE {
             return Ok((chosen, total));
         }
         match needed.checked_add(crate::consensus::MIN_OUTPUT_VALUE) {
             Some(more) => Ok(self
-                .select_coins_avoiding(utxo, height, more, avoid, pending)
+                .select_coins_among(spendable, more, avoid, pending)
                 .unwrap_or((chosen, total))),
             None => Ok((chosen, total)),
         }

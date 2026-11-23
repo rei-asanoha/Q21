@@ -3020,12 +3020,15 @@ impl Node {
     /// about to be dialed in the clear. Only an entry point's refusal is
     /// recorded and shown: any address learned from gossip, once dialed,
     /// could otherwise make this node say for ten minutes that an entry
-    /// point turned it away. At most [`MAX_ENTRY_POINTS`] are kept.
+    /// point turned it away. At most [`MAX_ENTRY_POINTS`] are kept: when
+    /// full, they are forgotten and the latest resolutions start afresh,
+    /// rather than the entry points of a long run going unrecorded.
     pub fn note_entry_point(&self, addr: SocketAddr) {
         if let Ok(mut g) = self.entry_points.write() {
-            if g.len() < MAX_ENTRY_POINTS {
-                g.insert(addr);
+            if g.len() >= MAX_ENTRY_POINTS && !g.contains(&addr) {
+                g.clear();
             }
+            g.insert(addr);
         }
     }
 
@@ -9120,6 +9123,31 @@ mod tests {
         n.set_configured_targets(vec![gossip]);
         assert!(n.handle(4, reject(REFUSED_GROUP_FULL)));
         assert_eq!(n.refusal_from(gossip), Some(REFUSED_GROUP_FULL));
+        n.shutdown();
+    }
+
+    /// A node that resolved its bootstrap list for long enough to fill the
+    /// entry points still records the latest: they were kept up to the cap,
+    /// and every address resolved past it was never an entry point.
+    #[test]
+    fn the_latest_entry_point_is_kept_once_the_list_is_full() {
+        let n = node();
+        let at = |k: usize| -> SocketAddr {
+            format!("203.0.113.{}:{}", k % 200, 20000 + k)
+                .parse()
+                .unwrap()
+        };
+        for k in 0..MAX_ENTRY_POINTS {
+            n.note_entry_point(at(k));
+        }
+        assert!(n.is_entry_point(at(0)));
+        // Noted again when full: nothing is forgotten.
+        n.note_entry_point(at(0));
+        assert!(n.is_entry_point(at(MAX_ENTRY_POINTS - 1)));
+        let latest = at(MAX_ENTRY_POINTS);
+        n.note_entry_point(latest);
+        assert!(n.is_entry_point(latest), "the latest entry point ignored");
+        assert!(n.entry_points.read().unwrap().len() <= MAX_ENTRY_POINTS);
         n.shutdown();
     }
 

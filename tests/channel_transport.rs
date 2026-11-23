@@ -851,7 +851,7 @@ fn an_opening_our_wallet_cannot_fund_is_forgotten_and_blames_nobody() {
     let funder = ends[0].t.manager();
     assert!(funder.list().is_empty(), "the funder still lists it");
     assert_eq!(funder.pending_opens(), (0, 0));
-    assert_eq!(funder.openings_to_fund(u64::MAX), (0, 0));
+    assert!(funder.openings_to_fund(u64::MAX).is_empty());
     let dir = std::env::temp_dir().join(format!(
         "q21chan-transport-{}-unfundable-49",
         std::process::id()
@@ -868,4 +868,87 @@ fn an_opening_our_wallet_cannot_fund_is_forgotten_and_blames_nobody() {
     assert_eq!(journals, 0, "the funder's journal stayed");
     // And the session goes on.
     assert!(ends[0].t.has_session(ends[0].conn) && ends[1].t.has_session(ends[1].conn));
+}
+
+/// An opening our own wallet gave up once accepted is still kept by the
+/// acceptor for up to an hour, which offers its reestablish at every new
+/// session meanwhile: the funder knows it dropped that channel itself, and
+/// does not tell its holder of a channel lost to a restore from backup.
+#[test]
+fn a_given_up_opening_raises_no_restore_notice_at_the_next_session() {
+    let (ends, wire) = link(51, 52, "unfundable-notice");
+    connect(&ends, &wire);
+    assert!(ends[0].t.send(ends[0].conn, hello_from(&ends)));
+    assert_eq!(pump(&ends, &wire, |_, b| Some(b)), 0);
+    let funder = ends[0].t.manager();
+    assert!(funder.list().is_empty());
+    assert_eq!(ends[1].t.manager().list().len(), 1);
+    assert!(funder.unknown_channels().is_empty());
+    // A new session: the acceptor reestablishes the channel it still keeps.
+    let reset = vec![transport::VERSION, transport::T_RESET];
+    ends[0].t.deliver(ends[0].conn, &ends[0].link, &reset);
+    assert_eq!(pump(&ends, &wire, |_, b| Some(b)), 0);
+    assert!(ends[0].t.has_session(ends[0].conn) && ends[1].t.has_session(ends[1].conn));
+    assert!(
+        funder.unknown_channels().is_empty(),
+        "the funder told of a channel lost to a restore: {:?}",
+        funder.unknown_channels()
+    );
+}
+
+/// An opening the peer answered with its HelloBack and never accepted —
+/// our Open lost, or the peer gone quiet — stays in `opening` for a day,
+/// funding nothing. It counts against a new opening only while an answer
+/// could still come: past that, the wallet's coins are free for another.
+#[test]
+fn an_opening_never_accepted_stops_counting_against_new_ones() {
+    let (ends, wire) = link(53, 54, "never-accepted");
+    connect(&ends, &wire);
+    assert!(ends[0].t.send(ends[0].conn, hello_from(&ends)));
+    // The Hello reaches the acceptor; the Open after its HelloBack is lost.
+    let mut to_acceptor = 0;
+    pump(&ends, &wire, |to, b| {
+        if to == 1 && transport::frame_type(&b) == Some(transport::T_RECORD) {
+            to_acceptor += 1;
+            if to_acceptor == 2 {
+                return None;
+            }
+        }
+        Some(b)
+    });
+    let funder = ends[0].t.manager();
+    assert_eq!(funder.list().len(), 1);
+    assert!(ends[1].t.manager().list().is_empty());
+    assert_eq!(funder.openings_to_fund(ends[0].conn), vec![4_000_000]);
+    // A new session sends no Open again.
+    let reset = vec![transport::VERSION, transport::T_RESET];
+    ends[0].t.deliver(ends[0].conn, &ends[0].link, &reset);
+    pump(&ends, &wire, |_, b| Some(b));
+    for _ in 0..3 {
+        ends[0].t.tick();
+        ends[1].t.tick();
+        pump(&ends, &wire, |_, b| Some(b));
+    }
+    // Its journal last written longer ago than an answer takes.
+    let dir = std::env::temp_dir().join(format!(
+        "q21chan-transport-{}-never-accepted-53",
+        std::process::id()
+    ));
+    let then = std::time::SystemTime::now() - q21_core::channel::manager::PENDING_OPEN_TTL * 2;
+    let mut journals = 0;
+    for e in std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()) {
+        if e.path().extension().is_some_and(|x| x == "jrnl") {
+            journals += 1;
+            std::fs::File::options()
+                .write(true)
+                .open(e.path())
+                .unwrap()
+                .set_modified(then)
+                .unwrap();
+        }
+    }
+    assert_eq!(journals, 1);
+    assert!(funder.openings_to_fund(ends[0].conn).is_empty());
+    // Not forgotten for all that: its Accept may still come.
+    assert_eq!(funder.list().len(), 1);
 }
