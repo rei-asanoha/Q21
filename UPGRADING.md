@@ -67,6 +67,46 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.2 to 0.6.3
+
+0.6.3 changes no rule of the chain and no channel message: a 0.6.2 node and a
+0.6.3 node accept the same blocks and keep the same channels. Mining does not
+need to stop, and there is no deadline. It brings what the one-hour load tests
+on the real testnet found, and the hardening of the backup-code check.
+
+The testnet schedule is unchanged: payment channels open since block 4,980,
+names since block 5,200, block timestamps strictly after their parent's from
+block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.2 | 0.6.3 |
+|---|---|---|
+| Checking the backup code in the wallet page | A code with one wrong character was answered with its place and the expected character | The answer is only "your sheet is good" or "this code is not right"; the field is masked (its beginning and last four characters visible), typed only (no paste), and forgotten after use, on leaving, and after two minutes; five checks a minute at most |
+| Restoring from a code with a mistake | The command line and the setup screen named the wrong character | They say only that the code is not right |
+| `channelopen` with more than the wallet can fund, or out of a channel's bounds | Accepted, and left a channel "opening" for a day | Refused at once, with nothing recorded and nothing sent; each opening not yet funded keeps coins of its own |
+| A burst of channel payments | A payment could stay in flight until one side restarted | Messages past a peer's budget wait instead of being dropped; a session silent while a channel waits is renegotiated, and the payment is sent again |
+| A fifth node behind one home connection | Turned away by an entry point without a word | Told why (at most 4 per home connection), in its status, its log and `q21 diagnostic`, by entry points that run 0.6.3 |
+| A negative or unreadable height or count in an RPC call | Read as absent (`getblock {"height":-1}` gave the tip) | Refused with the parameter error |
+| Sending from a wallet with many coins | The wallet's coins were read up to six times per send, and the pending payments written to disk, while the node was locked: the explorer slowed down | The coins are read once, and the pending payments written right after the node is released, before the answer |
+
+## Who should upgrade, and when
+
+Everyone, when convenient: the servers first (entry points explain a refusal
+only from 0.6.3 on), then the PC and the Mac. All versions since 0.6.0 work
+together.
+
+## The servers
+
+Same steps as for 0.6.2 (the data folder, then `monitor.sh` from the
+archive). 0.6.3 has no activation height. Nothing changes in Caddy.
+
+## The data folder
+
+Nothing changes in its files: 0.6.2 and 0.6.3 read the same folder, both ways.
+
+---
+
 # Upgrading from 0.6.1 to 0.6.2
 
 0.6.2 changes no rule of the chain and nothing in a channel's messages: a 0.6.1
