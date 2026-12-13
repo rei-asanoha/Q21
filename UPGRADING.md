@@ -67,6 +67,43 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.3 to 0.6.4
+
+0.6.4 changes no rule of the chain and no channel message: a 0.6.3 node and a
+0.6.4 node accept the same blocks and keep the same channels. Mining does not
+need to stop, and there is no deadline. It brings the fixes of the fifteenth
+red-team campaign.
+
+The testnet schedule is unchanged: payment channels open since block 4,980,
+names since block 5,200, block timestamps strictly after their parent's from
+block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.3 | 0.6.4 |
+|---|---|---|
+| A stranger that connects to a node that listens and announces a height far above it | Paused the node's mining and showed its wallet "catching up", for as long as it stayed connected | Counts above the node's own height only while it brings blocks that extend its chain; a peer the node called counts as before |
+| A node under a file-size limit (`ulimit -f`, systemd's `LimitFSIZE=`) | Ended without a word at its first write past the limit | The write fails with a warning, as on a full disk, and the node stays up |
+| A block mined by the node itself | Left in the pool a name registration it had made impossible, and the next block was refused after a whole block of work | The pool is checked again after it, as after a block received |
+| A block file holding a body dated at the end of time | Stopped the node at startup on an overflow | Read back without stopping |
+
+## Who should upgrade, and when
+
+Everyone, when convenient: the entry points first (they listen, so any
+stranger could pause their mining), then the PC and the Mac. All versions
+since 0.6.0 work together.
+
+## The servers
+
+Same steps as for 0.6.3 (the data folder, then `monitor.sh` from the
+archive). 0.6.4 has no activation height. Nothing changes in Caddy.
+
+## The data folder
+
+Nothing changes in its files: 0.6.3 and 0.6.4 read the same folder, both ways.
+
+---
+
 # Upgrading from 0.6.2 to 0.6.3
 
 0.6.3 changes no rule of the chain and no channel message: a 0.6.2 node and a
