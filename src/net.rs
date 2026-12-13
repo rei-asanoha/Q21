@@ -1863,6 +1863,11 @@ struct Peer {
     /// pool. Both cost work or fees to fake; what keeps a peer out of reach of
     /// eviction (see [`eviction_candidate`]).
     last_useful: Option<Instant>,
+    /// Last time this peer was first to bring us a block that extended or
+    /// switched our chain: proof of work checked, no transaction counted. A
+    /// peer that called us counts for its claimed height only within
+    /// [`HEADERS_ANSWER_WAIT`] of it; see [`Node::max_announced_height`].
+    last_block: Option<Instant>,
     /// Blocks forking below our finality depth taken from this peer while we
     /// catch up; see [`DEEP_FORK_BUDGET`].
     deep_forks: usize,
@@ -3574,6 +3579,16 @@ impl Node {
     /// A peer that leaves our request for headers unanswered past
     /// [`HEADERS_ANSWER_WAIT`] counts for our own height, no more; one whose
     /// answer showed where its chain ends counts for that end.
+    ///
+    /// A peer that called us counts above our height only while it brings
+    /// blocks: within [`HEADERS_ANSWER_WAIT`] of the last one it was first to
+    /// bring that extended or switched our chain (see [`Peer::last_block`]).
+    /// Anyone can call a node that listens, and the height it announces costs
+    /// nothing: one stranger claiming a million paused the miner and showed
+    /// every wallet "catching up" for as long as it stayed connected
+    /// (campaign 15). A peer we called was chosen by us; a node that only
+    /// listens, an entry point, still pauses its miner while it catches up,
+    /// from the first block its peers bring.
     pub fn max_announced_height(&self) -> u64 {
         self.max_announced_height_at(Instant::now())
     }
@@ -3584,11 +3599,17 @@ impl Node {
         g.peers
             .values()
             .filter(|p| p.handshaked)
-            .map(|p| match p.headers_asked {
-                Some(t) if now.saturating_duration_since(t) > HEADERS_ANSWER_WAIT => {
-                    p.start_height.min(height)
+            .map(|p| {
+                let bringing = p.outbound
+                    || p.last_block
+                        .is_some_and(|t| now.saturating_duration_since(t) <= HEADERS_ANSWER_WAIT);
+                match p.headers_asked {
+                    _ if !bringing => p.start_height.min(height),
+                    Some(t) if now.saturating_duration_since(t) > HEADERS_ANSWER_WAIT => {
+                        p.start_height.min(height)
+                    }
+                    _ => p.start_height,
                 }
-                _ => p.start_height,
             })
             .max()
             .unwrap_or(0)
@@ -4491,6 +4512,7 @@ impl Node {
                     ping_bucket: TokenBucket::for_pings(Instant::now()),
                     getdata_bucket: TokenBucket::for_getdata(Instant::now()),
                     last_useful: None,
+                    last_block: None,
                     deep_forks: 0,
                     start_height: 0,
                     pending: HashMap::new(),
@@ -6988,6 +7010,7 @@ impl Node {
                 stats.blocks_accepted.fetch_add(1, Ordering::Relaxed);
                 if let Some(p) = g.peers.get_mut(&source) {
                     p.last_useful = Some(Instant::now());
+                    p.last_block = p.last_useful;
                 }
                 // An accepted block is a stored block. Before, only the blocks
                 // this node mined itself reached the disk.
@@ -8229,6 +8252,7 @@ mod tests {
                 ping_bucket: TokenBucket::for_pings(Instant::now()),
                 getdata_bucket: TokenBucket::for_getdata(Instant::now()),
                 last_useful: None,
+                last_block: None,
                 deep_forks: 0,
                 headers_bucket: TokenBucket::for_header_requests(Instant::now()),
                 addr_bucket: TokenBucket::for_addresses(Instant::now()),
@@ -9453,6 +9477,7 @@ mod tests_hardening {
                 ping_bucket: TokenBucket::for_pings(Instant::now()),
                 getdata_bucket: TokenBucket::for_getdata(Instant::now()),
                 last_useful: None,
+                last_block: None,
                 deep_forks: 0,
                 headers_bucket: TokenBucket::for_header_requests(Instant::now()),
                 addr_bucket: TokenBucket::for_addresses(Instant::now()),
@@ -10732,6 +10757,50 @@ mod tests_hardening {
         assert_eq!(d.max_announced_height(), 2);
     }
 
+    /// Campaign 15: a stranger that called us and announced a million paused
+    /// the miner and showed "catching up" for as long as it stayed. A peer
+    /// that called us now counts above our height only while it brings
+    /// blocks; one we called counts as before.
+    #[test]
+    fn a_claim_from_a_peer_that_called_us_counts_only_while_it_brings_blocks() {
+        let (a, b) = node_pair();
+        crate::net::tests_util::mine_locally(&a, 2);
+        let inbound = |n: &Node, id: u64, claim: u64| {
+            let mut g = n.shared.lock().unwrap();
+            let p = g.peers.get_mut(&id).unwrap();
+            p.outbound = false;
+            p.start_height = claim;
+        };
+
+        // 1. A stranger's claim alone moves nothing.
+        let _e = established_peer(&b, 7);
+        inbound(&b, 7, 1_000_000);
+        assert_eq!(b.max_announced_height(), b.height(), "an empty claim");
+
+        // 2. The same claim from a peer we called still counts.
+        b.shared.lock().unwrap().peers.get_mut(&7).unwrap().outbound = true;
+        assert_eq!(b.max_announced_height(), 1_000_000);
+
+        // 3. A peer that called us and brings a block of our next height
+        //    counts for its claim, as long as it keeps bringing them.
+        inbound(&b, 7, 2);
+        let first = a.with_chain(|c| c.block_at(1).unwrap());
+        assert!(b.handle(7, Message::Block(Box::new(first))));
+        assert_eq!(b.height(), 1);
+        // Whatever we asked it since, only the block's age matters here.
+        b.shared
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&7)
+            .unwrap()
+            .headers_asked = None;
+        let now = Instant::now();
+        assert_eq!(b.max_announced_height_at(now), 2, "it brings blocks");
+        let later = now + HEADERS_ANSWER_WAIT + Duration::from_secs(1);
+        assert_eq!(b.max_announced_height_at(later), 1, "it stopped");
+    }
+
     /// Round 2 of red-team campaign 9: one orphan header in answer to each
     /// request kept a claim of a trillion counted, and a peer with nothing
     /// new, which sends no answer, was never asked for headers again.
@@ -11406,6 +11475,7 @@ mod tests_handler_fuzz {
                 ping_bucket: TokenBucket::for_pings(now),
                 getdata_bucket: TokenBucket::for_getdata(now),
                 last_useful: None,
+                last_block: None,
                 deep_forks: 0,
                 headers_bucket: TokenBucket::for_header_requests(now),
                 addr_bucket: TokenBucket::for_addresses(now),
@@ -12274,6 +12344,7 @@ mod tests_handler_review {
                 ping_bucket: TokenBucket::for_pings(now),
                 getdata_bucket: TokenBucket::for_getdata(now),
                 last_useful: None,
+                last_block: None,
                 deep_forks: 0,
                 headers_bucket: TokenBucket::for_header_requests(now),
                 addr_bucket: TokenBucket::for_addresses(now),
