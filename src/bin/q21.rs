@@ -219,6 +219,9 @@ fn main() {
     // No core dumps: a process that holds a seed must not be able to write
     // it into a `core` file at the first crash.
     disable_core_dumps();
+    // A write past a file-size limit returns an error, which the node
+    // handles, rather than killing it without a word.
+    ignore_file_size_signal();
     // The environment variable is read once, then removed: it must neither
     // pass to child processes nor stay readable in `/proc/<pid>/environ` by
     // another account on the machine.
@@ -518,6 +521,24 @@ fn disable_core_dumps() {
         // `setrlimit` does not keep the pointer.
         unsafe {
             libc::setrlimit(libc::RLIMIT_CORE, &zero);
+        }
+    }
+}
+
+/// Ignores `SIGXFSZ`, the signal a write past the file-size limit sends.
+///
+/// Under such a limit (`ulimit -f`, systemd's `LimitFSIZE=`), its default
+/// action ended the node at its first write past the limit, with no line in
+/// any log (campaign 15). Ignored, the write fails with `EFBIG` instead and
+/// goes through the same path as a full disk: a warning, the node stays up.
+/// No equivalent on Windows.
+fn ignore_file_size_signal() {
+    #[cfg(unix)]
+    {
+        // Safe: called at the very start of `main`, before any thread, and
+        // `SIG_IGN` runs no code of ours.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
         }
     }
 }
