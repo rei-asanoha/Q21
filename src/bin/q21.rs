@@ -6894,7 +6894,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                                 // The write goes through the journal, as for any
                                 // accepted block: a single path to the disk.
                                 q21_core::chain::Journal::record(archive.as_ref(), &b);
-                                m.on_block_connected(&b);
+                                m.on_own_block_connected(&b, &c.utxo, c.network, c.height());
                                 Ok(())
                             }
                             Err(e) => {

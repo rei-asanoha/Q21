@@ -1423,6 +1423,27 @@ impl Mempool {
         self.end_expired_protection();
     }
 
+    /// A block this node mined has just connected at `height`: what
+    /// [`Mempool::on_block_connected`] removes, then the rest revalidated
+    /// against the chain it now extends, as for a block received
+    /// (`net::Node::integrate`).
+    ///
+    /// The mining loop used to run the first step alone. A registration that
+    /// the block made impossible — its name, or a look-alike, registered in
+    /// it by a transaction the pool had evicted meanwhile — stayed in the
+    /// pool, went into the next template, and a whole block of work was
+    /// refused at the end (campaign 15).
+    pub fn on_own_block_connected(
+        &mut self,
+        block: &crate::block::Block,
+        utxo: &UtxoSet,
+        network: Network,
+        height: u64,
+    ) {
+        self.on_block_connected(block);
+        self.revalidate(utxo, network, height);
+    }
+
     /// Returned entries whose protection has run out become ordinary ones:
     /// evictable like any other, alone as a leaf or with their package.
     fn end_expired_protection(&mut self) {
@@ -3430,5 +3451,166 @@ mod tests_chains {
         assert!(o.is_empty());
         assert_eq!(o.bytes, 0);
         assert!(o.by_parent.is_empty());
+    }
+}
+
+/// A block this node mines itself cleans the pool as a received block does.
+#[cfg(all(test, feature = "mldsa"))]
+mod tests_own_block {
+    use super::*;
+    use crate::block::Block;
+    use crate::chain::{genesis_block, Chain, GENESIS_TIME};
+    use crate::channel::keys::{ChannelKey, Signer};
+    use crate::consensus::{
+        COINBASE_MATURITY, NAME_PRICE, TARGET_BLOCK_SECS, TARGET_BLOCK_WEIGHT, WITNESS_DISCOUNT,
+    };
+    use crate::sig::{self, SchemeId};
+    use crate::tx::{TxIn, TxOut, Witness};
+
+    const NET: Network = Network::Regtest;
+
+    fn time_of(h: u64) -> u64 {
+        GENESIS_TIME + h * TARGET_BLOCK_SECS
+    }
+
+    fn mine(c: &Chain, txs: &[Transaction], miner: Hash256) -> Block {
+        c.mine_block(
+            miner,
+            SchemeId::MlDsa87,
+            txs,
+            time_of(c.height() + 1),
+            50_000_000,
+        )
+        .expect("mining")
+    }
+
+    /// Spends `coins`, all locked to `k`, into `outputs` and a change output
+    /// that leaves `rate` units per thousand weight units of fee.
+    fn spend(
+        k: &ChannelKey,
+        c: &Chain,
+        coins: &[OutPoint],
+        mut outputs: Vec<TxOut>,
+        rate: u64,
+    ) -> Transaction {
+        let me = sig::pubkey_hash(SchemeId::MlDsa87, k.pubkey());
+        let total: u64 = coins
+            .iter()
+            .map(|o| c.utxo.get(o).unwrap().output.value.units())
+            .sum();
+        let paid: u64 = outputs.iter().map(|o| o.value.units()).sum();
+        outputs.push(TxOut {
+            value: Amount::from_units(total - paid),
+            scheme: SchemeId::MlDsa87,
+            pubkey_hash: me,
+        });
+        let mut tx = Transaction {
+            version: 1,
+            inputs: coins
+                .iter()
+                .map(|o| TxIn {
+                    prev_out: *o,
+                    witness: Witness {
+                        pubkey: k.pubkey().to_vec(),
+                        signature: vec![0; SchemeId::MlDsa87.sig_len()],
+                    },
+                    sequence: 0,
+                })
+                .collect(),
+            outputs,
+            lock_time: 0,
+        };
+        let fee = tx.weight(WITNESS_DISCOUNT) * rate / 1000 + 1;
+        let last = tx.outputs.len() - 1;
+        tx.outputs[last].value = Amount::from_units(total - paid - fee);
+        for (i, coin) in coins.iter().enumerate() {
+            let spent = c.utxo.get(coin).unwrap().output;
+            let m = tx.sighash(i as u32, NET, &spent);
+            tx.inputs[i].witness.signature = k.sign(&m);
+        }
+        tx
+    }
+
+    fn registration(name: &str, owner: Hash256) -> Vec<TxOut> {
+        vec![
+            TxOut {
+                value: Amount::from_units(NAME_PRICE),
+                scheme: SchemeId::NameTag,
+                pubkey_hash: Hash256(crate::names::encode(name).unwrap()),
+            },
+            TxOut {
+                value: Amount::ZERO,
+                scheme: SchemeId::NameKey,
+                pubkey_hash: owner,
+            },
+        ]
+    }
+
+    /// Campaign 15: the mining loop cleaned the pool after a block of its own
+    /// with `on_block_connected` alone. A look-alike registration the block
+    /// made impossible stayed in the pool, and the next block mined from the
+    /// pool's own selection was refused after a whole block of work.
+    #[test]
+    fn a_block_of_our_own_leaves_no_dead_registration_in_the_pool() {
+        let k = ChannelKey::from_seed(&[7; 32]);
+        let me = sig::pubkey_hash(SchemeId::MlDsa87, k.pubkey());
+        let mut c = Chain::new(NET, genesis_block(NET));
+        for h in 1..=(COINBASE_MATURITY + 300) {
+            let b = mine(&c, &[], me);
+            c.connect(&b, time_of(h) + 1).expect("premine");
+        }
+        // The mature rewards, largest first.
+        let mut coins: Vec<(u64, OutPoint)> = c
+            .utxo
+            .spendable_for(&me, c.height() + 1, NET)
+            .into_iter()
+            .map(|(o, e)| (e.output.value.units(), o))
+            .collect();
+        coins.sort();
+        coins.reverse();
+        let pick = |from: usize, n: usize| -> Vec<OutPoint> {
+            coins[from..from + n].iter().map(|(_, o)| *o).collect()
+        };
+
+        // R1 registers "alice" with four inputs, the larger of the two
+        // registrations; R2 registers its look-alike "al1ce"; N is a plain
+        // payment that pays more than R1.
+        let r1 = spend(&k, &c, &pick(0, 4), registration("alice", me), 20);
+        let r2 = spend(&k, &c, &pick(4, 3), registration("al1ce", me), 60);
+        let n = spend(&k, &c, &pick(7, 2), vec![], 40);
+        let (s1, s2, sn) = (r1.encode().len(), r2.encode().len(), n.encode().len());
+        assert!(s1 > s2);
+
+        // A pool that holds N and R2 together, but not N and R1: a full pool
+        // at the scale of a test.
+        let mut m = Mempool::with_capacity(sn + s2);
+
+        // 1. R1 is in the pool; the miner takes its template.
+        m.accept(&r1, &c.utxo, NET, c.height()).expect("R1");
+        let template = m.select_for_block(TARGET_BLOCK_WEIGHT);
+        assert_eq!(template.len(), 1);
+
+        // 2. While the round is hashed, N pushes R1 out of the full pool,
+        //    then R2 arrives: "alice" is free again in the pool's eyes.
+        m.accept(&n, &c.utxo, NET, c.height()).expect("N evicts R1");
+        assert!(!m.contains(&r1.txid()), "R1 was evicted");
+        m.accept(&r2, &c.utxo, NET, c.height())
+            .expect("R2, the look-alike");
+
+        // 3. The round finds its nonce: the block carries R1, connects, and
+        //    the pool is cleaned as the mining loop does.
+        let b1 = mine(&c, &template, me);
+        let h = c.height() + 1;
+        c.connect(&b1, time_of(h) + 1)
+            .expect("the block with R1 connects");
+        m.on_own_block_connected(&b1, &c.utxo, NET, c.height());
+        assert!(!m.contains(&r2.txid()), "R2 can no longer connect");
+
+        // 4. The next block, mined from the pool's own selection, connects.
+        let next = m.select_for_block(TARGET_BLOCK_WEIGHT);
+        let b2 = mine(&c, &next, me);
+        let h = c.height() + 1;
+        let r = c.connect(&b2, time_of(h) + 1);
+        assert!(r.is_ok(), "the next block is refused: {r:?}");
     }
 }
