@@ -2380,7 +2380,7 @@ impl Chain {
             .map_err(ChainError::Validation)?;
         validate::check_anchor(self.network, header.height, &header.block_id())
             .map_err(ChainError::Validation)?;
-        let limit = now + MAX_FUTURE_TIME;
+        let limit = now.saturating_add(MAX_FUTURE_TIME);
         if header.time > limit {
             return Err(ChainError::Validation(ValidationError::TimestampInFuture {
                 limit,

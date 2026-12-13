@@ -464,7 +464,7 @@ pub fn resume_chain_preferring(
                 truncate_archive_at(archive, c.height() + 1, "body missing on replay")?;
                 break;
             };
-            let now = b.header.time + MAX_FUTURE_TIME;
+            let now = b.header.time.saturating_add(MAX_FUTURE_TIME);
             if let Err(e) = c.connect(&b, now) {
                 refuse_to_cut_if_unable(&e, b.header.height)?;
                 truncate_archive_at(
@@ -547,7 +547,7 @@ pub fn resume_chain_preferring(
             )?;
             break;
         };
-        let now = b.header.time + MAX_FUTURE_TIME;
+        let now = b.header.time.saturating_add(MAX_FUTURE_TIME);
         if let Err(e) = c.connect(&b, now) {
             refuse_to_cut_if_unable(&e, b.header.height)?;
             truncate_archive_at(
@@ -572,7 +572,7 @@ pub fn resume_chain_preferring(
             continue;
         }
         let Some(b) = archive.read(id) else { continue };
-        let now = header.time + MAX_FUTURE_TIME;
+        let now = header.time.saturating_add(MAX_FUTURE_TIME);
         if c.submit(&b, now).is_ok() {
             side_blocks += 1;
         }
@@ -668,6 +668,49 @@ mod tests {
             archive.contains(&c.active_at(20).unwrap()),
             "the file is left as it is: its bodies serve the resync"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A block file whose last body is dated at the end of time — a forged
+    /// or damaged file — is read back without an overflow: the replay after
+    /// the snapshot and the rebuild from the genesis both validated it
+    /// against its own time plus `MAX_FUTURE_TIME`, computed unchecked, and
+    /// an overflow-checked build stopped there (campaign 15).
+    #[test]
+    fn a_body_dated_at_the_end_of_time_is_read_back_without_overflow() {
+        let d = test_dir("end-of-time");
+        let (archive, _, _) = BlockArchive::open(d.join("blocks.dat"), NETWORK).unwrap();
+        let archive = Arc::new(archive);
+        archive.append(&genesis_block(NETWORK)).unwrap();
+        let mut c = Chain::new(NETWORK, genesis_block(NETWORK));
+        mine(&mut c, &archive, 30);
+        let state_store = state_store_in(&d);
+        state_store
+            .save(&c.snapshot_at_depth(5).expect("snapshot"))
+            .expect("snapshot written");
+        let last = c
+            .mine_block(
+                Hash256([2u8; 32]),
+                SchemeId::LamportOts,
+                &[],
+                u64::MAX - 1,
+                5_000_000,
+            )
+            .expect("mining");
+        archive.append(&last).unwrap();
+        drop(archive);
+
+        // The replay after the snapshot, then the rebuild from the genesis.
+        for snapshot in [true, false] {
+            if !snapshot {
+                let _ = std::fs::remove_file(d.join("state.dat"));
+            }
+            let (archive, headers, _) = BlockArchive::open(d.join("blocks.dat"), NETWORK).unwrap();
+            let archive = Arc::new(archive);
+            let store = HeaderStore::new(d.join("headers.dat"));
+            let r = resume_chain(NETWORK, &archive, headers, &store, &state_store);
+            assert!(r.is_ok(), "snapshot {snapshot}: {:?}", r.err());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

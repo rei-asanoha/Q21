@@ -857,7 +857,7 @@ pub fn check_block<E: PowEngine>(
     check_anchor(ctx.network, ctx.height, &block.header.block_id())?;
 
     // --- Rule: timestamp not too far in the future.
-    let limit = ctx.now + MAX_FUTURE_TIME;
+    let limit = ctx.now.saturating_add(MAX_FUTURE_TIME);
     if block.header.time > limit {
         return Err(ValidationError::TimestampInFuture {
             limit,
