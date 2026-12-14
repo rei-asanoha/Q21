@@ -92,6 +92,24 @@ pub fn routable(ip: [u8; 4], allow_local: bool) -> bool {
     }
 }
 
+/// A public address and port, as a reach announcement must name
+/// ([`crate::wire::ReachTarget::Ipv4`]): [`routable`] with loopback refused
+/// on every network, outside the ranges set aside for documentation and
+/// benchmarks, and a port. Anything else would make the nodes that call it
+/// dial into their own machine or local network.
+pub fn public_endpoint(ip: [u8; 4], port: u16) -> bool {
+    port != 0
+        && routable(ip, false)
+        && !matches!(
+            ip,
+            [192, 0, 0, _]
+                | [192, 0, 2, _]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+                | [198, 18..=19, ..]
+        )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AddrEntry {
     pub addr: NetAddr,
@@ -884,6 +902,33 @@ mod tests {
     /// Reference clock for the tests: well beyond the timestamps used below,
     /// so that none of them gets bounded by accident.
     const NOW: u64 = 2_000_000_000;
+
+    /// Red-team campaign 15: a reach announcement names a public address,
+    /// on every network, regtest included.
+    #[test]
+    fn a_reach_address_is_public_on_every_network() {
+        for (ip, port) in [
+            ([127, 0, 0, 1], 21121),
+            ([0, 0, 0, 0], 21121),
+            ([10, 1, 2, 3], 21121),
+            ([192, 168, 1, 1], 21121),
+            ([172, 16, 0, 1], 21121),
+            ([169, 254, 1, 1], 21121),
+            ([100, 64, 0, 1], 21121),
+            ([224, 0, 0, 1], 21121),
+            ([255, 255, 255, 255], 21121),
+            ([192, 0, 2, 1], 21121),
+            ([198, 51, 100, 1], 21121),
+            ([203, 0, 113, 1], 21121),
+            ([198, 18, 0, 1], 21121),
+            ([192, 0, 0, 8], 21121),
+            ([92, 0, 2, 1], 0),
+        ] {
+            assert!(!super::public_endpoint(ip, port), "{ip:?}:{port}");
+        }
+        assert!(super::public_endpoint([92, 0, 2, 1], 21121));
+        assert!(super::public_endpoint([198, 20, 0, 1], 21121));
+    }
 
     use super::*;
 

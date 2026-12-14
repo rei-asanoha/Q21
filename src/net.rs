@@ -3070,6 +3070,15 @@ impl Node {
     /// relays it then to every other peer that speaks protocol 6. `from` is
     /// the peer it came from, `None` for this node's own.
     pub fn accept_reach(&self, r: crate::wire::Reach, from: Option<u64>) -> ReachVerdict {
+        // An address is announced only if public: one on the loopback or a
+        // local network made every wallet that called the owner dial into
+        // its own machine (red-team campaign 15). Without blame: a node of
+        // an earlier version relays such an announcement.
+        if let crate::wire::ReachTarget::Ipv4 { ip, port } = &r.target {
+            if !crate::addr::public_endpoint(*ip, *port) {
+                return ReachVerdict::Ignored;
+            }
+        }
         let owner = crate::sig::pubkey_hash(crate::sig::SchemeId::MlDsa87, &r.pubkey);
         let now = unix_now();
         if r.time > now.saturating_add(REACH_MAX_SKEW) || r.time.saturating_add(REACH_MAX_AGE) < now
@@ -3247,6 +3256,12 @@ impl Node {
                 self.connect_target(&crate::socks::Target::Name(format!("{name}.onion"), *port))
             }
             crate::wire::ReachTarget::Ipv4 { ip, port } => {
+                if !crate::addr::public_endpoint(*ip, *port) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "not a public address",
+                    ));
+                }
                 self.connect(SocketAddr::from((*ip, *port)))
             }
         }

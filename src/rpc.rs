@@ -8101,6 +8101,41 @@ mod tests {
         }
     }
 
+    /// Red-team campaign 15: a name owner announces where it listens, signed
+    /// by its key, and a public IPv4 address was meant (`ReachTarget::Ipv4`).
+    /// Nothing checked that it was: an announcement naming the loopback or a
+    /// home network was kept, relayed, and dialed by every wallet whose
+    /// holder pressed Connect on that contact.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_reach_target_on_the_loopback_is_neither_kept_nor_dialed() {
+        use crate::net::ReachVerdict;
+        use crate::wire::ReachTarget;
+        let (c, _, owner_key) = two_named_owners();
+        let owner = crate::sig::pubkey_hash(SchemeId::MlDsa87, owner_key.pubkey());
+        let service = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = service.local_addr().unwrap().port();
+        let target = ReachTarget::Ipv4 {
+            ip: [127, 0, 0, 1],
+            port,
+        };
+        let now = crate::net::unix_now();
+        let verdict = c
+            .node
+            .accept_reach(reach_signed(&owner_key, &target, now), Some(1));
+        let held = c.node.reach_of(&owner);
+        let dialed = held.as_ref().map(|t| c.node.dial_reach(t).is_ok());
+        assert!(
+            verdict != ReachVerdict::Kept && held.is_none() && dialed != Some(true),
+            "verdict {verdict:?}, held {held:?}, dialed a local service: {dialed:?}"
+        );
+        // Nor dialed if held anyway, kept by an earlier version.
+        assert!(
+            c.node.dial_reach(&target).is_err(),
+            "dialed a local service"
+        );
+    }
+
     /// Red-team campaign 9: an announcement stayed served after its owner's
     /// name left the chain in a reorganization. It is held only while the
     /// key still owns a name, and serves again if the name comes back.
