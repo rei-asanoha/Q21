@@ -880,8 +880,8 @@ async function home(){
       <ul>${sec.an_attacker_can.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>
       <p><strong>Even with 99% of the hash power, it cannot:</strong></p>
       <ul>${sec.an_attacker_cannot.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>
-      <p><strong>Rolling finality:</strong> ${sec.defenses.rolling_finality_blocks}
-         blocks (${sec.defenses.rolling_finality_hours} h).
+      <p><strong>Rolling finality:</strong> ${esc(sec.defenses.rolling_finality_blocks)}
+         blocks (${esc(sec.defenses.rolling_finality_hours)} h).
          ${esc(sec.rolling_finality_cost)}</p>`;
   }catch(e){
     showError("Could not query the node: " + e.message +
@@ -1726,5 +1726,15 @@ mod tests {
     fn values_are_escaped_by_default() {
         assert!(PAGE.contains("const render ="));
         assert!(PAGE.contains("${render(v)}"));
+    }
+
+    /// Red-team campaign 15: the numbers of the security section went into
+    /// the page as they came, unescaped.
+    #[test]
+    fn the_security_numbers_are_escaped() {
+        let s = script();
+        assert!(!s.contains("${sec.defenses."), "a value shown unescaped");
+        assert!(s.contains("${esc(sec.defenses.rolling_finality_blocks)}"));
+        assert!(s.contains("${esc(sec.defenses.rolling_finality_hours)}"));
     }
 }

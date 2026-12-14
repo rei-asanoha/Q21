@@ -1253,6 +1253,14 @@ fn declared_origin(value: &str, declared: Option<&str>) -> bool {
 
 /// A host that designates this machine, and nothing else.
 fn local_host(host: &str) -> bool {
+    // Credentials before an `@`: the host is after it. In
+    // `http://127.0.0.1:80@evil.example/` the host is `evil.example`
+    // (red-team campaign 15).
+    if host.contains('@') {
+        return false;
+    }
+    // A port is digits, within the range of ports.
+    let port = |p: &str| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok();
     // Separate the host from the port. Three possible forms, and only one way
     // not to get it wrong: handle the bracketed form separately, then only
     // split on `:` if there is just one - beyond that, it is a bare IPv6
@@ -1262,11 +1270,15 @@ fn local_host(host: &str) -> bool {
             // After the closing bracket, only a port is allowed.
             // `[::1].evil.example` is not a bracketed address, it is a name
             // wearing its costume.
-            Some((inner, after)) if after.is_empty() || after.starts_with(':') => inner,
+            Some((inner, "")) => inner,
+            Some((inner, after)) if after.strip_prefix(':').is_some_and(port) => inner,
             _ => return false,
         }
     } else if host.matches(':').count() == 1 {
-        host.split_once(':').map(|(h, _)| h).unwrap_or(host)
+        match host.split_once(':') {
+            Some((h, p)) if port(p) => h,
+            _ => return false,
+        }
     } else {
         host
     };
@@ -1994,6 +2006,21 @@ mod tests {
 
     /// A host name is loopback only if it **is** a loopback address.
     ///
+    /// Red-team campaign 15: neither is a loopback authority: the host is
+    /// after the `@`, and a port is digits.
+    #[test]
+    fn an_origin_with_userinfo_or_a_garbage_port_is_not_local() {
+        assert!(!local_origin("http://127.0.0.1:80@evil.example/x"));
+        assert!(!local_origin("http://user@127.0.0.1:8080/"));
+        assert!(!local_host("127.0.0.1:evil"));
+        assert!(!local_host("127.0.0.1:+80"));
+        assert!(!local_host("127.0.0.1:65536"));
+        assert!(!local_host("[::1]:evil"));
+        assert!(local_host("127.0.0.1:65535"));
+        assert!(local_host("[::1]:8080"));
+        assert!(local_origin("http://localhost:21121/x"));
+    }
+
     /// The check first tested `starts_with("127.")`. An audit showed that
     /// `127.0.0.1.evil.example` - a domain name, not an address - passed, and
     /// entirely reopened DNS rebinding.
