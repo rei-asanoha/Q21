@@ -1078,7 +1078,8 @@ impl ChannelManager {
                 let aside = path.with_extension("jrnl.stray");
                 let moved = std::fs::rename(&path, &aside).is_ok();
                 eprintln!(
-                    "ALERT: channel journal {} holds channel {}, not the one its name gives;                      {}; this channel is not loaded",
+                    "ALERT: channel journal {} holds channel {}, not the one its name gives; \
+                     {}; this channel is not loaded",
                     path.display(),
                     channel_id.to_hex(),
                     if moved {
