@@ -635,10 +635,14 @@ pub const PUBLIC_BLOCK_READS: usize = 400;
 /// address's pending movements.
 pub const PUBLIC_MEMPOOL_WALK: usize = 5_000;
 
+/// The outputs of each transaction of a block, with the transaction's id.
+type BlockOutputs = Vec<(Hash256, Vec<crate::tx::TxOut>)>;
+
 /// The blocks one answer reads, each once: only the outputs of each block
-/// are kept, the signatures, most of a block's weight, are not.
+/// are kept, with the id of their transaction; the signatures, most of a
+/// block's weight, are not.
 pub(crate) struct BlockReads {
-    outputs: std::collections::HashMap<u64, Option<Vec<Vec<crate::tx::TxOut>>>>,
+    outputs: std::collections::HashMap<u64, Option<BlockOutputs>>,
     bytes_left: usize,
     reads_left: usize,
     /// Bytes read so far, what the client is charged for.
@@ -718,30 +722,34 @@ impl BlockReads {
         }
         self.outputs.insert(
             height,
-            block
-                .as_ref()
-                .map(|b| b.transactions.iter().map(|t| t.outputs.clone()).collect()),
+            block.as_ref().map(|b| {
+                b.transactions
+                    .iter()
+                    .map(|t| (t.txid(), t.outputs.clone()))
+                    .collect()
+            }),
         );
         block
     }
 
-    /// One output of a transaction of the block at `height`.
+    /// The output `outpoint` names, in the transaction at `rank` of the block
+    /// at `height`; none if that transaction is another one (an index not
+    /// yet past a reorganization places it there).
     fn output(
         &mut self,
         node: &Node,
         height: u64,
         rank: u32,
-        index: u32,
+        outpoint: &crate::tx::OutPoint,
     ) -> Option<crate::tx::TxOut> {
         if !self.outputs.contains_key(&height) {
             self.read(node, height)?;
         }
-        self.outputs
-            .get(&height)?
-            .as_ref()?
-            .get(rank as usize)?
-            .get(index as usize)
-            .cloned()
+        let (txid, outputs) = self.outputs.get(&height)?.as_ref()?.get(rank as usize)?;
+        if *txid != outpoint.txid {
+            return None;
+        }
+        outputs.get(outpoint.index as usize).cloned()
     }
 
     /// A whole transaction of the block at `height`, with the block's time.
@@ -4216,6 +4224,9 @@ impl RpcContext {
         }
 
         // The index, if there is one: a table read rather than a scan.
+        // The transaction found there must be the one asked for: an index not
+        // yet past a reorganization places one of an abandoned block where
+        // the new block holds another (red-team campaign 15).
         if let Some((height, rank)) = self.locate_transaction(&txid) {
             let found = self.node.with_chain(|c| {
                 let b = c.block_at(height)?;
@@ -4226,13 +4237,16 @@ impl RpcContext {
                 // The whole block was read for one transaction: charged by
                 // its size, as `getblock` is (campaign 10, round 4).
                 self.charge_answer(client, read);
-                return Ok(Json::obj()
-                    .set("confirmed", Json::Bool(true))
-                    .set("height", Json::u64(height))
-                    .set("block", Json::str(block.to_hex()))
-                    .set("transaction", tx_json(&t, self.network))
-                    .set_all(self.fee_fields(&t, client))
-                    .build());
+                // Another one is looked for below, as without an index.
+                if t.txid() == txid {
+                    return Ok(Json::obj()
+                        .set("confirmed", Json::Bool(true))
+                        .set("height", Json::u64(height))
+                        .set("block", Json::str(block.to_hex()))
+                        .set("transaction", tx_json(&t, self.network))
+                        .set_all(self.fee_fields(&t, client))
+                        .build());
+                }
             }
         }
 
@@ -4704,7 +4718,7 @@ impl RpcContext {
         reads: &mut BlockReads,
     ) -> Option<crate::tx::TxOut> {
         let (height, rank) = self.locate_transaction(&outpoint.txid)?;
-        reads.output(&self.node, height, rank, outpoint.index)
+        reads.output(&self.node, height, rank, outpoint)
     }
 
     /// The block reads one answer may make: unbounded for the owner, bounded
@@ -9331,19 +9345,38 @@ mod tests {
     fn an_answer_reads_each_block_once_and_within_its_budget() {
         let c = context_with_funds();
         let mut r = BlockReads::bounded(usize::MAX, 1);
-        let first = r.output(&c.node, 1, 0, 0);
+        let at = |h: u64, index: u32| crate::tx::OutPoint {
+            txid: c
+                .node
+                .with_chain(|c| c.block_at(h).unwrap().transactions[0].txid()),
+            index,
+        };
+        let first = r.output(&c.node, 1, 0, &at(1, 0));
         assert!(first.is_some());
         let bytes = r.bytes;
         assert!(bytes > 0);
-        assert_eq!(r.output(&c.node, 1, 0, 0), first, "from what was kept");
-        assert_eq!(r.output(&c.node, 1, 0, 9), None, "no such output");
+        assert_eq!(
+            r.output(&c.node, 1, 0, &at(1, 0)),
+            first,
+            "from what was kept"
+        );
+        assert_eq!(r.output(&c.node, 1, 0, &at(1, 9)), None, "no such output");
+        assert_eq!(
+            r.output(&c.node, 1, 0, &at(2, 0)),
+            None,
+            "another transaction there"
+        );
         assert!(!r.spent());
-        assert_eq!(r.output(&c.node, 2, 0, 0), None, "one block only");
+        assert_eq!(r.output(&c.node, 2, 0, &at(2, 0)), None, "one block only");
         assert!(r.spent());
         assert_eq!(r.bytes, bytes);
         let mut r = BlockReads::bounded(1, usize::MAX);
-        assert!(r.output(&c.node, 1, 0, 0).is_some());
-        assert_eq!(r.output(&c.node, 2, 0, 0), None, "the bytes are spent");
+        assert!(r.output(&c.node, 1, 0, &at(1, 0)).is_some());
+        assert_eq!(
+            r.output(&c.node, 2, 0, &at(2, 0)),
+            None,
+            "the bytes are spent"
+        );
         assert!(r.spent());
         // The owner's answers are bounded by nothing; a public one is.
         assert_eq!(c.block_reads().reads_left, usize::MAX);
@@ -11122,6 +11155,62 @@ mod tests {
             c.index = Some(Arc::new(Mutex::new(index)));
         }
         (c, txid)
+    }
+
+    /// Red-team campaign 15: the address index follows the chain from the
+    /// node's loop, after a reorganization. Until it has, it still places a
+    /// transaction of the abandoned block at its height and rank, and
+    /// `gettransaction` answered with whatever transaction the new block holds
+    /// there: another one, "confirmed", shown under the id asked for.
+    #[test]
+    fn a_transaction_of_an_abandoned_block_is_not_answered_with_another() {
+        use crate::chain::Accept;
+        let g = genesis_block(NETWORK);
+        let mut a = Chain::new(NETWORK, g.clone());
+        let mut b = Chain::new(NETWORK, g);
+        let mine_on = |c: &mut Chain, who: u8| {
+            let t = c.tip().time + TARGET_BLOCK_SECS;
+            let blk = c
+                .mine_block(Hash256([who; 32]), SchemeId::LamportOts, &[], t, 5_000_000)
+                .expect("mining");
+            c.connect(&blk, t + 1).expect("connect");
+            blk
+        };
+        for _ in 0..3 {
+            mine_on(&mut a, 1);
+            mine_on(&mut b, 1);
+        }
+        assert_eq!(a.tip_id(), b.tip_id(), "one history up to the fork");
+        let abandoned = mine_on(&mut a, 0xaa);
+        let b1 = mine_on(&mut b, 0xbb);
+        let b2 = mine_on(&mut b, 0xbb);
+        let d = std::env::temp_dir().join(format!("q21-rpc-stale-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut index = crate::index::Index::open(&d.join("index.dat"));
+        for h in 0..=a.height() {
+            index.index_block(&a.block_at(h).unwrap()).unwrap();
+        }
+        let now = b2.header.time + 10;
+        a.submit(&b1, now).unwrap();
+        assert!(matches!(
+            a.submit(&b2, now).unwrap(),
+            Accept::Reorganized { .. }
+        ));
+        let mut c = context(false);
+        c.node = Arc::new(Node::new(NETWORK, a));
+        // The node's loop has not run `follow_index` yet.
+        c.index = Some(Arc::new(Mutex::new(index)));
+        let gone = abandoned.transactions[0].txid().to_hex();
+        let other = b1.transactions[0].txid().to_hex();
+        let out = c.handle(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"gettransaction","params":{{"txid":"{gone}"}}}}"#
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(
+            !out.contains(&other),
+            "asked for {gone}, answered with {other} as confirmed: {out}"
+        );
     }
 
     /// Red-team campaign 9: five addresses, each within its own budget,
