@@ -533,18 +533,30 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Appends `bytes` to `file`, opened to append, through `write`. On an error
-/// the file is cut back to the length it had: the part a full disk let
-/// through would otherwise stay, and whatever is appended next would sit
-/// behind it. Gives back the error, with that length if the cut failed too.
+/// Cuts the file at `path` back to `len` and `fsync`s, through a handle of
+/// its own: one opened to append writes at the end and nothing else, and on
+/// Windows it may not change the length of its file (as in
+/// [`Journal::open`], which cuts a torn tail the same way).
+fn cut(path: &Path, len: u64) -> io::Result<()> {
+    let f = OpenOptions::new().write(true).open(path)?;
+    f.set_len(len)?;
+    f.sync_all()
+}
+
+/// Appends `bytes` to `file`, the file at `path` opened to append, through
+/// `write`. On an error the file is cut back to the length it had: the part
+/// a full disk let through would otherwise stay, and whatever is appended
+/// next would sit behind it. Gives back the error, with that length if the
+/// cut failed too.
 pub(crate) fn append_whole(
+    path: &Path,
     file: &mut File,
     bytes: &[u8],
     write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
 ) -> Result<(), (io::Error, Option<u64>)> {
     let len = file.metadata().map_err(|e| (e, None))?.len();
     write(file, bytes).map_err(|e| {
-        let stuck = file.set_len(len).and_then(|()| file.sync_all()).is_err();
+        let stuck = cut(path, len).is_err();
         (e, stuck.then_some(len))
     })
 }
@@ -634,18 +646,17 @@ impl Journal {
         bytes: &[u8],
         write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut file = OpenOptions::new().append(true).open(&self.path)?;
         if let Some(len) = self.cut_to {
-            file.set_len(len)?;
-            file.sync_all()?;
+            cut(&self.path, len)?;
             self.cut_to = None;
         }
+        let mut file = OpenOptions::new().append(true).open(&self.path)?;
         let durable = |f: &mut File, b: &[u8]| {
             write(f, b)?;
             f.flush()?;
             f.sync_all()
         };
-        if let Err((e, stuck)) = append_whole(&mut file, bytes, durable) {
+        if let Err((e, stuck)) = append_whole(&self.path, &mut file, bytes, durable) {
             self.cut_to = stuck;
             return Err(e);
         }

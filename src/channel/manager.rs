@@ -1689,12 +1689,13 @@ impl ChannelManager {
     /// is cut off again, so the next one is not glued to it.
     fn append_history(&self, cid: Hash256, line: &str) -> bool {
         use std::io::Write;
+        let path = self.history_path(cid);
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.history_path(cid))
+            .open(&path)
             .is_ok_and(|mut f| {
-                crate::channel::journal::append_whole(&mut f, line.as_bytes(), |f, b| {
+                crate::channel::journal::append_whole(&path, &mut f, line.as_bytes(), |f, b| {
                     f.write_all(b)
                 })
                 .is_ok()
