@@ -2004,8 +2004,6 @@ mod tests {
         h.shutdown();
     }
 
-    /// A host name is loopback only if it **is** a loopback address.
-    ///
     /// Red-team campaign 15: neither is a loopback authority: the host is
     /// after the `@`, and a port is digits.
     #[test]
@@ -2021,6 +2019,8 @@ mod tests {
         assert!(local_origin("http://localhost:21121/x"));
     }
 
+    /// A host name is loopback only if it **is** a loopback address.
+    ///
     /// The check first tested `starts_with("127.")`. An audit showed that
     /// `127.0.0.1.evil.example` - a domain name, not an address - passed, and
     /// entirely reopened DNS rebinding.
