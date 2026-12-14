@@ -533,6 +533,22 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Appends `bytes` to `file`, opened to append, through `write`. On an error
+/// the file is cut back to the length it had: the part a full disk let
+/// through would otherwise stay, and whatever is appended next would sit
+/// behind it. Gives back the error, with that length if the cut failed too.
+pub(crate) fn append_whole(
+    file: &mut File,
+    bytes: &[u8],
+    write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+) -> Result<(), (io::Error, Option<u64>)> {
+    let len = file.metadata().map_err(|e| (e, None))?.len();
+    write(file, bytes).map_err(|e| {
+        let stuck = file.set_len(len).and_then(|()| file.sync_all()).is_err();
+        (e, stuck.then_some(len))
+    })
+}
+
 /// The append-only journal of one channel. It holds no open file between
 /// writes: a node may track many idle channels, and each would otherwise
 /// keep a file handle for its whole life.
@@ -540,6 +556,9 @@ pub struct Journal {
     path: PathBuf,
     /// Records in the file: replayed at open, then appended or rewritten.
     records: usize,
+    /// The length the file had before an append that failed and whose bytes
+    /// could not be cut off then: they are cut before the next append.
+    cut_to: Option<u64>,
 }
 
 /// One record, framed: its length, its checksum, its body.
@@ -594,18 +613,42 @@ impl Journal {
             Journal {
                 path,
                 records: count,
+                cut_to: None,
             },
             records,
         ))
     }
 
     /// Appends one record and `fsync`s before returning: on return, the record
-    /// is durable.
+    /// is durable. On an error the file is cut back to its length before the
+    /// append: the part of the frame a full disk let through would otherwise
+    /// stay, and every record appended after it would sit behind a corrupt
+    /// frame, the whole journal refused at the next start.
     pub fn append(&mut self, record: &Record) -> io::Result<()> {
+        self.append_with(&frame(record), |file, bytes| file.write_all(bytes))
+    }
+
+    /// [`Journal::append`] of the framed `bytes`, written by `write`.
+    fn append_with(
+        &mut self,
+        bytes: &[u8],
+        write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut file = OpenOptions::new().append(true).open(&self.path)?;
-        file.write_all(&frame(record))?;
-        file.flush()?;
-        file.sync_all()?;
+        if let Some(len) = self.cut_to {
+            file.set_len(len)?;
+            file.sync_all()?;
+            self.cut_to = None;
+        }
+        let durable = |f: &mut File, b: &[u8]| {
+            write(f, b)?;
+            f.flush()?;
+            f.sync_all()
+        };
+        if let Err((e, stuck)) = append_whole(&mut file, bytes, durable) {
+            self.cut_to = stuck;
+            return Err(e);
+        }
         self.records += 1;
         Ok(())
     }
@@ -617,6 +660,7 @@ impl Journal {
         let bytes: Vec<u8> = records.iter().flat_map(frame).collect();
         atomic_write(&self.path, &bytes)?;
         self.records = records.len();
+        self.cut_to = None;
         Ok(())
     }
 
@@ -789,6 +833,50 @@ mod tests {
             .any(|target| target == path);
         assert!(!held, "the journal file is still open");
         drop(j);
+    }
+
+    /// Red-team campaign 15: a full disk let half of a record's frame through
+    /// and the bytes stayed. Once space came back the next record was
+    /// appended after them, and at the next start the journal was refused,
+    /// corrupt in the middle: the channel was not loaded. A failed append
+    /// leaves the file as it was.
+    #[test]
+    fn an_append_cut_short_by_a_full_disk_leaves_the_journal_as_it_was() {
+        let path = tmp("disk-full");
+        let (mut j, _) = Journal::open(&path).unwrap();
+        j.append(&Record::Ready).unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
+        let half_then_full = |f: &mut File, b: &[u8]| {
+            f.write_all(&b[..b.len() / 2])?;
+            Err(io::Error::from_raw_os_error(28))
+        };
+        let frame = frame(&Record::ClosingCoop { fee: 7 });
+        assert!(j.append_with(&frame, half_then_full).is_err());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), before);
+        assert_eq!(j.records(), 1);
+        j.append(&Record::Forcing).unwrap();
+        drop(j);
+        let (_, recs) = Journal::open(&path).unwrap();
+        assert_eq!(recs, vec![Record::Ready, Record::Forcing]);
+    }
+
+    /// The same, when the bytes of the failed append could not be cut off
+    /// either: they are cut before the next append.
+    #[test]
+    fn bytes_of_a_failed_append_left_in_place_are_cut_before_the_next() {
+        let path = tmp("disk-full-stuck");
+        let (mut j, _) = Journal::open(&path).unwrap();
+        j.append(&Record::Ready).unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
+        let half = frame(&Record::ClosingCoop { fee: 7 });
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(&half[..half.len() / 2]).unwrap();
+        drop(f);
+        j.cut_to = Some(before);
+        j.append(&Record::Forcing).unwrap();
+        drop(j);
+        let (_, recs) = Journal::open(&path).unwrap();
+        assert_eq!(recs, vec![Record::Ready, Record::Forcing]);
     }
 
     /// A crash cut the last append in the middle of its frame. Reopening must

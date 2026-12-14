@@ -159,10 +159,22 @@ fn setup(tag: &str, funder_seed: [u8; 32], acceptor_seed: [u8; 32]) -> Net {
 /// peer's durable identity is B's stable listen address — what a restart redials.
 /// When false, A listens and B dials (the funder sees an inbound peer).
 fn setup_as(tag: &str, funder_seed: [u8; 32], acceptor_seed: [u8; 32], funder_dials: bool) -> Net {
+    setup_in(tag, funder_seed, acceptor_seed, funder_dials, None)
+}
+
+/// [`setup_as`], the acceptor's channel folder at `acceptor` if given.
+fn setup_in(
+    tag: &str,
+    funder_seed: [u8; 32],
+    acceptor_seed: [u8; 32],
+    funder_dials: bool,
+    acceptor: Option<std::path::PathBuf>,
+) -> Net {
     let dir = std::env::temp_dir().join(format!("q21chan-net-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("f")).unwrap();
-    std::fs::create_dir_all(dir.join("a")).unwrap();
+    let adir = acceptor.unwrap_or_else(|| dir.join("a"));
+    std::fs::create_dir_all(&adir).unwrap();
 
     let fwallet = Arc::new(Mutex::new(
         Wallet::from_seed_scheme(funder_seed, NET, SchemeId::MlDsa87).unwrap(),
@@ -187,7 +199,7 @@ fn setup_as(tag: &str, funder_seed: [u8; 32], acceptor_seed: [u8; 32], funder_di
         NET,
         RATE,
         acceptor_seed,
-        dir.join("a"),
+        adir,
         DELAY,
         DEPTH,
         hooks(bwallet.clone(), b.clone(), pending.clone(), false),
@@ -1562,5 +1574,167 @@ fn a_held_up_maintenance_round_never_unlinks_the_next_session() {
     assert!(
         !hit,
         "a session is up in the transport while the manager holds no link for it"
+    );
+}
+
+/// Fills the file system holding `dir` and gives back exactly `free` bytes:
+/// the next write larger than that is cut short with ENOSPC.
+fn fill_leaving(dir: &std::path::Path, free: u64) -> std::path::PathBuf {
+    use std::io::Write;
+    let filler = dir.join("filler");
+    let mut f = std::fs::File::create(&filler).unwrap();
+    let chunk = vec![0x55u8; 4096];
+    while f.write_all(&chunk).is_ok() {}
+    let _ = f.flush();
+    let len = f.metadata().unwrap().len();
+    f.set_len(len - free).unwrap();
+    f.sync_all().unwrap();
+    filler
+}
+
+fn journal_of(dir: &std::path::Path, cid: Hash256) -> std::path::PathBuf {
+    dir.join(format!("{}.jrnl", cid.to_hex()))
+}
+
+/// Red-team campaign 15: a channel record whose append ran out of disk space
+/// was cut short, and the bytes it wrote stayed in the journal. Once space
+/// was back, the next record of the channel was appended after them: at the
+/// next start the journal was refused as corrupt in the middle, the channel
+/// was not loaded, and a revoked state the peer broadcast went unpunished.
+/// Needs a small file system to fill: `Q21_SMALL_FS` names a folder on one
+/// (say a 4 MiB tmpfs); skipped without it. The journal's own tests cover
+/// the same without one.
+#[test]
+fn a_record_cut_short_by_a_full_disk_never_costs_the_channel() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    if std::env::var("Q21_SMALL_FS").is_err() {
+        eprintln!("skipped: set Q21_SMALL_FS to a directory on a small file system");
+        return;
+    }
+    let adir = std::path::PathBuf::from(std::env::var("Q21_SMALL_FS").unwrap())
+        .join(format!("q21chan-net-{}-diskfull", std::process::id()));
+    let _ = std::fs::remove_dir_all(&adir);
+    let mut net = setup_in(
+        "diskfull",
+        [0xd1u8; 32],
+        [0xd2u8; 32],
+        true,
+        Some(adir.clone()),
+    );
+    let cap = 4_000_000u64;
+    let cid = net.open(cap);
+    let pay = net.fmgr.pay(cid, 1_500_000).unwrap();
+    assert!(net.fmgr.send(net.bid, pay));
+    assert!(
+        wait(
+            || net.amgr.info(cid).map(|i| i.local_balance).unwrap_or(0) == 1_500_000,
+            10
+        ),
+        "first payment did not land"
+    );
+    let journal = journal_of(&adir, cid);
+    let before = std::fs::metadata(&journal).unwrap().len();
+
+    // The disk fills up: 8 KiB left. The next payment's commitment record
+    // (three signatures, about 14 KiB) does not fit.
+    let filler = fill_leaving(&adir, 8192);
+    let pay = net.fmgr.pay(cid, 500_000).unwrap();
+    assert!(net.fmgr.send(net.bid, pay));
+    std::thread::sleep(Duration::from_secs(2));
+    let during = std::fs::metadata(&journal).unwrap().len();
+    eprintln!("journal: {before} bytes before, {during} after the failed append");
+    assert_eq!(
+        net.amgr.info(cid).unwrap().local_balance,
+        1_500_000,
+        "the payment cannot be recorded"
+    );
+
+    // Space comes back; the payment is sent again at the next session and
+    // completes.
+    std::fs::remove_file(&filler).unwrap();
+    net.flap_link();
+    assert!(
+        wait(
+            || net
+                .amgr
+                .info(cid)
+                .is_some_and(|i| i.local_balance == 2_000_000 && !i.in_flight),
+            20
+        ),
+        "the payment did not complete once space came back"
+    );
+    let revoked = net.fmgr.signed_commitment(cid, 1).expect("state 1");
+    let value = |policy: bool| {
+        revoked
+            .outputs
+            .iter()
+            .find(|o| (o.scheme == SchemeId::Policy) == policy)
+            .map(|o| o.value.units())
+            .unwrap()
+    };
+    let (to_local, own) = (value(true), value(false));
+
+    // The victim's process stops; the peer broadcasts its revoked state 1.
+    net.amgr = Arc::new(ChannelManager::new(
+        NET,
+        RATE,
+        [0u8; 32],
+        net.dir.join("nobody"),
+        DELAY,
+        DEPTH,
+        hooks(
+            net.bwallet.clone(),
+            net.b.clone(),
+            net.pending.clone(),
+            false,
+        ),
+    ));
+    net.b
+        .set_channel_sink(ChannelTransport::new(net.amgr.clone()));
+    net.cheat_broadcast(&revoked);
+    net.mine();
+    let cheat_h = net.height();
+
+    // The victim starts again on its channel folder.
+    let b_before = net.b_balance();
+    let victim = Arc::new(ChannelManager::new(
+        NET,
+        RATE,
+        net.aseed,
+        adir.clone(),
+        DELAY,
+        DEPTH,
+        hooks(
+            net.bwallet.clone(),
+            net.b.clone(),
+            net.pending.clone(),
+            false,
+        ),
+    ));
+    net.b
+        .set_channel_sink(ChannelTransport::new(victim.clone()));
+    net.b.rescan_channels();
+    let reloaded = victim.info(cid).map(|i| (i.phase, i.local_balance));
+    eprintln!("the restarted victim holds the channel as {reloaded:?}");
+    // Up to the delay and past it: whatever the victim gets back.
+    for _ in 0..(DELAY + 4) {
+        net.mine();
+    }
+    let gained = net.b_balance() - b_before;
+    let close_fee = q21_core::channel::manager::CLOSE_FEE;
+    eprintln!(
+        "victim balance in the channel 2000000; revoked state: cheater's to_local {to_local}, \
+         victim's to_remote {own}; the victim got back {gained} (cheat at height {cheat_h})"
+    );
+    let _ = std::fs::remove_dir_all(&adir);
+    net.a.shutdown();
+    net.b.shutdown();
+    assert!(
+        reloaded.is_some(),
+        "the channel was not loaded after the restart"
+    );
+    assert!(
+        gained + 16 * close_fee + close_fee >= to_local + own,
+        "the revoked state was not punished: the victim got {gained} of {to_local} + {own}"
     );
 }

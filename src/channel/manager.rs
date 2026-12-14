@@ -1666,14 +1666,20 @@ impl ChannelManager {
         }
     }
 
+    /// Appends `line` to the channel's history. A line a full disk cut short
+    /// is cut off again, so the next one is not glued to it.
     fn append_history(&self, cid: Hash256, line: &str) -> bool {
         use std::io::Write;
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.history_path(cid))
-            .and_then(|mut f| f.write_all(line.as_bytes()))
-            .is_ok()
+            .is_ok_and(|mut f| {
+                crate::channel::journal::append_whole(&mut f, line.as_bytes(), |f, b| {
+                    f.write_all(b)
+                })
+                .is_ok()
+            })
     }
 
     /// Our balance when the channel opened: the whole capacity for the
