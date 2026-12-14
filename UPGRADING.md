@@ -86,6 +86,11 @@ block 5,950, and the one-day maturity from block 7,000.
 | A node under a file-size limit (`ulimit -f`, systemd's `LimitFSIZE=`) | Ended without a word at its first write past the limit | The write fails with a warning, as on a full disk, and the node stays up |
 | A block mined by the node itself | Left in the pool a name registration it had made impossible, and the next block was refused after a whole block of work | The pool is checked again after it, as after a block received |
 | A block file holding a body dated at the end of time | Stopped the node at startup on an overflow | Read back without stopping |
+| A channel record cut short by a full disk | Its bytes stayed in the journal: after a restart the channel was not loaded, and a revoked state the peer broadcast went unpunished | Cut off again; the payment goes through once there is space |
+| A stranger's channel opening naming another channel id than its keys give | Left a journal that never expired; with 32 of them, no opening was answered after a restart | Refused before anything is written; such a journal found at startup is set aside as `.jrnl.stray`, not loaded |
+| `gettransaction` just after a reorganization | Could answer with another transaction, as confirmed, under the id asked for | Answers only the transaction asked for |
+| A name owner announcing an IPv4 address that is not public (loopback, local network) | Kept, relayed, and dialed by the wallets that called it | Not kept, never dialed |
+| An origin such as `http://127.0.0.1:80@evil.example` | Taken for the loopback | Refused |
 
 ## Who should upgrade, and when
 
@@ -101,6 +106,7 @@ archive). 0.6.4 has no activation height. Nothing changes in Caddy.
 ## The data folder
 
 Nothing changes in its files: 0.6.3 and 0.6.4 read the same folder, both ways.
+A channel journal 0.6.4 sets aside (`.jrnl.stray`) is ignored by 0.6.3 too.
 
 ---
 
