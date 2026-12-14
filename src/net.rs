@@ -816,6 +816,23 @@ pub const MAX_EXPECTED_HEADERS: u8 = 4;
 /// does not answer at all, and its height is then ours anyway.
 pub const HEADERS_ANSWER_WAIT: Duration = Duration::from_secs(120);
 
+/// How old our tip must be, by our clock, for a height announced above ours
+/// to count ([`Node::max_announced_height`]): five block intervals.
+///
+/// # The defect this closes
+///
+/// A height announced counted within [`HEADERS_ANSWER_WAIT`] of each
+/// handshake of a peer we called, and a node calls the addresses any peer
+/// hands it. One listener at such an address, announcing a million and
+/// answering nothing, was called again as soon as each connection ended: the
+/// miner of a node at the tip of the chain stayed paused, and its wallet
+/// "catching up", with no work and no block from the stranger (campaign 15,
+/// second round). A node whose tip is recent is not catching up, whatever
+/// its peers announce: the blocks it lacks, if any, are a few and arrive
+/// within seconds. Never on regtest, whose chains are dated as the tests
+/// please.
+pub const CLAIM_TIP_AGE: u64 = 5 * crate::consensus::TARGET_BLOCK_SECS;
+
 /// Addresses a peer can make us record right away: a full reply to our
 /// `getaddr`, which we send to every new peer.
 pub const ADDR_BUCKET_MAX: u64 = crate::wire::MAX_ADDR as u64;
@@ -3604,13 +3621,23 @@ impl Node {
     /// (campaign 15). A peer we called was chosen by us; a node that only
     /// listens, an entry point, still pauses its miner while it catches up,
     /// from the first block its peers bring.
+    ///
+    /// No peer counts above our height while our tip is recent, dated within
+    /// [`CLAIM_TIP_AGE`] of our clock: see there.
     pub fn max_announced_height(&self) -> u64 {
         self.max_announced_height_at(Instant::now())
     }
 
     fn max_announced_height_at(&self, now: Instant) -> u64 {
+        self.max_announced_height_when(now, unix_now())
+    }
+
+    /// [`Node::max_announced_height`] at `now`, the clock reading `clock`.
+    fn max_announced_height_when(&self, now: Instant, clock: u64) -> u64 {
         let g = self.shared.lock().unwrap();
         let height = g.chain.height();
+        let recent = g.network != crate::address::Network::Regtest
+            && clock.saturating_sub(g.chain.tip().time) <= CLAIM_TIP_AGE;
         g.peers
             .values()
             .filter(|p| p.handshaked)
@@ -3619,7 +3646,7 @@ impl Node {
                     || p.last_block
                         .is_some_and(|t| now.saturating_duration_since(t) <= HEADERS_ANSWER_WAIT);
                 match p.headers_asked {
-                    _ if !bringing => p.start_height.min(height),
+                    _ if recent || !bringing => p.start_height.min(height),
                     Some(t) if now.saturating_duration_since(t) > HEADERS_ANSWER_WAIT => {
                         p.start_height.min(height)
                     }
@@ -10816,9 +10843,55 @@ mod tests_hardening {
         assert_eq!(b.max_announced_height_at(later), 1, "it stopped");
     }
 
-    /// Round 2 of red-team campaign 9: one orphan header in answer to each
-    /// request kept a claim of a trillion counted, and a peer with nothing
-    /// new, which sends no answer, was never asked for headers again.
+    /// Campaign 15, second round: a node calls the addresses its peers hand
+    /// it, and the height announced by a peer it called counted after each
+    /// handshake. A listener announcing a million, called again as soon as
+    /// each connection ended, kept the miner of a node at the tip paused. No
+    /// height counts above ours while our tip is recent; a node whose tip is
+    /// old still counts it, and so does regtest at any date.
+    #[test]
+    fn no_claim_counts_while_our_tip_is_recent() {
+        let net = Network::Testnet;
+        let n = Node::new(net, Chain::new(net, genesis_block(net)));
+        let _e = established_peer(&n, 7);
+        n.shared
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&7)
+            .unwrap()
+            .start_height = 1_000_000;
+        let tip = n.with_chain(|c| c.tip().time);
+        let now = Instant::now();
+        assert_eq!(
+            n.max_announced_height_when(now, tip + CLAIM_TIP_AGE),
+            n.height(),
+            "our tip is recent: we are not catching up"
+        );
+        assert_eq!(
+            n.max_announced_height_when(now, tip.saturating_sub(600)),
+            n.height(),
+            "a tip dated ahead of our clock is recent"
+        );
+        assert_eq!(
+            n.max_announced_height_when(now, tip + CLAIM_TIP_AGE + 1),
+            1_000_000,
+            "our tip is old: a peer we called counts"
+        );
+
+        let (_, b) = node_pair();
+        let _e = established_peer(&b, 7);
+        b.shared
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&7)
+            .unwrap()
+            .start_height = 1_000_000;
+        let tip = b.with_chain(|c| c.tip().time);
+        assert_eq!(b.max_announced_height_when(now, tip), 1_000_000, "regtest");
+    }
+
     #[test]
     fn an_orphan_answer_backs_no_height_and_a_silent_peer_is_asked_again() {
         let (a, b) = node_pair();

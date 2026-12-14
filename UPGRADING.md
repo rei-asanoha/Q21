@@ -83,6 +83,7 @@ block 5,950, and the one-day maturity from block 7,000.
 | | 0.6.3 | 0.6.4 |
 |---|---|---|
 | A stranger that connects to a node that listens and announces a height far above it | Paused the node's mining and showed its wallet "catching up", for as long as it stayed connected | Counts above the node's own height only while it brings blocks that extend its chain; a peer the node called counts as before |
+| A node at the tip of the chain that calls an address a peer handed it, where a listener announces a height far above it | Paused its mining and showed its wallet "catching up" after each handshake, the address called again as soon as the connection ended | No announced height counts while the node's tip is recent (dated within ten minutes of its clock): it is not catching up |
 | A node under a file-size limit (`ulimit -f`, systemd's `LimitFSIZE=`) | Ended without a word at its first write past the limit | The write fails with a warning, as on a full disk, and the node stays up |
 | A block mined by the node itself | Left in the pool a name registration it had made impossible, and the next block was refused after a whole block of work | The pool is checked again after it, as after a block received |
 | A block file holding a body dated at the end of time | Stopped the node at startup on an overflow | Read back without stopping |
