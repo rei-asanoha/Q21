@@ -1063,6 +1063,7 @@ impl ChannelManager {
                 }
             };
             let Some(Record::Opened {
+                channel_id,
                 our_pubkey,
                 key_index,
                 ..
@@ -1070,6 +1071,24 @@ impl ChannelManager {
             else {
                 continue;
             };
+            // Every file of a channel is found by its id: a journal under
+            // another name would be loaded and never expired, its other
+            // files looked for in vain. Set aside, never deleted.
+            if path != self.journal_path(*channel_id) {
+                let aside = path.with_extension("jrnl.stray");
+                let moved = std::fs::rename(&path, &aside).is_ok();
+                eprintln!(
+                    "ALERT: channel journal {} holds channel {}, not the one its name gives;                      {}; this channel is not loaded",
+                    path.display(),
+                    channel_id.to_hex(),
+                    if moved {
+                        format!("set aside as {}", aside.display())
+                    } else {
+                        "left in place".to_string()
+                    }
+                );
+                continue;
+            }
             // In the opening record; in journals written before it was, in a
             // record of its own.
             let index = key_index.or_else(|| {
@@ -3138,8 +3157,23 @@ impl ChannelManager {
             }
         }
         let signer = self.signer(pending.index);
-        let (machine, accept) = Machine::accept(
-            self.journal_path(cid),
+        // The channel id the keys give, checked before anything is written:
+        // a frame naming another one left a journal under the name it chose,
+        // that never expired and took an inbound place at every start
+        // (red-team campaign 15).
+        let funding = [
+            sig::pubkey_hash(CHANNEL_SCHEME, &pending.funder_pubkey),
+            signer.pubkey_hash(),
+        ];
+        if channel_id(&funding) != cid {
+            return Err("channel id mismatch".into());
+        }
+        // A journal this open creates and that does not become a channel is
+        // removed; one already there is not this open's to remove.
+        let path = self.journal_path(cid);
+        let fresh = !path.exists();
+        let accepted = Machine::accept(
+            &path,
             self.network,
             signer,
             self.base_fee_rate,
@@ -3147,10 +3181,23 @@ impl ChannelManager {
             pending.our_payout,
             pending.funder_payout,
         )
-        .map_err(err)?;
-        if machine.channel_id() != cid {
-            return Err("channel id mismatch".into());
-        }
+        .map_err(err)
+        .and_then(|(machine, accept)| {
+            if machine.channel_id() == cid {
+                Ok((machine, accept))
+            } else {
+                Err("channel id mismatch".into())
+            }
+        });
+        let (machine, accept) = match accepted {
+            Ok(m) => m,
+            Err(e) => {
+                if fresh {
+                    let _ = std::fs::remove_file(&path);
+                }
+                return Err(e);
+            }
+        };
         if g.spare_payout == Some(pending.our_payout) {
             g.spare_payout = None;
         }
@@ -5157,6 +5204,107 @@ mod tests {
             assert!(mgr.open(1, capacity, None, None).is_ok(), "{capacity}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn quiet_manager(seed: u8, dir: &std::path::Path) -> ChannelManager {
+        let hooks = Hooks {
+            splice: Box::new(|_, _, _, _, _| Err("no splices here".into())),
+            fund: Box::new(|_, _| Err("no".into())),
+            broadcast: Box::new(|_| Ok(())),
+            sweep_address: Box::new(|| Hash256([1; 32])),
+            payout_address: Box::new(|| Hash256([2; 32])),
+            reserve: Box::new(|_, _| {}),
+        };
+        std::fs::create_dir_all(dir).unwrap();
+        ChannelManager::new(
+            Network::Regtest,
+            10,
+            [seed; 32],
+            dir.to_path_buf(),
+            12,
+            2,
+            hooks,
+        )
+    }
+
+    fn journals(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("jrnl"))
+            .count()
+    }
+
+    /// `funder` opens to `acceptor` on connection `conn` up to the Open, which
+    /// is given back; `cid` replaces the channel id it names if given.
+    fn open_frame(
+        funder: &ChannelManager,
+        acceptor: &ChannelManager,
+        conn: u64,
+        cid: Option<Hash256>,
+    ) -> Vec<u8> {
+        funder.on_session(conn, &acceptor.node_id(), "", [3; 32]);
+        acceptor.on_session(conn, &funder.node_id(), "", [4; 32]);
+        let hello = funder.open(conn, 1_000_000, None, None).unwrap();
+        let back = acceptor.deliver(conn, &hello).frames;
+        assert_eq!(back.len(), 1, "HelloBack");
+        let mut open = funder.deliver(conn, &back[0]).frames;
+        assert_eq!(open.len(), 1, "Open");
+        if let Some(cid) = cid {
+            open[0][..32].copy_from_slice(cid.as_bytes());
+        }
+        open.remove(0)
+    }
+
+    /// Red-team campaign 15: an Open naming another channel id than the one
+    /// its keys give was refused, and its journal stayed, under the name the
+    /// stranger chose. Loaded at every start and never expired, 32 of them
+    /// filled the room for unfunded channels: no opening was answered again.
+    #[test]
+    fn an_open_under_another_channel_id_leaves_no_journal() {
+        let base = std::env::temp_dir().join(format!("q21-mgr-stray-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (adir, fdir) = (base.join("acceptor"), base.join("funder"));
+        let victim = quiet_manager(0x21, &adir);
+        for k in 0..MAX_UNFUNDED_CHANNELS as u8 {
+            let funder = quiet_manager(0x40 + k, &fdir.join(k.to_string()));
+            let conn = 100 + u64::from(k);
+            let open = open_frame(&funder, &victim, conn, Some(Hash256([0xe0 ^ k; 32])));
+            assert!(victim.deliver(conn, &open).frames.is_empty());
+            victim.on_session_closed(conn);
+        }
+        assert_eq!(journals(&adir), 0, "a refused Open left its journal");
+        drop(victim);
+        let victim = quiet_manager(0x21, &adir);
+        assert_eq!(victim.list().len(), 0, "refused Opens come back at a start");
+        let honest = quiet_manager(0x77, &fdir.join("honest"));
+        let open = open_frame(&honest, &victim, 7, None);
+        assert_eq!(victim.deliver(7, &open).frames.len(), 1, "Accept");
+        assert_eq!(victim.list().len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The same, for a journal already under another name: set aside at the
+    /// start, not loaded, not deleted.
+    #[test]
+    fn a_journal_under_another_name_is_set_aside_at_the_start() {
+        let base = std::env::temp_dir().join(format!("q21-mgr-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (adir, fdir) = (base.join("acceptor"), base.join("funder"));
+        let victim = quiet_manager(0x22, &adir);
+        let funder = quiet_manager(0x41, &fdir);
+        let open = open_frame(&funder, &victim, 1, None);
+        assert_eq!(victim.deliver(1, &open).frames.len(), 1, "Accept");
+        let cid = victim.list()[0].channel_id;
+        drop(victim);
+        let named = adir.join(format!("{}.jrnl", cid.to_hex()));
+        let other = adir.join(format!("{}.jrnl", Hash256([0xe5; 32]).to_hex()));
+        std::fs::rename(&named, &other).unwrap();
+        let victim = quiet_manager(0x22, &adir);
+        assert_eq!(victim.list().len(), 0, "loaded under another name");
+        assert_eq!(journals(&adir), 0);
+        assert!(other.with_extension("jrnl.stray").exists(), "not set aside");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The channel seed a manager holds is wiped when it is dropped.
