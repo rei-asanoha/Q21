@@ -409,11 +409,36 @@ pub fn refusal_explanation(code: &str) -> Option<String> {
     }
 }
 
+/// How long a refused connection is kept open, reading what the caller
+/// sends, after its `reject` frame ([`send_refusal`]).
+pub const REFUSAL_LINGER: Duration = Duration::from_secs(3);
+
+/// Refused connections kept open at once to read what their callers send
+/// ([`send_refusal`]); past it, a refused connection is closed at once.
+pub const MAX_LINGERING_REFUSALS: usize = 32;
+
+/// The bytes read at most from one refused caller ([`send_refusal`]).
+const REFUSAL_DRAIN_MAX: usize = 64 * 1024;
+
+/// Refused connections being read until their caller hangs up.
+static LINGERING_REFUSALS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Tells a refused caller why, in one `reject` frame, then closes. Never
 /// waits: a few dozen bytes on a fresh socket, written once without blocking,
 /// and lost if they do not fit — a caller that reads nothing does not hold
-/// the accept loop. What the caller already sent is read first, so that the
-/// close is an ordinary one and the frame is not cut short by a reset.
+/// the accept loop.
+///
+/// # Why the connection is not closed at once
+///
+/// A socket closed while its caller still sends is answered with a reset,
+/// and Windows throws away what the caller had received but not yet read
+/// when that reset arrives: a caller whose `version` reached us just after
+/// the close never read the frame telling it why, and said nothing of the
+/// refusal (a test of 0.6.4 failed so on the Windows runner of the
+/// continuous integration). The connection is therefore read on its own
+/// thread, up to [`REFUSAL_DRAIN_MAX`] bytes, until the caller hangs up or
+/// [`REFUSAL_LINGER`] has passed; at most [`MAX_LINGERING_REFUSALS`] at once,
+/// beyond which it is closed at once, as before.
 fn send_refusal(stream: TcpStream, magic: [u8; 4], code: &str) {
     use std::io::Write;
     let frame = Message::Reject {
@@ -428,6 +453,45 @@ fn send_refusal(stream: TcpStream, magic: [u8; 4], code: &str) {
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let mut sink = [0u8; 1024];
     let _ = (&stream).read(&mut sink);
+    let taken = LINGERING_REFUSALS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        (n < MAX_LINGERING_REFUSALS).then_some(n + 1)
+    });
+    if taken.is_err() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("q21-refusal".into())
+        .spawn(move || {
+            drain_refused(stream);
+            LINGERING_REFUSALS.fetch_sub(1, Ordering::AcqRel);
+        });
+    if spawned.is_err() {
+        LINGERING_REFUSALS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Reads a refused connection until its caller hangs up, [`REFUSAL_LINGER`]
+/// has passed or [`REFUSAL_DRAIN_MAX`] bytes have come, then closes it.
+fn drain_refused(stream: TcpStream) {
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
+    let start = Instant::now();
+    let mut sink = [0u8; 1024];
+    let mut read = 0usize;
+    while read < REFUSAL_DRAIN_MAX {
+        let left = match REFUSAL_LINGER.checked_sub(start.elapsed()) {
+            Some(left) if !left.is_zero() => left,
+            _ => break,
+        };
+        if stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match (&stream).read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => read += n,
+        }
+    }
 }
 
 /// A group whose callers hung up this many times within their first minute,
@@ -9133,6 +9197,37 @@ mod tests {
         for n in [&entry, &fifth, &caller] {
             n.shutdown();
         }
+    }
+
+    /// A refused caller whose `version` came after the `reject` frame was
+    /// answered with a reset, and on Windows a reset throws away what the
+    /// caller had received but not read: the frame telling it why was lost
+    /// (the continuous integration of 0.6.4, Windows runner). What the caller
+    /// sends after its refusal is read, not answered with a reset.
+    #[test]
+    fn a_refused_caller_that_still_sends_is_read_not_reset() {
+        use std::io::Write;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+        let mut caller = TcpStream::connect(listener.local_addr().unwrap()).expect("connect");
+        let (s, _) = listener.accept().expect("accept");
+        send_refusal(s, NETWORK_MAGIC_TESTNET, REFUSED_GROUP_ARRIVALS);
+        caller
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut got = Vec::new();
+        caller
+            .read_to_end(&mut got)
+            .expect("the frame, then the end");
+        assert!(got.starts_with(&NETWORK_MAGIC_TESTNET), "{got:?}");
+        let code = REFUSED_GROUP_ARRIVALS.as_bytes();
+        assert!(got.windows(code.len()).any(|w| w == code), "{got:?}");
+        std::thread::sleep(Duration::from_millis(100));
+        caller.write_all(b"version").expect("first write");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            caller.write_all(b"verack").is_ok(),
+            "the refused connection was reset"
+        );
     }
 
     /// A refusal is read only from a node this one dialed, before its
