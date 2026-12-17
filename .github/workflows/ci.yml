@@ -80,8 +80,10 @@ jobs:
       # `*audit2*` / `*audit_v2*`, and `regression_reproducible`. Without a
       # `--test` argument, cargo runs everything that exists, today and
       # tomorrow.
+      # `--no-fail-fast`: every test file that fails is reported in one run,
+      # not only the first one.
       - name: Tests
-        run: cargo test --locked --features mldsa,audit
+        run: cargo test --locked --no-fail-fast --features mldsa,audit
 
       - name: Clippy
         run: cargo clippy --locked --all-targets --features mldsa,audit

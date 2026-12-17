@@ -201,8 +201,10 @@ jobs:
       # Without a `--test` argument: every test in the repository, including
       # those added after this file was written. The list that used to be
       # here had left five test files out of CI.
+      # `--no-fail-fast`: every test file that fails is reported in one run,
+      # not only the first one.
       - name: Tests
-        run: cargo test --locked --features mldsa,audit
+        run: cargo test --locked --no-fail-fast --features mldsa,audit
 
       # Reproducible build. The path remapping removes from the binary the
       # directory it was built in (here `/home/runner/work/<repo>/<repo>`),

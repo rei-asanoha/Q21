@@ -10,8 +10,15 @@
 //! The test mines on regtest under a limit of 100 KiB and waits for the
 //! warning of a block not written: the node must still be running then, and
 //! its RPC must answer.
+//!
+//! Linux only. The limit this guards against is systemd's `LimitFSIZE=` on
+//! the servers, which run Linux. On the macOS runner of the continuous
+//! integration the node mined under `ulimit -f` for 150 s, neither stopped
+//! nor refused a write, so the test proved nothing there (why the limit did
+//! not reach its block file on that runner was not established). The fix
+//! itself (`SIGXFSZ` ignored) is built on every Unix.
 
-#![cfg(all(unix, feature = "mldsa"))]
+#![cfg(all(target_os = "linux", feature = "mldsa"))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
