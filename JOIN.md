@@ -63,7 +63,7 @@ Then, in a command window opened in that folder — PowerShell on Windows
 (`.\minisign.exe` instead of `minisign`), Terminal on Mac and Linux:
 
 ```
-minisign -Vm SHA256SUMS -P RWQmIDC+1su+FM2i/NVEC2Fqba+3nhWzpTk02LM11NYhpnuts6gW/7zr
+minisign -Vm SHA256SUMS -P RWQu8WXp+dV7jISX1WZh/u99y7bSetRdK2YW8DShle5CtZCOpKYMx5vO
 ```
 
 It must say `Signature and comment signature verified`, then a line

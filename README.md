@@ -244,7 +244,7 @@ comes to GitHub (see [SIGNING.md](SIGNING.md)). The public key — compare it
 with a copy obtained through a second channel before trusting it:
 
 ```
-RWQmIDC+1su+FM2i/NVEC2Fqba+3nhWzpTk02LM11NYhpnuts6gW/7zr
+RWQu8WXp+dV7jISX1WZh/u99y7bSetRdK2YW8DShle5CtZCOpKYMx5vO
 ```
 
 It is also in `q21-release.pub` at the repository root:

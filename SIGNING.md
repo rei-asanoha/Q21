@@ -228,6 +228,18 @@ repository **and** through the second channel of section 1, and change
 `q21-release.pub`, the README and JOIN.md in the same commit (a test refuses
 a key printed in one place and not the others).
 
+### Key history
+
+| Key id | Public key | Signed | Status |
+|---|---|---|---|
+| `14BECBD6BE302026` | `RWQmIDC+1su+FM2i/NVEC2Fqba+3nhWzpTk02LM11NYhpnuts6gW/7zr` | 0.4.0 to 0.6.2 | Retired on December 18, 2026: the password of its secret key was lost. Nothing indicates that the key was exposed, and the releases it signed stay valid: check them against this key. It signs nothing any more |
+| `8C7BD5F9E965F12E` | the one in `q21-release.pub`, the README and JOIN.md | 0.6.4 onward (0.6.3 was not published) | Current. Created offline, its secret half kept off line on removable media, never in GitHub |
+
+The new key could not be vouched for by a statement signed with the old one,
+whose password was lost: compare it with the copy published through the
+second channel of section 1 before you trust it. A release signed by the old
+key after December 18, 2026 is not a release of this project.
+
 ## 8 · The actions of the build pipeline
 
 The workflows call third-party actions (`actions/checkout`,

@@ -93,6 +93,7 @@ block 5,950, and the one-day maturity from block 7,000.
 | A name owner announcing an IPv4 address that is not public (loopback, local network) | Kept, relayed, and dialed by the wallets that called it | Not kept, never dialed |
 | An origin such as `http://127.0.0.1:80@evil.example` | Taken for the loopback | Refused |
 | A wallet on Windows turned away by an entry point | Could miss the reason the entry point gave, cut off by the reset of the closing connection | The entry point reads what the caller still sends for up to three seconds before it closes: the reason is read |
+| The release signing key | `14BECBD6BE302026` (`RWQmIDC…`) | `8C7BD5F9E965F12E`: the key in `q21-release.pub`, the README and JOIN.md. Check 0.6.4 and later with it, and the earlier releases with the old one (SIGNING.md, "Key history") |
 
 ## Who should upgrade, and when
 
