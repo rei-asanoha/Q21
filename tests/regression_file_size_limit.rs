@@ -122,8 +122,10 @@ fn a_write_past_the_file_size_limit_does_not_kill_the_node() {
     init(&d, &passphrase);
     let rpc = free_port();
 
-    // 200 blocks of 512 bytes: about 100 KiB, which mining on regtest
-    // passes within seconds.
+    // `ulimit -f` counts in units of 512 bytes under `sh`: 200 of them are
+    // 100 KiB. A regtest block takes 272 bytes in `blocks.dat`, so the limit
+    // is reached at about the 376th block, which mining on regtest passes
+    // within seconds.
     let mut child = Command::new("sh")
         .arg("-c")
         .arg("ulimit -f 200 && exec \"$0\" \"$@\"")

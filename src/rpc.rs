@@ -9220,7 +9220,19 @@ mod tests {
         .frame(crate::net::magic_for(NETWORK));
         s.write_all(&frame).unwrap();
         let _ = s.shutdown(std::net::Shutdown::Write);
-        let _ = s.read(&mut [0u8; 1024]);
+        // What the node sends is read until it hangs up, as the entry point
+        // itself does since 0.6.4 (`send_refusal`): closed with bytes still
+        // unread, the socket would answer with a reset, and on Windows a
+        // reset throws away the frame the node had received but not read.
+        // One read was not enough: it took what had arrived at that moment,
+        // and anything the node sent after it was still unread at the close.
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let mut sink = [0u8; 1024];
+        while let Ok(n) = s.read(&mut sink) {
+            if n == 0 {
+                break;
+            }
+        }
         drop(s);
         let t = std::time::Instant::now();
         while note(&c).as_deref() != Some(SYNC_NO_PEER_GROUP_FULL) {

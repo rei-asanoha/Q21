@@ -123,14 +123,18 @@ fn every_send_answered_before_the_shutdown_is_in_the_pool_it_writes() {
     let c = funded();
     let to = address(&c);
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let so_far = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let senders: Vec<_> = (0..4)
         .map(|_| {
-            let (c, to, done) = (c.clone(), to.clone(), done.clone());
+            let (c, to, done, so_far) = (c.clone(), to.clone(), done.clone(), so_far.clone());
             std::thread::spawn(move || {
                 let mut accepted = Vec::new();
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     match send(&c, &to) {
-                        Ok(txid) => accepted.push(txid),
+                        Ok(txid) => {
+                            accepted.push(txid);
+                            so_far.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                         Err(e) if e.contains("shutting down") => return accepted,
                         Err(_) => {}
                     }
@@ -139,7 +143,19 @@ fn every_send_answered_before_the_shutdown_is_in_the_pool_it_writes() {
             })
         })
         .collect();
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // The senders run for a second and a half, and longer if fewer than
+    // eight sends have been accepted by then, up to ten seconds. Each send
+    // builds and signs a transaction, and how many fit in a fixed window
+    // depends on the machine: on a slow or busy runner of the continuous
+    // integration, a fixed window could let too few through to exercise the
+    // race, and the test would fail for that alone.
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(1500)
+        || (so_far.load(std::sync::atomic::Ordering::Relaxed) < 8
+            && start.elapsed() < std::time::Duration::from_secs(10))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 
     // What the node does on the way out: drain, then write the pool.
     shutdown::drain_sends();
