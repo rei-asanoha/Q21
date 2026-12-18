@@ -38,6 +38,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+    # No incremental compilation: its cache is written beside every crate of
+    # the repository, for a build that runs once on a fresh runner and is
+    # never edited. The cached runs already had it off (the cache action sets
+    # it); the release, which runs this job without a cache, now does too, so
+    # both compile the same way and write less to the runner's disk.
+    env:
+      CARGO_INCREMENTAL: "0"
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -80,8 +87,38 @@ jobs:
       # `*audit2*` / `*audit_v2*`, and `regression_reproducible`. Without a
       # `--test` argument, cargo runs everything that exists, today and
       # tomorrow.
+      # The tests are compiled first, on their own, up to three times.
+      #
+      # During the continuous integration of 0.6.4 the compiler stopped on
+      # the macOS runner with a bus error (SIGBUS, "rustc interrupted"), in
+      # the middle of the dependencies and of q21-core: no line of the
+      # sources was at fault, the same sources had compiled on that runner
+      # the run before, and the job failed without running a single test. A
+      # second attempt is cheap: every crate already compiled is kept, and
+      # only what was interrupted is compiled again. The third attempt
+      # compiles one crate at a time (`--jobs 1`), the least load the runner
+      # can be given. A real compile error fails all three attempts the same
+      # way, and the step fails with it: nothing wrong in the sources gets
+      # through. Each failed attempt is shown as a warning in the summary of
+      # the run, so that a retry is never silent.
+      - name: Compile the tests
+        shell: bash
+        run: |
+          set -eu
+          for attempt in 1 2 3; do
+            if [ "$attempt" -lt 3 ]; then
+              if cargo test --locked --no-run --features mldsa,audit; then exit 0; fi
+            else
+              if cargo test --locked --no-run --features mldsa,audit --jobs 1; then exit 0; fi
+            fi
+            echo "::warning::compiling the tests failed (attempt $attempt of 3)"
+          done
+          echo "::error::the tests did not compile in three attempts"
+          exit 1
+
       # `--no-fail-fast`: every test file that fails is reported in one run,
-      # not only the first one.
+      # not only the first one. Everything it needs was compiled by the step
+      # above: this step only runs the tests.
       - name: Tests
         run: cargo test --locked --no-fail-fast --features mldsa,audit
 

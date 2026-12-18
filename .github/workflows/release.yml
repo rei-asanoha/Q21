@@ -201,9 +201,40 @@ jobs:
       # Without a `--test` argument: every test in the repository, including
       # those added after this file was written. The list that used to be
       # here had left five test files out of CI.
+      #
+      # The tests are compiled first, on their own, up to three times: the
+      # compiler stopped on the macOS runner with a bus error (SIGBUS) during
+      # the continuous integration of 0.6.4, though no line of the sources was
+      # at fault. A retry keeps every crate already compiled; the third one
+      # compiles one crate at a time; a real compile error fails all three and
+      # the release stops. See the same step in ci.yml.
+      #
+      # No incremental compilation for these two steps only (a cache written
+      # for a build that runs once). It is set here and not for the whole job,
+      # so that nothing changes for the steps that build what is published.
+      - name: Compile the tests
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -eu
+          for attempt in 1 2 3; do
+            if [ "$attempt" -lt 3 ]; then
+              if cargo test --locked --no-run --features mldsa,audit; then exit 0; fi
+            else
+              if cargo test --locked --no-run --features mldsa,audit --jobs 1; then exit 0; fi
+            fi
+            echo "::warning::compiling the tests failed (attempt $attempt of 3)"
+          done
+          echo "::error::the tests did not compile in three attempts"
+          exit 1
+
       # `--no-fail-fast`: every test file that fails is reported in one run,
-      # not only the first one.
+      # not only the first one. Everything it needs was compiled by the step
+      # above: this step only runs the tests.
       - name: Tests
+        env:
+          CARGO_INCREMENTAL: "0"
         run: cargo test --locked --no-fail-fast --features mldsa,audit
 
       # Reproducible build. The path remapping removes from the binary the

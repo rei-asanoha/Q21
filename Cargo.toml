@@ -114,6 +114,12 @@ panic = "abort"
 [profile.test]
 opt-level = 2
 overflow-checks = true
+# Line tables only, not full debug information: a backtrace still names the
+# file and the line of each frame, and the test binaries are less than half
+# as large (the library's own test binary went from 98.6 MB to 41 MB), so the
+# compiler and the linker write and hold far less on the runners of the
+# continuous integration. The release profile is not affected.
+debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 1
