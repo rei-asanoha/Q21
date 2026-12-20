@@ -4332,6 +4332,16 @@ impl Node {
             // (peer id, delivered nothing we asked for within the window).
             let mut holders: Vec<(u64, bool)> = Vec::new();
             for (id, p) in peers.iter_mut() {
+                // A body of ours still arriving from this peer, or a frame of
+                // its that we are still handling: it is delivering, however
+                // slowly (see `Rx`). Not any byte counts: only a frame whose
+                // first bytes name a body we asked this very peer for; a
+                // forged one ends in a bad checksum or an invalid block, and
+                // the exemption lasts one frame, which MIN_FRAME_RATE bounds.
+                let in_transit = p.rx.is_busy()
+                    || p.rx.body().is_some_and(|b| {
+                        p.requested_bodies.contains_key(&b) || p.late_bodies.contains(&b)
+                    });
                 let mut overdue = 0u32;
                 let late = &mut p.late_bodies;
                 p.requested_bodies.retain(|h, since| {
@@ -4349,7 +4359,11 @@ impl Node {
                     }
                     true
                 });
-                if overdue > 0 {
+                if overdue > 0 && in_transit {
+                    // Asked elsewhere all the same, below: a block never
+                    // waits for a slow holder. But no charge, and no round.
+                    holders.push((*id, false));
+                } else if overdue > 0 {
                     // Nothing we asked for within the window, or not one body
                     // for several rounds while answering only transactions.
                     p.body_overdue_rounds = p.body_overdue_rounds.saturating_add(1);
@@ -4379,15 +4393,20 @@ impl Node {
                     })
                     .map(|(id, _)| *id)
                     .next();
-                // Charge withholding to a holder that delivered nothing at all
-                // in the window, or — when no other peer can serve the body —
-                // to the holder anyway, so a node cornered with a single
-                // non-delivering peer can still free the slot for a fresh one
-                // rather than stall forever. A holder that is still answering
-                // our other requests while another peer can fetch the body is
-                // left untouched.
+                // Charge withholding only to a holder that delivered nothing
+                // at all in the window (or not one body for
+                // MAX_BODY_OVERDUE_ROUNDS rounds, finding 12). Up to 0.6.4 the
+                // holder was charged anyway when no other peer could serve
+                // the body, "to free the slot for a fresh one": a hub with one
+                // to three peers, all of which had announced the block, then
+                // dropped the very peers that were delivering to it, and the
+                // slot was not needed for that — `dial_missing` dials whenever
+                // outbound peers are below the target. A cornered node is
+                // still protected: a peer that answers nothing is charged at
+                // each round, one that serves only transactions at every
+                // MAX_BODY_OVERDUE_ROUNDS-th.
                 for (hid, delivered_nothing) in &holders {
-                    if *delivered_nothing || other.is_none() {
+                    if *delivered_nothing {
                         if let Some(p) = peers.get_mut(hid) {
                             p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BODY_WITHHELD);
                             if p.ban_score >= BAN_THRESHOLD {
@@ -6239,6 +6258,11 @@ impl Node {
                             .and_then(|r| r.complete(txs))
                         {
                             Ok(b) => {
+                                // The transactions that complete a body we
+                                // asked for: this peer is delivering it.
+                                if let Some(p) = g.peers.get_mut(&id) {
+                                    p.note_body_delivered(&block);
+                                }
                                 drop_peer =
                                     !Self::integrate(&mut g, &b, &self.stats, &mut outgoing, id);
                             }
@@ -11808,6 +11832,130 @@ mod tests_hardening {
             MISCONDUCT_BODY_WITHHELD,
             "a peer that answers nothing is charged with withholding"
         );
+    }
+
+    /// Notes a body requested from peer `id` past its deadline.
+    fn overdue_body(n: &Node, id: u64, body: Hash256, delivered: Instant) {
+        let mut g = n.shared.lock().unwrap();
+        let p = g.peers.get_mut(&id).unwrap();
+        p.requested_bodies
+            .insert(body, Instant::now() - BODY_TIMEOUT - Duration::from_secs(1));
+        p.last_delivered = delivered;
+    }
+
+    fn score(n: &Node, id: u64) -> Option<(u32, u8)> {
+        let g = n.shared.lock().unwrap();
+        g.peers
+            .get(&id)
+            .map(|p| (p.ban_score, p.body_overdue_rounds))
+    }
+
+    /// A body still arriving from its holder is not withheld: the sole peer
+    /// of a node, sending it slowly, is neither charged nor counted a round.
+    /// A frame naming another body is no excuse.
+    #[test]
+    fn a_body_in_transit_is_not_withholding() {
+        let (_a, b) = node_pair();
+        let _sole = established_peer(&b, 7);
+        let body = Hash256([3u8; 32]);
+        let long_ago = Instant::now() - BODY_TIMEOUT - Duration::from_secs(5);
+        let rx = b.shared.lock().unwrap().peers[&7].rx.clone();
+        rx.set_body(Some(body));
+        overdue_body(&b, 7, body, long_ago);
+        b.maintain_peers();
+        assert_eq!(score(&b, 7), Some((0, 0)), "a body in transit was charged");
+        // The same while we are still handling one of its frames.
+        rx.set_body(None);
+        rx.busy.store(true, Ordering::Relaxed);
+        overdue_body(&b, 7, Hash256([4u8; 32]), long_ago);
+        b.maintain_peers();
+        assert_eq!(score(&b, 7), Some((0, 0)), "charged while we were busy");
+        rx.busy.store(false, Ordering::Relaxed);
+        // A frame naming a body we did not ask it for.
+        rx.set_body(Some(Hash256([9u8; 32])));
+        overdue_body(&b, 7, Hash256([5u8; 32]), long_ago);
+        b.maintain_peers();
+        assert_eq!(
+            score(&b, 7),
+            Some((MISCONDUCT_BODY_WITHHELD, 1)),
+            "charged as before"
+        );
+    }
+
+    /// A body that comes back as `cmpctblock` then `blocktxn` is delivered
+    /// by the `blocktxn` that completes it, not only by the announcement.
+    #[test]
+    fn a_body_completed_by_blocktxn_counts_as_delivered() {
+        let (a, b) = node_pair();
+        let _p = established_peer(&b, 7);
+        crate::net::tests_util::mine_locally(&a, 1);
+        let block = a.with_chain(|c| c.block_at(1).unwrap());
+        let bid = block.header.block_id();
+        let long_ago = Instant::now() - Duration::from_secs(120);
+        {
+            let mut g = b.shared.lock().unwrap();
+            let p = g.peers.get_mut(&7).unwrap();
+            // Asked for, gone overdue, announced, its transactions requested.
+            p.late_bodies.push_back(bid);
+            p.last_delivered = long_ago;
+            p.body_overdue_rounds = 2;
+            p.pending
+                .insert(bid, (CompactBlock::from_block(&block, 1), Vec::new()));
+        }
+        assert!(b.handle(
+            7,
+            Message::BlockTxn {
+                block: bid,
+                txs: Vec::new()
+            }
+        ));
+        assert_eq!(b.height(), 1, "the block was rebuilt");
+        let g = b.shared.lock().unwrap();
+        let p = &g.peers[&7];
+        assert!(p.last_delivered > long_ago, "the delivery was not seen");
+        assert_eq!(p.body_overdue_rounds, 0);
+        assert!(p.late_bodies.is_empty());
+    }
+
+    /// The only peer of a poorly connected node is not charged for a late
+    /// body while it keeps answering our requests. Up to 0.6.4 it was charged
+    /// because no other peer existed, and a hub with one to three peers
+    /// dropped the very peers that were delivering to it.
+    #[test]
+    fn the_only_peer_is_not_charged_while_it_delivers() {
+        let (_a, b) = node_pair();
+        let _sole = established_peer(&b, 7);
+        overdue_body(&b, 7, Hash256([3u8; 32]), Instant::now());
+        b.maintain_peers();
+        assert_eq!(score(&b, 7).map(|s| s.0), Some(0));
+    }
+
+    /// The only peer is still charged when it answers nothing, and dropped
+    /// at the second round.
+    #[test]
+    fn the_only_peer_is_charged_when_it_answers_nothing() {
+        let (_a, b) = node_pair();
+        let _sole = established_peer(&b, 7);
+        let long_ago = Instant::now() - BODY_TIMEOUT - Duration::from_secs(5);
+        overdue_body(&b, 7, Hash256([3u8; 32]), long_ago);
+        b.maintain_peers();
+        assert_eq!(score(&b, 7).map(|s| s.0), Some(MISCONDUCT_BODY_WITHHELD));
+        overdue_body(&b, 7, Hash256([4u8; 32]), long_ago);
+        assert_eq!(b.maintain_peers(), 1);
+        assert_eq!(score(&b, 7), None, "dropped");
+    }
+
+    /// Finding 12 with a single peer: one that serves transactions but never
+    /// a body is still charged every `MAX_BODY_OVERDUE_ROUNDS` rounds.
+    #[test]
+    fn the_only_peer_that_serves_no_body_is_charged() {
+        let (_a, b) = node_pair();
+        let _sole = established_peer(&b, 7);
+        for round in 0..MAX_BODY_OVERDUE_ROUNDS {
+            overdue_body(&b, 7, Hash256([10 + round; 32]), Instant::now());
+            b.maintain_peers();
+        }
+        assert_eq!(score(&b, 7).map(|s| s.0), Some(MISCONDUCT_BODY_WITHHELD));
     }
 
     /// Only what we asked for marks a peer as answering: an unrequested
