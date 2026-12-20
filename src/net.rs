@@ -960,6 +960,27 @@ pub const MAX_SILENCE: Duration = Duration::from_secs(100);
 /// it is dropped. See [`Node::probe_all_peers`].
 pub const PROBE_GRACE: Duration = Duration::from_secs(20);
 
+/// Least pace, in bytes per second, of a frame that has been arriving for
+/// longer than [`MAX_SILENCE`]: below it, the peer is let go.
+///
+/// # Why a floor
+///
+/// Silence is judged on bytes, not on whole frames (see [`Rx`]): a block of
+/// 1.86 MiB arriving over a slow, shared or Tor link for more than
+/// [`MAX_SILENCE`] made an honest peer "silent" in the middle of the
+/// transfer, and the 30-hour load test of 0.6.4 ended in a partition of two
+/// hours. But a peer that drips one byte now and then would then hold its
+/// slot forever. So a frame in progress for longer than [`MAX_SILENCE`] must
+/// have brought at least this many bytes per second of its age.
+///
+/// Two kibibytes a second: a full block of 1.86 MiB passes in 16 minutes, a
+/// frame of 5 MiB in 43; four times the floor the writer already applies to
+/// slow readers (about 550 bytes a second, see
+/// [`crate::outbox::WRITE_CHUNK`]); and a link that cannot hold it cannot
+/// follow a chain of full blocks anyway. Slow is not hostile: the peer is let
+/// go without misconduct points.
+pub const MIN_FRAME_RATE: u64 = 2048;
+
 /// Maximum time to complete the handshake.
 ///
 /// An inbound connection that has not introduced itself — `Version` **then**
@@ -1901,12 +1922,161 @@ pub struct OnionStatus {
     pub check: OnionCheck,
 }
 
+/// The origin of the clock the read loops share with the maintenance through
+/// atomics: [`Rx`] stores milliseconds since it, plus one, so that zero means
+/// "none".
+fn clock_origin() -> Instant {
+    static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *ORIGIN.get_or_init(Instant::now)
+}
+
+/// `t` as [`Rx`] stores it: never zero.
+fn stamp(t: Instant) -> u64 {
+    (t.saturating_duration_since(clock_origin()).as_millis() as u64).saturating_add(1)
+}
+
+/// The instant a stamp stands for; `None` for zero.
+fn unstamp(ms: u64) -> Option<Instant> {
+    match ms {
+        0 => None,
+        ms => clock_origin().checked_add(Duration::from_millis(ms - 1)),
+    }
+}
+
+/// What a peer's read loop shows the maintenance of the frame still
+/// arriving, without the node's lock.
+///
+/// # The defect this closes
+///
+/// Up to 0.6.4 a peer was judged alive only when a **whole** frame had been
+/// read and handled. A block of 1.86 MiB arriving over a slow link for more
+/// than [`MAX_SILENCE`] made an honest peer "silent" in the middle of the
+/// transfer, and a body still arriving was charged as withheld. Worse, the
+/// read loop reads nothing while it handles a frame — waiting for the lock,
+/// for a serving budget, for room in the peer's queue — and that time of ours
+/// was charged to the peer. In the 30-hour load test of 0.6.4 a hub dropped
+/// its entry points over and over, and the network split for two hours.
+#[derive(Default)]
+struct Rx {
+    /// When the last read left an incomplete frame in the buffer (a
+    /// [`stamp`]); zero when the buffer holds no partial frame.
+    partial_at: AtomicU64,
+    /// True from the moment a frame is parsed until its handler returns: we
+    /// are the one not reading.
+    busy: AtomicBool,
+    /// The block a frame in progress carries (`block`, `blocktxn`), once its
+    /// first bytes are there.
+    body: Mutex<Option<Hash256>>,
+    /// Moves the read loop's clock forward, for the tests of the floor.
+    #[cfg(test)]
+    skew_ms: AtomicU64,
+}
+
+impl Rx {
+    /// The read loop's clock.
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        let skew = self.skew_ms.load(Ordering::Relaxed);
+        #[cfg(not(test))]
+        let skew = 0;
+        Instant::now() + Duration::from_millis(skew)
+    }
+
+    /// When bytes of an incomplete frame last arrived.
+    fn partial_at(&self) -> Option<Instant> {
+        unstamp(self.partial_at.load(Ordering::Relaxed))
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::Relaxed)
+    }
+
+    fn body(&self) -> Option<Hash256> {
+        *self.body.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_body(&self, body: Option<Hash256>) {
+        *self.body.lock().unwrap_or_else(|e| e.into_inner()) = body;
+    }
+}
+
+/// The block a frame carries, from its first bytes: a `block` begins with
+/// its header, a `blocktxn` with the block's id. `None` for any other
+/// command, or while the bytes are not there yet.
+fn body_in_frame(buffer: &[u8]) -> Option<Hash256> {
+    let command = buffer.get(4..16)?;
+    let payload = buffer.get(HEADER_LEN..)?;
+    if command == b"block\0\0\0\0\0\0\0" {
+        let header =
+            crate::block::BlockHeader::decode(payload.get(..crate::block::BlockHeader::SIZE)?)
+                .ok()?;
+        Some(header.block_id())
+    } else if command == b"blocktxn\0\0\0\0" {
+        let mut id = [0u8; 32];
+        id.copy_from_slice(payload.get(..32)?);
+        Some(Hash256(id))
+    } else {
+        None
+    }
+}
+
+/// Whether a frame that has been arriving for `age`, `bytes` of it so far,
+/// is below [`MIN_FRAME_RATE`]: only once its age passes the silence limit.
+fn frame_too_slow(age: Duration, bytes: usize) -> bool {
+    age > max_silence() && (bytes as u128) * 1000 < age.as_millis() * u128::from(MIN_FRAME_RATE)
+}
+
+/// [`PING_AFTER`], [`MAX_SILENCE`] and [`BODY_TIMEOUT`], unless an audit
+/// build's test shortened them ([`audit_set_timeouts`]).
+fn ping_after() -> Duration {
+    audit_timeout(0).unwrap_or(PING_AFTER)
+}
+
+fn max_silence() -> Duration {
+    audit_timeout(1).unwrap_or(MAX_SILENCE)
+}
+
+fn body_timeout() -> Duration {
+    audit_timeout(2).unwrap_or(BODY_TIMEOUT)
+}
+
+#[cfg(feature = "audit")]
+static AUDIT_TIMEOUTS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+#[cfg(feature = "audit")]
+fn audit_timeout(which: usize) -> Option<Duration> {
+    match AUDIT_TIMEOUTS[which].load(Ordering::Relaxed) {
+        0 => None,
+        ms => Some(Duration::from_millis(ms)),
+    }
+}
+
+#[cfg(not(feature = "audit"))]
+fn audit_timeout(_which: usize) -> Option<Duration> {
+    None
+}
+
+/// Shortens [`PING_AFTER`], [`MAX_SILENCE`] and [`BODY_TIMEOUT`] for this
+/// process, so that a test of a slow link runs in seconds. Audit builds only;
+/// for a test binary of its own.
+#[cfg(feature = "audit")]
+pub fn audit_set_timeouts(ping_after: Duration, max_silence: Duration, body_timeout: Duration) {
+    for (slot, d) in AUDIT_TIMEOUTS
+        .iter()
+        .zip([ping_after, max_silence, body_timeout])
+    {
+        slot.store((d.as_millis() as u64).max(1), Ordering::Relaxed);
+    }
+}
+
 /// Connected peer.
 struct Peer {
     addr: SocketAddr,
     /// Outgoing queue, drained by a thread of its own: no producer ever
     /// writes to the socket. See [`crate::outbox`].
     writer: Arc<Outbox>,
+    /// What the read loop shows of a frame still arriving. See [`Rx`].
+    rx: Arc<Rx>,
     /// True if **we** initiated this connection (outbound). An inbound
     /// connection is chosen by the other end; only outbound ones are chosen
     /// by us, from the address book, with its group diversity. Counting
@@ -4168,7 +4338,7 @@ impl Node {
                     if chain.has_block(h) {
                         return false;
                     }
-                    if now.duration_since(*since) >= BODY_TIMEOUT {
+                    if now.saturating_duration_since(*since) >= body_timeout() {
                         overdue += 1;
                         withheld.push(*h);
                         if late.len() >= MAX_BODIES_IN_FLIGHT {
@@ -4187,8 +4357,9 @@ impl Node {
                     if no_body {
                         p.body_overdue_rounds = 0;
                     }
-                    let delivered_nothing =
-                        now.duration_since(p.last_delivered) >= BODY_TIMEOUT || no_body;
+                    let delivered_nothing = now.saturating_duration_since(p.last_delivered)
+                        >= body_timeout()
+                        || no_body;
                     // Headers it announced and no body behind them: they back
                     // no height (round 4 of red-team campaign 9: one invented
                     // header after our tip kept a claimed height counted).
@@ -4290,15 +4461,38 @@ impl Node {
                 if dead.contains(id) {
                     continue;
                 }
-                let silence = now.duration_since(p.last_received);
-                if silence >= MAX_SILENCE {
+                // A frame whose handler is still running: we are the one not
+                // reading — waiting for the lock, a budget, or room in this
+                // peer's queue, which its writer's timeout bounds. Neither
+                // silent nor late for its handshake in this round.
+                if p.rx.is_busy() {
+                    continue;
+                }
+                // Silence is counted from the last bytes, not from the last
+                // whole frame: a block arriving slowly is no silence (see
+                // `Rx`). A frame that drips is bounded by MIN_FRAME_RATE in
+                // the read loop.
+                let partial = p.rx.partial_at();
+                let heard = partial.map_or(p.last_received, |t| t.max(p.last_received));
+                let silence = now.saturating_duration_since(heard);
+                let since_frame = now.saturating_duration_since(p.last_received);
+                if silence >= max_silence() {
                     dead.push(*id);
                 } else if !p.handshaked && now.duration_since(p.connected_at) >= HANDSHAKE_TIMEOUT {
                     // Handshake never completed within the time limit: the
                     // inbound slot must not stay squatted by a connection that
                     // only fidgets. See HANDSHAKE_TIMEOUT.
                     dead.push(*id);
-                } else if silence >= PING_AFTER && p.pending_ping.is_none() {
+                } else if since_frame >= ping_after()
+                    && p.pending_ping.map_or(true, |at| {
+                        // Asked again while a long frame keeps arriving: the
+                        // peer then hears from us at least every PING_AFTER,
+                        // and a sender that judges silence on whole frames,
+                        // as 0.6.4 does, does not drop us in the middle of
+                        // the block it is sending.
+                        partial.is_some() && now.saturating_duration_since(at) >= ping_after()
+                    })
+                {
                     p.pending_ping = Some(now);
                     to_ping.push(p.writer.clone());
                 }
@@ -4585,6 +4779,7 @@ impl Node {
             Err(_) => return 0,
         };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let rx: Arc<Rx> = Arc::default();
 
         {
             let mut g = self.shared.lock().unwrap();
@@ -4593,6 +4788,7 @@ impl Node {
                 Peer {
                     addr,
                     writer: writer.clone(),
+                    rx: rx.clone(),
                     outbound,
                     snapshot_bucket: TokenBucket::new(Instant::now()),
                     tx_bucket: TokenBucket::for_transactions(Instant::now()),
@@ -4658,7 +4854,7 @@ impl Node {
 
         let node = self.clone();
         std::thread::spawn(move || {
-            let hung_up = node.read_loop(id, reader);
+            let hung_up = node.read_loop(id, reader, &rx);
             if hung_up {
                 node.note_young_hangup(id);
             }
@@ -4696,13 +4892,19 @@ impl Node {
     /// prevents a peer from exhausting memory by announcing a gigantic payload
     /// and then sending nothing. Returns whether the peer hung up (its end
     /// closed or reset), rather than this node letting it go.
-    fn read_loop(&self, id: u64, mut stream: TcpStream) -> bool {
+    ///
+    /// What it shows of a frame still arriving goes to `rx`: see [`Rx`].
+    fn read_loop(&self, id: u64, mut stream: TcpStream, rx: &Rx) -> bool {
         let mut buffer: Vec<u8> = Vec::with_capacity(64 * 1024);
         let mut chunk = [0u8; 32 * 1024];
         // Every frame takes the node's lock; a peer sending a million empty
         // pongs a second kept two cores busy (red-team campaign 7, P4). Far
         // above any honest pace, a peer beyond the budget is let go.
         let mut frames = FrameBudget::new(Instant::now());
+        // When the frame in the buffer started to arrive, counted from the
+        // moment this loop was ready to read it: the time it spent handling
+        // the previous frame is ours, not the peer's.
+        let mut frame_started: Option<Instant> = None;
 
         loop {
             if self.is_stopped() {
@@ -4711,7 +4913,14 @@ impl Node {
             let n = match stream.read(&mut chunk) {
                 Ok(0) => return true,
                 Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if let Some(t) = frame_started {
+                        if frame_too_slow(rx.now().saturating_duration_since(t), buffer.len()) {
+                            return false;
+                        }
+                    }
+                    continue;
+                }
                 // A read cut short by a signal, not by the peer. On Linux a
                 // socket with a receive timeout fails every blocked read with
                 // EINTR once the process resumes from a stop (SIGSTOP or
@@ -4731,6 +4940,11 @@ impl Node {
                 match Message::parse(&buffer, self.magic) {
                     Ok((msg, consumed)) => {
                         buffer.drain(..consumed);
+                        frame_started = None;
+                        rx.set_body(None);
+                        // Cleared when the handler returns, and when this
+                        // loop ends the peer is gone.
+                        rx.busy.store(true, Ordering::Relaxed);
                         let handshaked = || {
                             self.shared
                                 .lock()
@@ -4753,11 +4967,37 @@ impl Node {
                         if !self.handle(id, msg) {
                             return false;
                         }
+                        rx.busy.store(false, Ordering::Relaxed);
                     }
                     Err(WireError::Incomplete) => break,
                     Err(_) => {
                         self.penalize(id, MISCONDUCT_MALFORMED);
                         // Lost framing cannot be recovered: we disconnect.
+                        return false;
+                    }
+                }
+            }
+
+            // What is left is one frame still arriving, or nothing.
+            if buffer.is_empty() {
+                rx.partial_at.store(0, Ordering::Relaxed);
+                continue;
+            }
+            let now = rx.now();
+            rx.partial_at.store(stamp(now), Ordering::Relaxed);
+            match frame_started {
+                None => {
+                    frame_started = Some(now);
+                    rx.set_body(body_in_frame(&buffer));
+                }
+                Some(t) => {
+                    if rx.body().is_none() {
+                        rx.set_body(body_in_frame(&buffer));
+                    }
+                    // A frame that has been arriving for longer than the
+                    // silence limit must keep a sane pace: see
+                    // MIN_FRAME_RATE.
+                    if frame_too_slow(now.saturating_duration_since(t), buffer.len()) {
                         return false;
                     }
                 }
@@ -8256,6 +8496,147 @@ mod tests {
         b.shutdown();
     }
 
+    /// A raw connection to `a` that has introduced itself; returns it with
+    /// the id `a` gave it.
+    fn introduced_peer(a: &Node, addr: SocketAddr) -> (TcpStream, u64) {
+        use std::io::Write;
+        let magic = magic_for(NETWORK);
+        let mut s = TcpStream::connect(addr).expect("connection");
+        let v = Message::Version {
+            version: PROTOCOL_VERSION,
+            timestamp: unix_now(),
+            nonce: 0x5106,
+            user_agent: "q21:test".into(),
+            start_height: 0,
+        };
+        s.write_all(&v.frame(magic)).unwrap();
+        s.write_all(&Message::VerAck.frame(magic)).unwrap();
+        assert!(
+            wait_until(|| a.peer_count_established() == 1, 10),
+            "handshake"
+        );
+        let id = *a.shared.lock().unwrap().peers.keys().next().unwrap();
+        (s, id)
+    }
+
+    /// The reception state of peer `id`.
+    fn rx_of(a: &Node, id: u64) -> Arc<Rx> {
+        a.shared.lock().unwrap().peers[&id].rx.clone()
+    }
+
+    /// Ages the last whole frame received from every peer past `MAX_SILENCE`.
+    fn age_last_frames(a: &Node) {
+        let old = Instant::now()
+            .checked_sub(MAX_SILENCE + Duration::from_secs(5))
+            .expect("clock");
+        for p in a.shared.lock().unwrap().peers.values_mut() {
+            p.last_received = old;
+        }
+    }
+
+    /// A block arriving slowly keeps its peer: silence is judged on bytes,
+    /// not on whole frames. Up to 0.6.4 a block of 1.86 MiB arriving over a
+    /// slow link for more than `MAX_SILENCE` made its honest sender "silent"
+    /// in the middle of the transfer.
+    #[test]
+    fn a_block_arriving_slowly_keeps_its_peer() {
+        use std::io::Write;
+        let (a, other) = node_pair();
+        mine(&other, 1);
+        let block = other.with_chain(|c| c.block_at(1).unwrap());
+        let addr = a.listen("127.0.0.1:0").expect("listen");
+        let (mut s, id) = introduced_peer(&a, addr);
+        let rx = rx_of(&a, id);
+        let frame = Message::Block(Box::new(block.clone())).frame(magic_for(NETWORK));
+        let (first, rest) = frame.split_at(frame.len() - 10);
+        s.write_all(first).unwrap();
+        assert!(
+            wait_until(|| rx.partial_at().is_some(), 5),
+            "part of the frame read"
+        );
+        assert_eq!(rx.body(), Some(block.header.block_id()), "the body named");
+        // No whole frame for longer than the silence limit, bytes a moment ago.
+        age_last_frames(&a);
+        assert_eq!(a.maintain_peers(), 0, "a peer sending a block was dropped");
+        // The rest arrives: the block is taken, the peer kept.
+        s.write_all(rest).unwrap();
+        assert!(wait_until(|| a.height() == 1, 10), "the block arrived");
+        assert!(wait_until(|| rx.partial_at().is_none(), 5));
+        assert_eq!(rx.body(), None);
+        assert_eq!(a.peer_count(), 1);
+        a.shutdown();
+    }
+
+    /// A peer whose frame we are still handling — waiting for the lock, a
+    /// budget, or room in its queue — is not silent: we are the one not
+    /// reading. Once handled, its silence counts again.
+    #[test]
+    fn a_peer_is_not_silent_while_its_reply_waits_for_room() {
+        let a = node();
+        let addr = a.listen("127.0.0.1:0").expect("listen");
+        let (_s, id) = introduced_peer(&a, addr);
+        let rx = rx_of(&a, id);
+        rx.busy.store(true, Ordering::Relaxed);
+        age_last_frames(&a);
+        assert_eq!(a.maintain_peers(), 0, "dropped while we were not reading");
+        rx.busy.store(false, Ordering::Relaxed);
+        age_last_frames(&a);
+        assert_eq!(a.maintain_peers(), 1, "a silent peer is still dropped");
+        a.shutdown();
+    }
+
+    /// A frame dripped below `MIN_FRAME_RATE` is dropped once it has been
+    /// arriving for longer than the silence limit; a slow frame above it is
+    /// not. The read loop's clock is moved forward instead of waiting.
+    #[test]
+    fn a_frame_dripped_below_the_floor_is_dropped() {
+        use std::io::Write;
+        let a = node();
+        let addr = a.listen("127.0.0.1:0").expect("listen");
+        // A frame header announcing a block of one mebibyte.
+        let mut header = magic_for(NETWORK).to_vec();
+        header.extend_from_slice(b"block\0\0\0\0\0\0\0");
+        header.extend_from_slice(&(1024u32 * 1024).to_le_bytes());
+        header.extend_from_slice(&[0u8; 4]);
+        let age = MAX_SILENCE + Duration::from_secs(10);
+
+        // One byte at a time.
+        let mut s = TcpStream::connect(addr).expect("connection");
+        s.write_all(&header).unwrap();
+        s.write_all(&[0]).unwrap();
+        assert!(wait_until(|| a.peer_count() == 1, 5));
+        let id = *a.shared.lock().unwrap().peers.keys().next().unwrap();
+        let rx = rx_of(&a, id);
+        assert!(wait_until(|| rx.partial_at().is_some(), 5));
+        rx.skew_ms.store(age.as_millis() as u64, Ordering::Relaxed);
+        s.write_all(&[0]).unwrap();
+        assert!(
+            wait_until(|| a.peer_count() == 0, 5),
+            "a dripping frame keeps its slot"
+        );
+
+        // About four kibibytes a second of its age.
+        let mut s = TcpStream::connect(addr).expect("connection");
+        s.write_all(&header).unwrap();
+        let part = 4096 * age.as_secs() as usize;
+        s.write_all(&vec![0u8; part]).unwrap();
+        assert!(wait_until(|| a.peer_count() == 1, 5));
+        let id = *a.shared.lock().unwrap().peers.keys().next().unwrap();
+        let rx = rx_of(&a, id);
+        assert!(wait_until(|| rx.partial_at().is_some(), 5));
+        // Every byte sent so far read.
+        std::thread::sleep(Duration::from_millis(500));
+        rx.skew_ms.store(age.as_millis() as u64, Ordering::Relaxed);
+        s.write_all(&[0]).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            a.peer_count(),
+            1,
+            "a slow frame above the floor was dropped"
+        );
+        a.shutdown();
+    }
+
     /// The test that proves phase 4 works.
     #[test]
     fn two_nodes_synchronize_over_tcp() {
@@ -8358,6 +8739,7 @@ mod tests {
             Peer {
                 addr,
                 writer: Outbox::start(stream).unwrap(),
+                rx: Arc::default(),
                 outbound,
                 snapshot_bucket: TokenBucket::new(Instant::now()),
                 tx_bucket: TokenBucket::for_transactions(Instant::now()),
@@ -9614,6 +9996,7 @@ mod tests_hardening {
             Peer {
                 addr,
                 writer: Outbox::start(stream).unwrap(),
+                rx: Arc::default(),
                 outbound: true,
                 snapshot_bucket: TokenBucket::new(Instant::now()),
                 tx_bucket: TokenBucket::for_transactions(Instant::now()),
@@ -11694,6 +12077,7 @@ mod tests_handler_fuzz {
             Peer {
                 addr,
                 writer: Outbox::start(stream).unwrap(),
+                rx: Arc::default(),
                 outbound,
                 snapshot_bucket: TokenBucket::new(now),
                 tx_bucket: TokenBucket::for_transactions(now),
@@ -12563,6 +12947,7 @@ mod tests_handler_review {
             Peer {
                 addr,
                 writer: Outbox::start(stream).unwrap(),
+                rx: Arc::default(),
                 outbound: false,
                 snapshot_bucket: TokenBucket::new(now),
                 tx_bucket: TokenBucket::for_transactions(now),
