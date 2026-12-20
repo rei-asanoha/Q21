@@ -580,9 +580,16 @@ where
             if stop_thread.load(Ordering::Relaxed) {
                 break;
             }
+            // An error of `accept` concerns one connection, or a moment
+            // (no file descriptor left, no memory): the listener stays. It
+            // ended for good on the first one, and the node answered nobody
+            // again until it was restarted.
             let stream = match stream {
                 Ok(f) => f,
-                Err(_) => break,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
             };
             // --- Defense: another account on the same machine.
             //
