@@ -379,6 +379,94 @@ pub const REFUSAL_MEMORY: Duration = Duration::from_secs(600);
 /// the addresses a bootstrap list resolves to.
 pub const MAX_ENTRY_POINTS: usize = 256;
 
+/// The wait before an entry point whose link just failed is dialed again,
+/// doubled at each failure in a row up to [`DIAL_BACKOFF_MAX`], plus a random
+/// quarter of it.
+///
+/// # The defect this closes
+///
+/// Every link to an entry point that failed or ended was dialed again at the
+/// next round of the node's loop, fifteen seconds later, for ever; and each
+/// call is an arrival for the caller's whole household at the entry point
+/// ([`INBOUND_ARRIVALS_PER_GROUP`], six a minute, counted before anything
+/// else). In the 30-hour load test of 0.6.4 the entry points, slowed down,
+/// did not finish handshakes within thirty seconds; the home nodes gave up
+/// and called again, and their calls alone kept the household refused at
+/// both entry points for two hours. Eight nodes of a household, all failing,
+/// now call about twice a minute at most once the wait reaches its cap, where
+/// they called thirty-two times; the first retry still comes after fifteen
+/// seconds, so an ordinary cut costs nothing more. Nothing changes on the
+/// entry point's side.
+///
+/// A link fails when its connection could not be opened, when it ended
+/// before its handshake, or within [`ENTRY_LINK_STABLE`] of its opening; one
+/// that lasted longer clears the wait. Only entry points
+/// ([`Node::note_entry_point`], or a bootstrap label configured for Tor) are
+/// concerned: an address from gossip is tried as before.
+pub const DIAL_BACKOFF_BASE: Duration = Duration::from_secs(15);
+/// The longest wait of [`DIAL_BACKOFF_BASE`], before its random quarter.
+pub const DIAL_BACKOFF_MAX: Duration = Duration::from_secs(240);
+/// A link to an entry point that lasts this long was a success.
+pub const ENTRY_LINK_STABLE: Duration = Duration::from_secs(120);
+/// The least wait after an entry point refused us for
+/// [`REFUSED_GROUP_ARRIVALS`] (it takes the household again a minute later),
+/// plus up to [`REFUSED_ARRIVALS_JITTER`].
+pub const REFUSED_ARRIVALS_WAIT: Duration = Duration::from_secs(60);
+pub const REFUSED_ARRIVALS_JITTER: Duration = Duration::from_secs(30);
+/// The least wait after an entry point refused us for [`REFUSED_GROUP_FULL`]
+/// (a seat frees only when a node of the household leaves), plus up to
+/// [`REFUSED_FULL_JITTER`].
+pub const REFUSED_FULL_WAIT: Duration = Duration::from_secs(300);
+pub const REFUSED_FULL_JITTER: Duration = Duration::from_secs(60);
+
+/// The error of a dial postponed by [`DIAL_BACKOFF_BASE`]: no socket was
+/// opened.
+pub const DIAL_POSTPONED: &str = "dial postponed: this entry point failed a moment ago";
+
+/// A random number for the jitter of the dial waits; zero if the system has
+/// none to give, which only removes the jitter.
+fn jitter_seed() -> u64 {
+    crate::rng::bytes::<8>().map_or(0, u64::from_le_bytes)
+}
+
+/// `random` modulo `span`, plus one millisecond of room: a jitter of zero to
+/// `span`.
+fn jitter(span: Duration, random: u64) -> Duration {
+    Duration::from_millis(random % (span.as_millis() as u64 + 1))
+}
+
+/// The wait after `failures` failed links in a row (at least one).
+fn dial_wait(failures: u8, random: u64) -> Duration {
+    let shift = u32::from(failures.max(1) - 1).min(16);
+    let wait = DIAL_BACKOFF_BASE
+        .saturating_mul(1u32 << shift)
+        .min(DIAL_BACKOFF_MAX);
+    wait + jitter(wait / 4, random)
+}
+
+/// The least wait an entry point's refusal asks for.
+fn refusal_wait(code: &str, random: u64) -> Duration {
+    match refusal_code(code) {
+        Some(REFUSED_GROUP_ARRIVALS) => {
+            REFUSED_ARRIVALS_WAIT + jitter(REFUSED_ARRIVALS_JITTER, random)
+        }
+        Some(REFUSED_GROUP_FULL) => REFUSED_FULL_WAIT + jitter(REFUSED_FULL_JITTER, random),
+        _ => Duration::ZERO,
+    }
+}
+
+/// Where the redial of one entry point stands. See [`DIAL_BACKOFF_BASE`].
+#[derive(Debug, Clone, Copy)]
+struct DialBackoff {
+    /// Failed links in a row.
+    failures: u8,
+    /// No dial before this.
+    not_before: Instant,
+    /// The last dial asked was postponed, not failed: see
+    /// [`Node::note_connect_failure`].
+    postponed: bool,
+}
+
 /// The log reason of a refusal for a group that has all its slots.
 const GROUP_SLOTS_TAKEN: &str = "its address group already has all its slots";
 
@@ -2611,6 +2699,9 @@ struct Shared {
     /// and when, by code ([`REFUSED_GROUP_FULL`] and the others): three
     /// entries at most.
     entry_refusals: HashMap<&'static str, (SocketAddr, Instant)>,
+    /// The redial wait of each entry point whose link failed: see
+    /// [`DIAL_BACKOFF_BASE`]. At most [`MAX_ENTRY_POINTS`] entries.
+    entry_backoff: HashMap<SocketAddr, DialBackoff>,
     /// Hang-ups of callers within their first minute, by address group,
     /// within [`INBOUND_REDIAL_WINDOW`]. See [`INBOUND_REDIALS`].
     inbound_hangups: HashMap<NetGroup, Vec<Instant>>,
@@ -3033,6 +3124,7 @@ impl Node {
                 reach_deferred: HashMap::new(),
                 inbound_arrivals: HashMap::new(),
                 entry_refusals: HashMap::new(),
+                entry_backoff: HashMap::new(),
                 inbound_hangups: HashMap::new(),
                 addr_from_inbound: HashMap::new(),
                 reach_bucket: TokenBucket {
@@ -3730,8 +3822,67 @@ impl Node {
         let proxy = self.proxy().ok_or_else(|| {
             std::io::Error::other("a name or an onion address needs the proxy (--tor)")
         })?;
-        let stream = crate::socks::connect(proxy, target, crate::socks::TOR_CONNECT_TIMEOUT)?;
-        Ok(self.start_peer_as(stream, true, Some(target.label())))
+        let label = target.label();
+        if self.dial_postponed(label, Instant::now()) {
+            return Err(std::io::Error::other(DIAL_POSTPONED));
+        }
+        let stream = crate::socks::connect(proxy, target, crate::socks::TOR_CONNECT_TIMEOUT)
+            .map_err(|e| {
+                self.note_link_failed(label, Instant::now());
+                e
+            })?;
+        Ok(self.start_peer_as(stream, true, Some(label)))
+    }
+
+    /// Whether a dial to `addr` must wait, at `now`: an entry point whose link
+    /// failed a moment ago (see [`DIAL_BACKOFF_BASE`]).
+    fn dial_postponed(&self, addr: SocketAddr, now: Instant) -> bool {
+        if !self.is_entry_point(addr) {
+            return false;
+        }
+        let mut g = self.shared.lock().unwrap();
+        match g.entry_backoff.get_mut(&addr) {
+            Some(b) if now < b.not_before => {
+                b.postponed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Waits at least `wait` from `now` before the next dial of `addr`, an
+    /// entry point; `failed`: one more failure in a row, which doubles the
+    /// next wait.
+    fn delay_dial(g: &mut Shared, addr: SocketAddr, now: Instant, failed: bool, wait: Duration) {
+        if g.entry_backoff.len() >= MAX_ENTRY_POINTS && !g.entry_backoff.contains_key(&addr) {
+            g.entry_backoff.clear();
+        }
+        let b = g.entry_backoff.entry(addr).or_insert(DialBackoff {
+            failures: 0,
+            not_before: now,
+            postponed: false,
+        });
+        b.postponed = false;
+        let mut wait = wait;
+        if failed {
+            b.failures = b.failures.saturating_add(1);
+            wait = wait.max(dial_wait(b.failures, jitter_seed()));
+        }
+        b.not_before = b.not_before.max(now + wait);
+    }
+
+    /// A link to `addr` failed at `now`: its connection could not be opened,
+    /// or it ended early. Only an entry point keeps a wait.
+    fn note_link_failed(&self, addr: SocketAddr, now: Instant) {
+        if self.is_entry_point(addr) {
+            Self::delay_dial(
+                &mut self.shared.lock().unwrap(),
+                addr,
+                now,
+                true,
+                Duration::ZERO,
+            );
+        }
     }
 
     /// Plugs in the journal where accepted blocks are recorded.
@@ -3842,8 +3993,17 @@ impl Node {
         g.book.mark_success(ip, port, unix_now());
     }
 
+    /// A dial to an address of the book failed. Not when the dial was only
+    /// postponed ([`DIAL_POSTPONED`]): the address was not even tried.
     pub fn note_connect_failure(&self, ip: [u8; 4], port: u16) {
-        self.shared.lock().unwrap().book.mark_failure(ip, port);
+        let mut g = self.shared.lock().unwrap();
+        let addr = SocketAddr::from((ip, port));
+        if let Some(b) = g.entry_backoff.get_mut(&addr) {
+            if std::mem::take(&mut b.postponed) {
+                return;
+            }
+        }
+        g.book.mark_failure(ip, port);
     }
 
     pub fn tip_id(&self) -> Hash256 {
@@ -4714,7 +4874,10 @@ impl Node {
                         let address = s.peer_addr().ok();
                         node.accept_inbound(s, address);
                     }
-                    Err(_) => break,
+                    // Out of file descriptors, a connection reset before it
+                    // was taken: not a reason to stop listening for good, as
+                    // up to 0.6.4, until the node was restarted.
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
                 }
             }
         });
@@ -4783,12 +4946,25 @@ impl Node {
                     ))
                 }
             };
-            let stream = crate::socks::connect(proxy, &target, crate::socks::TOR_CONNECT_TIMEOUT)?;
+            if self.dial_postponed(addr, Instant::now()) {
+                return Err(std::io::Error::other(DIAL_POSTPONED));
+            }
+            let stream = crate::socks::connect(proxy, &target, crate::socks::TOR_CONNECT_TIMEOUT)
+                .map_err(|e| {
+                self.note_link_failed(addr, Instant::now());
+                e
+            })?;
             return Ok(self.start_peer_as(stream, true, Some(addr)));
+        }
+        if self.dial_postponed(addr, Instant::now()) {
+            return Err(std::io::Error::other(DIAL_POSTPONED));
         }
         // Four seconds: enough for a slow link, not enough for a batch of
         // silent addresses to hold the maintenance loop for a minute.
-        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4))?;
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4)).map_err(|e| {
+            self.note_link_failed(addr, Instant::now());
+            e
+        })?;
         Ok(self.start_peer(stream, true))
     }
 
@@ -4913,10 +5089,25 @@ impl Node {
         let removed = {
             let mut g = self.shared.lock().unwrap();
             let network = g.network;
-            g.peers.remove(&id).map(|p| {
+            let removed = g.peers.remove(&id).map(|p| {
                 let channel = channel_link(network, &p);
                 (p, channel)
-            })
+            });
+            // A link to an entry point that ended before its handshake, or
+            // early, failed: the next dial waits (DIAL_BACKOFF_BASE). One
+            // that lasted is a success and clears the wait.
+            if let Some((p, _)) = &removed {
+                if p.outbound && self.is_entry_point(p.addr) {
+                    let now = Instant::now();
+                    let lasted = now.saturating_duration_since(p.connected_at) >= ENTRY_LINK_STABLE;
+                    if p.handshaked && lasted {
+                        g.entry_backoff.remove(&p.addr);
+                    } else {
+                        Self::delay_dial(&mut g, p.addr, now, true, Duration::ZERO);
+                    }
+                }
+            }
+            removed
         };
         if let Some((p, channel)) = removed {
             p.writer.close();
@@ -6814,6 +7005,9 @@ impl Node {
                             .get(code)
                             .is_some_and(|(a, at)| *a == addr && at.elapsed() < REFUSAL_MEMORY);
                         g.entry_refusals.insert(code, (addr, Instant::now()));
+                        // Not before the entry point takes us again.
+                        let wait = refusal_wait(code, jitter_seed());
+                        Self::delay_dial(&mut g, addr, Instant::now(), false, wait);
                         if !told {
                             if let Some(why) = refusal_explanation(code) {
                                 eprintln!("  entry point {addr} refused this connection: {why}");
@@ -8861,6 +9055,194 @@ mod tests {
         opened(HANDSHAKE_TIMEOUT_ENTRY + Duration::from_secs(1));
         assert_eq!(n.maintain_peers(), 1);
         assert!(alive().is_empty(), "but not for ever");
+    }
+
+    /// Moves every redial wait of `n` back by `d`: as if `d` had passed.
+    fn pass_time(n: &Node, d: Duration) {
+        for b in n.shared.lock().unwrap().entry_backoff.values_mut() {
+            b.not_before = b.not_before.checked_sub(d).expect("clock");
+        }
+    }
+
+    fn postponed(r: std::io::Result<u64>) -> bool {
+        matches!(r, Err(e) if e.to_string() == DIAL_POSTPONED)
+    }
+
+    /// An entry point that refused us for its household's arrivals is not
+    /// called again within the minute it asked for: up to 0.6.4 the next
+    /// round of the loop called it fifteen seconds later, and each call was
+    /// one more arrival of the household there.
+    #[test]
+    fn a_refused_entry_point_is_not_redialed_at_once() {
+        use std::io::Write;
+        let entry = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = entry.local_addr().unwrap();
+        let calls = Arc::new(AtomicU64::new(0));
+        let c = calls.clone();
+        std::thread::spawn(move || {
+            for s in entry.incoming() {
+                let Ok(mut s) = s else { break };
+                c.fetch_add(1, Ordering::Relaxed);
+                let refusal = Message::Reject {
+                    command: "version".into(),
+                    reason: REFUSED_GROUP_ARRIVALS.into(),
+                };
+                let _ = s.write_all(&refusal.frame(magic_for(NETWORK)));
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                // Read what the caller sends until it hangs up: a close
+                // while it still sends would be a reset.
+                let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut sink = [0u8; 1024];
+                while matches!(s.read(&mut sink), Ok(k) if k > 0) {}
+            }
+        });
+        let n = node();
+        n.note_entry_point(addr);
+        n.connect(addr).expect("first call");
+        assert!(wait_until(|| calls.load(Ordering::Relaxed) == 1, 5));
+        assert!(wait_until(|| n.peer_count() == 0, 5), "refused");
+        assert!(n.entry_refusal(REFUSED_GROUP_ARRIVALS).is_some());
+        assert!(postponed(n.connect(addr)), "called again at once");
+        pass_time(&n, REFUSED_ARRIVALS_WAIT - Duration::from_secs(1));
+        assert!(postponed(n.connect(addr)), "called again within the minute");
+        pass_time(&n, REFUSED_ARRIVALS_JITTER + Duration::from_secs(2));
+        n.connect(addr).expect("called again once the wait is over");
+        assert!(wait_until(|| calls.load(Ordering::Relaxed) == 2, 5));
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            2,
+            "postponed dials open no socket"
+        );
+        n.shutdown();
+    }
+
+    /// The wait doubles at each failure in a row from fifteen seconds, up to
+    /// four minutes, plus at most a quarter.
+    #[test]
+    fn the_wait_doubles_and_is_capped() {
+        let secs = |n: u8, r: u64| dial_wait(n, r).as_secs_f64();
+        let waits: Vec<f64> = (1..=8).map(|n| secs(n, 0)).collect();
+        assert_eq!(
+            waits,
+            vec![15.0, 30.0, 60.0, 120.0, 240.0, 240.0, 240.0, 240.0]
+        );
+        assert_eq!(secs(u8::MAX, 0), 240.0);
+        for r in [1, 7_777, 59_999, u64::MAX] {
+            for n in 1..=8 {
+                assert!(secs(n, r) >= waits[n as usize - 1]);
+                assert!(secs(n, r) <= waits[n as usize - 1] * 1.25);
+            }
+        }
+        // Through the node: each failure in a row waits longer.
+        let n = node();
+        let entry: SocketAddr = "203.0.113.7:21021".parse().unwrap();
+        n.note_entry_point(entry);
+        let now = Instant::now();
+        let mut last = Duration::ZERO;
+        for k in 1..=6u8 {
+            n.note_link_failed(entry, now);
+            let b = n.shared.lock().unwrap().entry_backoff[&entry];
+            assert_eq!(b.failures, k);
+            let wait = b.not_before.saturating_duration_since(now);
+            assert!(wait >= last && wait <= DIAL_BACKOFF_MAX * 5 / 4, "{wait:?}");
+            last = wait;
+        }
+        assert!(last >= DIAL_BACKOFF_MAX);
+    }
+
+    /// A link to an entry point that lasted is a success: the wait is
+    /// cleared. One that ended early is one more failure.
+    #[test]
+    fn a_stable_link_clears_the_wait() {
+        let n = node();
+        let entry: SocketAddr = "203.0.113.7:21021".parse().unwrap();
+        n.note_entry_point(entry);
+        n.note_link_failed(entry, Instant::now());
+        let link = |id: u64, lasted: Duration| {
+            fake_peer(&n, id, entry, true);
+            let mut g = n.shared.lock().unwrap();
+            let p = g.peers.get_mut(&id).unwrap();
+            p.handshaked = true;
+            p.connected_at = Instant::now().checked_sub(lasted).expect("clock");
+        };
+        link(1, ENTRY_LINK_STABLE + Duration::from_secs(1));
+        n.disconnect(1);
+        assert!(n.shared.lock().unwrap().entry_backoff.is_empty(), "cleared");
+        assert!(!n.dial_postponed(entry, Instant::now()));
+        link(2, Duration::from_secs(10));
+        n.disconnect(2);
+        assert_eq!(n.shared.lock().unwrap().entry_backoff[&entry].failures, 1);
+        assert!(n.dial_postponed(entry, Instant::now()));
+    }
+
+    /// Eight nodes of one household, all failing against one entry point that
+    /// takes six arrivals a minute from it: once the waits have grown, their
+    /// calls stay well within the limit on average, where 0.6.4 made
+    /// thirty-two a minute.
+    #[test]
+    fn a_household_stays_under_the_arrival_limit() {
+        let entry: SocketAddr = "203.0.113.7:21021".parse().unwrap();
+        let household: Vec<Node> = (0..8).map(|_| node()).collect();
+        for n in &household {
+            n.note_entry_point(entry);
+        }
+        let start = Instant::now();
+        let mut arrivals: Vec<Duration> = Vec::new();
+        // The node's loop dials every fifteen seconds; ten minutes.
+        for round in 0..40u32 {
+            let t = Duration::from_secs(15) * round;
+            let now = start + t;
+            for n in &household {
+                if n.dial_postponed(entry, now) {
+                    continue;
+                }
+                arrivals.push(t);
+                let recent = arrivals
+                    .iter()
+                    .filter(|a| t.saturating_sub(**a) < INBOUND_ARRIVALS_WINDOW)
+                    .count();
+                let mut g = n.shared.lock().unwrap();
+                if recent > INBOUND_ARRIVALS_PER_GROUP {
+                    let wait = refusal_wait(REFUSED_GROUP_ARRIVALS, jitter_seed());
+                    Node::delay_dial(&mut g, entry, now, false, wait);
+                }
+                // Refused, or a handshake never answered: the link fails.
+                Node::delay_dial(&mut g, entry, now, true, Duration::ZERO);
+            }
+        }
+        let per_minute: Vec<usize> = (0..10u64)
+            .map(|m| arrivals.iter().filter(|a| a.as_secs() / 60 == m).count())
+            .collect();
+        // The first minutes pay for eight nodes starting at once. Then the
+        // calls average about two a minute (eight nodes, a wait of four
+        // minutes at most); nodes failing at the same round can still fall
+        // in the same minute, and the entry point refuses the seventh and
+        // eighth for a minute: a burst, not a lock-out.
+        let settled: usize = per_minute[4..].iter().sum();
+        assert!(
+            settled <= INBOUND_ARRIVALS_PER_GROUP / 2 * 6,
+            "{settled} arrivals in minutes 4 to 9 ({per_minute:?})"
+        );
+        assert!(per_minute[4..].iter().all(|c| *c <= household.len()));
+        assert!(arrivals.len() <= 8 * 40 / 4, "{per_minute:?}");
+    }
+
+    /// An address learned from gossip is dialed as before: no wait.
+    #[test]
+    fn an_address_from_gossip_is_not_concerned() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        let n = node();
+        for _ in 0..3 {
+            let r = n.connect(addr);
+            assert!(r.is_err() && !postponed(r), "a gossip address postponed");
+        }
+        assert!(n.shared.lock().unwrap().entry_backoff.is_empty());
+        // The same address, as an entry point.
+        n.note_entry_point(addr);
+        assert!(!postponed(n.connect(addr)));
+        assert!(postponed(n.connect(addr)));
     }
 
     /// Group diversity also applies to IPv6 inbound connections.
