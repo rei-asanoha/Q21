@@ -1000,6 +1000,21 @@ pub const MIN_FRAME_RATE: u64 = 2048;
 /// unfinished connections, whatever their surface activity.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Time an entry point we dialed has to answer our handshake, instead of
+/// [`HANDSHAKE_TIMEOUT`].
+///
+/// An entry point under load — every allocation throttled by its memory
+/// ceiling, as both public entry points were in the 30-hour load test of
+/// 0.6.4 — accepted the connection and took more than thirty seconds to
+/// answer; the caller gave up, dialed again, and each call spent one of its
+/// household's arrivals there ([`INBOUND_ARRIVALS_PER_GROUP`]). Only for a
+/// link **we** opened to an address the operator configured or a bootstrap
+/// list gave ([`Node::note_entry_point`]): inbound connections and addresses
+/// learned from gossip keep thirty seconds, so no slot can be squatted
+/// longer by a connection that fidgets, and `is_connected_to` prevents a
+/// second dial meanwhile.
+pub const HANDSHAKE_TIMEOUT_ENTRY: Duration = Duration::from_secs(90);
+
 /// Sustained rate granted to a peer for the snapshot service, in bytes per
 /// second.
 pub const SNAPSHOT_RATE_PER_SEC: u64 = 2 * 1024 * 1024;
@@ -4497,10 +4512,18 @@ impl Node {
                 let since_frame = now.saturating_duration_since(p.last_received);
                 if silence >= max_silence() {
                     dead.push(*id);
-                } else if !p.handshaked && now.duration_since(p.connected_at) >= HANDSHAKE_TIMEOUT {
+                } else if !p.handshaked
+                    && now.saturating_duration_since(p.connected_at)
+                        >= if p.outbound && self.is_entry_point(p.addr) {
+                            HANDSHAKE_TIMEOUT_ENTRY
+                        } else {
+                            HANDSHAKE_TIMEOUT
+                        }
+                {
                     // Handshake never completed within the time limit: the
                     // inbound slot must not stay squatted by a connection that
-                    // only fidgets. See HANDSHAKE_TIMEOUT.
+                    // only fidgets. See HANDSHAKE_TIMEOUT, and
+                    // HANDSHAKE_TIMEOUT_ENTRY for the entry points we dial.
                     dead.push(*id);
                 } else if since_frame >= ping_after()
                     && p.pending_ping.map_or(true, |at| {
@@ -8807,6 +8830,37 @@ mod tests {
                 connected_at: Instant::now(),
             },
         );
+    }
+
+    /// An entry point we dialed gets ninety seconds to answer our handshake;
+    /// any other connection, inbound or to an address from gossip, thirty.
+    #[test]
+    fn an_entry_point_gets_ninety_seconds_to_introduce_itself() {
+        let n = node();
+        let entry: SocketAddr = "203.0.113.7:21021".parse().unwrap();
+        let gossip: SocketAddr = "198.51.100.8:21021".parse().unwrap();
+        let inbound: SocketAddr = "192.0.2.9:40000".parse().unwrap();
+        n.note_entry_point(entry);
+        fake_peer(&n, 1, entry, true);
+        fake_peer(&n, 2, gossip, true);
+        fake_peer(&n, 3, inbound, false);
+        let opened = |ago: Duration| {
+            let at = Instant::now().checked_sub(ago).expect("clock");
+            for p in n.shared.lock().unwrap().peers.values_mut() {
+                p.connected_at = at;
+            }
+        };
+        let alive = || {
+            let mut ids: Vec<u64> = n.shared.lock().unwrap().peers.keys().copied().collect();
+            ids.sort_unstable();
+            ids
+        };
+        opened(HANDSHAKE_TIMEOUT + Duration::from_secs(1));
+        assert_eq!(n.maintain_peers(), 2);
+        assert_eq!(alive(), vec![1], "only the entry point waits longer");
+        opened(HANDSHAKE_TIMEOUT_ENTRY + Duration::from_secs(1));
+        assert_eq!(n.maintain_peers(), 1);
+        assert!(alive().is_empty(), "but not for ever");
     }
 
     /// Group diversity also applies to IPv6 inbound connections.
