@@ -2407,6 +2407,64 @@ fn parse_block_memory(text: &str) -> Result<usize, String> {
         })
 }
 
+/// The phases of a start the RPC reports while the node is not ready (see
+/// [`StartStatus`]), by index in [`START_PHASES`].
+const START_OPENING_WALLET: usize = 0;
+const START_READING_BLOCKS: usize = 1;
+const START_CHECKING_BLOCKS: usize = 2;
+const START_RESTORING_POOL: usize = 3;
+const START_PHASES: [&str; 4] = [
+    "opening the wallet",
+    "reading the block file",
+    "checking the last blocks",
+    "restoring pending transactions",
+];
+
+/// How far a start is, for the RPC server that runs before the node is
+/// ready. A start replays up to a whole window of blocks, signatures
+/// included, then restores the saved pool: minutes on a busy machine with
+/// full blocks, during which nothing answered at all, and a test script
+/// killed a wallet that was only starting. The server now answers from the
+/// first second, every call with an error that says what the start is doing
+/// (see `q21_core::rpc::starting_answer`).
+struct StartStatus {
+    phase: std::sync::atomic::AtomicUsize,
+    done: std::sync::atomic::AtomicU64,
+    total: std::sync::atomic::AtomicU64,
+}
+
+impl StartStatus {
+    fn new() -> StartStatus {
+        StartStatus {
+            phase: std::sync::atomic::AtomicUsize::new(START_OPENING_WALLET),
+            done: std::sync::atomic::AtomicU64::new(0),
+            total: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn set(&self, phase: usize, done: u64, total: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.phase.store(phase.min(START_PHASES.len() - 1), Relaxed);
+        self.total.store(total, Relaxed);
+        self.done.store(done.min(total), Relaxed);
+    }
+
+    /// The answer to an RPC call while the node starts: HTTP 503, ask again
+    /// in two seconds, and a JSON-RPC error per call.
+    fn answer(&self, body: &str) -> q21_core::http::Response {
+        use std::sync::atomic::Ordering::Relaxed;
+        let phase = START_PHASES[self.phase.load(Relaxed).min(START_PHASES.len() - 1)];
+        let total = self.total.load(Relaxed);
+        let done = self.done.load(Relaxed).min(total);
+        let mut r = q21_core::http::Response::json(q21_core::rpc::starting_answer(
+            body, phase, done, total,
+        ))
+        .retry_after(2);
+        r.status = 503;
+        r
+    }
+}
+
 fn load_state(datadir: &Path) -> Result<DiskState, String> {
     load_state_with(datadir, None)
 }
@@ -2461,7 +2519,23 @@ fn scheme_guard_with(network: Network, mldsa_available: bool) -> Result<Option<S
 /// the answer comes from it, and a disagreement is an error — not something
 /// settled silently.
 fn load_state_with(datadir: &Path, forced_network: Option<Network>) -> Result<DiskState, String> {
+    load_state_reporting(datadir, forced_network, None)
+}
+
+/// [`load_state_with`], telling `status` what it is doing (see
+/// [`StartStatus`]).
+fn load_state_reporting(
+    datadir: &Path,
+    forced_network: Option<Network>,
+    status: Option<&StartStatus>,
+) -> Result<DiskState, String> {
     let timing = std::env::var("Q21_TIMING").is_ok();
+    let report = |phase: usize, done: u64, total: u64| {
+        if let Some(s) = status {
+            s.set(phase, done, total);
+        }
+    };
+    report(START_OPENING_WALLET, 0, 0);
     let t0 = std::time::Instant::now();
     // Every data directory, a wallet in it or not: a node's alone kept the
     // 0755 of a `sudo mkdir` or of an earlier version (campaign 10, round 2).
@@ -2492,6 +2566,7 @@ fn load_state_with(datadir: &Path, forced_network: Option<Network>) -> Result<Di
     if timing {
         eprintln!("[timing] wallet {:.2} s", t0.elapsed().as_secs_f64());
     }
+    report(START_READING_BLOCKS, 0, 0);
     let network = wallet.network();
     if let Some(n) = forced_network {
         if n != network {
@@ -2577,13 +2652,15 @@ fn load_state_with(datadir: &Path, forced_network: Option<Network>) -> Result<Di
     // The tip this node stopped on wins a tie of equal work: see
     // `Chain::block_tree_preferring`.
     let last_tip = read_active_tip(datadir);
-    let mut chain = q21_core::pruning::resume_chain_preferring(
+    report(START_CHECKING_BLOCKS, 0, 0);
+    let mut chain = q21_core::pruning::resume_chain_reporting(
         network,
         &archive,
         headers_only,
         &store,
         &state,
         last_tip,
+        &|done, total| report(START_CHECKING_BLOCKS, done, total),
     )?;
 
     if timing {
@@ -5194,7 +5271,152 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
         }
     }
 
-    let mut state = load_state_with(datadir, forced_network)?;
+    // --- The RPC does not leave the machine unless you have said so twice.
+    //
+    // The `Host` header check already refuses any request that does not
+    // present itself as local, and the token guards each method. But binding
+    // the service to a public interface remains a decision that can be made
+    // absent-mindedly — by copying the P2P listening address, for example —
+    // and its consequences are not visible: the service answers, it simply
+    // answers everyone.
+    //
+    // On a bootstrap server, P2P must be reachable and RPC must not. The two
+    // options look too much alike to let the confusion pass silently.
+    if let Some(address) = &rpc {
+        let local = address.starts_with("127.")
+            || address.starts_with("localhost:")
+            || address.starts_with("[::1]");
+        if !local {
+            if rpc_token.is_none() {
+                return Err(format!(
+                    "refused: --rpc {address} leaves the loopback and no token \n                       is provided. Any machine that can reach you could query\n                       this node.\n\n                       Stay local:   --rpc 127.0.0.1:21080\n                       Or require a token: --rpc-token <secret>"
+                ));
+            }
+            eprintln!(
+                "WARNING: the RPC listens on {address}, off the loopback.\n\
+                 \x20              The Host header check will refuse requests that do not\n\
+                 \x20              present themselves as local, but the service is reachable.\n\
+                 \x20              A bootstrap node has no reason to expose its RPC."
+            );
+        }
+    }
+
+    // --- Publishing an explorer is never publishing a wallet.
+    //
+    // `--rpc-public` makes the server accept a domain name in the `Host`
+    // header, which disarms the anti-DNS-rebinding guard for that name. That
+    // is exactly what is needed for an explorer behind a reverse proxy, and
+    // exactly what must never be done when funds are served on the same port.
+    // The refusal is here, before anything starts, and it is not negotiable.
+    if let Some(name) = &rpc_public {
+        if rpc_wallet || !wallet_path(datadir).exists() {
+            return Err(format!(
+                "refused: --rpc-public {name} publishes this node on the Internet, and this folder
+                       carries a wallet. A public explorer is started from a
+                       wallet-less folder:
+
+                       q21 --datadir <wallet-less-folder> node --network testnet \\
+                           --rpc 127.0.0.1:21080 --rpc-public {name}"
+            ));
+        }
+        if rpc.is_none() {
+            return Err("--rpc-public requires --rpc <address>".to_string());
+        }
+    }
+
+    // --- The RPC answers from the first second.
+    //
+    // Its server starts before anything is loaded: a start replays up to a
+    // whole window of blocks and restores the saved pool, minutes on a busy
+    // machine with full blocks, and nothing answered meanwhile, not even to
+    // say the node was starting (a test script killed a wallet that was only
+    // starting). Until the node is ready, the two pages are served as always
+    // and every RPC call gets HTTP 503 with what the start is doing (see
+    // `StartStatus`); no method runs, so nothing is served from a chain or a
+    // pool half loaded. The checks of the token and of the account run
+    // first, as always.
+    let start_status = std::sync::Arc::new(StartStatus::new());
+    let rpc_ready: std::sync::Arc<std::sync::OnceLock<q21_core::rpc::RpcContext>> =
+        std::sync::Arc::new(std::sync::OnceLock::new());
+    let _server = if let Some(address) = &rpc {
+        let ready = rpc_ready.clone();
+        let start = start_status.clone();
+        let handler = move |req: q21_core::http::Request, public: bool| {
+            serve(ready.get(), &start, req, public)
+        };
+        // The explorer shell is served without a token: it carries no data,
+        // and it is the one that asks the user for the token. Every RPC
+        // method stays behind authentication.
+        // The two static shells. They carry no data: it is the JavaScript that
+        // queries the RPC, and the RPC requires the token.
+        const PUBLICS: &[&str] = &["/", "/index.html", "/wallet", "/wallet.html"];
+        let h = match &rpc_public {
+            // Public explorer: no token — it is meant to be read by anyone —
+            // but a declared name, and no wallet served, which the refusal
+            // above has already guaranteed.
+            Some(name) => q21_core::http::serve_public_web(address, name.clone(), move |req| {
+                handler(req, true)
+            })
+            .map_err(|e| e.to_string())?,
+            // Started by `wallet` or `explorer`: the browser received a
+            // launch token, not the session token. The server exchanges it
+            // once, after which it is worth nothing.
+            None => match (rpc_token.clone(), NODE_LAUNCH_TOKEN.get()) {
+                (Some(token), Some(launch_token)) => q21_core::http::serve_with_launch_token(
+                    address,
+                    token,
+                    launch_token.clone(),
+                    PUBLICS,
+                    move |req| handler(req, false),
+                )
+                .map_err(|e| e.to_string())?,
+                (token, _) => {
+                    q21_core::http::serve_with_public(address, token, PUBLICS, move |req| {
+                        handler(req, false)
+                    })
+                    .map_err(|e| e.to_string())?
+                }
+            },
+        };
+
+        // In quiet mode, the launcher has already said everything: repeating
+        // the address and the warnings would only lengthen what the user
+        // must read to find the link.
+        if !quiet {
+            println!("  RPC and explorer on http://{}", h.addr);
+            if rpc_wallet {
+                println!("  WARNING: wallet methods enabled on this port.");
+            } else {
+                println!("  Wallet disabled (--rpc-wallet to enable it).");
+            }
+            if rpc_token.is_some() {
+                // --- This message used to suggest the token in the address.
+                //
+                // `?token=...` stopped opening anything — an address ends up
+                // in the browser history, in the logs of a reverse proxy and
+                // in the `Referer` header — but this piece of advice survived
+                // the fix, and thus invited people to do exactly what had
+                // just been forbidden.
+                println!("  Token required. The pages ask for it when opened.");
+            }
+        }
+        Some(std::sync::Arc::new(h))
+    } else {
+        None
+    };
+
+    // Audit builds only: a pause between the start of the RPC server and the
+    // loading of the chain, so that a test can see what a starting node
+    // answers. Not in a release build.
+    #[cfg(feature = "audit")]
+    if let Some(ms) = std::env::var("Q21_AUDIT_START_PAUSE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms.min(60_000)));
+    }
+
+    let mut state = load_state_reporting(datadir, forced_network, Some(&start_status))?;
     let wallet_less = state.wallet_less;
 
     // --- What a wallet-less node does not do.
@@ -5850,10 +6072,14 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             m.return_abandoned(&abandoned, &c.utxo, network, c.height())
         });
         let mut restored = 0;
+        let mut done = 0u64;
+        start_status.set(START_RESTORING_POOL, 0, saved.len() as u64);
         for slice in saved.chunks(RESTORE_SLICE) {
             restored += node.with_chain_and_mempool(|c, m| {
                 m.restore_saved(slice, &own, &c.utxo, network, c.height())
             });
+            done += slice.len() as u64;
+            start_status.set(START_RESTORING_POOL, done, saved.len() as u64);
         }
         if !abandoned.is_empty() {
             println!(
@@ -6112,60 +6338,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
         println!("  mining enabled on {effective_threads} thread(s)");
     }
 
-    // --- The RPC does not leave the machine unless you have said so twice.
-    //
-    // The `Host` header check already refuses any request that does not
-    // present itself as local, and the token guards each method. But binding
-    // the service to a public interface remains a decision that can be made
-    // absent-mindedly — by copying the P2P listening address, for example —
-    // and its consequences are not visible: the service answers, it simply
-    // answers everyone.
-    //
-    // On a bootstrap server, P2P must be reachable and RPC must not. The two
-    // options look too much alike to let the confusion pass silently.
-    if let Some(address) = &rpc {
-        let local = address.starts_with("127.")
-            || address.starts_with("localhost:")
-            || address.starts_with("[::1]");
-        if !local {
-            if rpc_token.is_none() {
-                return Err(format!(
-                    "refused: --rpc {address} leaves the loopback and no token \n                       is provided. Any machine that can reach you could query\n                       this node.\n\n                       Stay local:   --rpc 127.0.0.1:21080\n                       Or require a token: --rpc-token <secret>"
-                ));
-            }
-            eprintln!(
-                "WARNING: the RPC listens on {address}, off the loopback.\n\
-                 \x20              The Host header check will refuse requests that do not\n\
-                 \x20              present themselves as local, but the service is reachable.\n\
-                 \x20              A bootstrap node has no reason to expose its RPC."
-            );
-        }
-    }
-
-    // --- Publishing an explorer is never publishing a wallet.
-    //
-    // `--rpc-public` makes the server accept a domain name in the `Host`
-    // header, which disarms the anti-DNS-rebinding guard for that name. That
-    // is exactly what is needed for an explorer behind a reverse proxy, and
-    // exactly what must never be done when funds are served on the same port.
-    // The refusal is here, before anything starts, and it is not negotiable.
-    if let Some(name) = &rpc_public {
-        if rpc_wallet || !wallet_less {
-            return Err(format!(
-                "refused: --rpc-public {name} publishes this node on the Internet, and this folder
-                       carries a wallet. A public explorer is started from a
-                       wallet-less folder:
-
-                       q21 --datadir <wallet-less-folder> node --network testnet \\
-                           --rpc 127.0.0.1:21080 --rpc-public {name}"
-            ));
-        }
-        if rpc.is_none() {
-            return Err("--rpc-public requires --rpc <address>".to_string());
-        }
-    }
-
-    let _server = if let Some(address) = &rpc {
+    if rpc.is_some() {
         // Any operation that modifies the wallet is written to disk
         // immediately. A spend recorded only in memory would disappear at the
         // next shutdown — and on a one-time scheme, the corresponding key
@@ -6236,66 +6409,9 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             channels: channel_manager,
             backup_checks: Default::default(),
         };
-        // The explorer shell is served without a token: it carries no data,
-        // and it is the one that asks the user for the token. Every RPC
-        // method stays behind authentication.
-        // The two static shells. They carry no data: it is the JavaScript that
-        // queries the RPC, and the RPC requires the token.
-        const PUBLICS: &[&str] = &["/", "/index.html", "/wallet", "/wallet.html"];
-        let h = match &rpc_public {
-            // Public explorer: no token — it is meant to be read by anyone —
-            // but a declared name, and no wallet served, which the refusal
-            // above has already guaranteed.
-            Some(name) => q21_core::http::serve_public_web(address, name.clone(), move |req| {
-                serve(&ctx, req, true)
-            })
-            .map_err(|e| e.to_string())?,
-            // Started by `wallet` or `explorer`: the browser received a
-            // launch token, not the session token. The server exchanges it
-            // once, after which it is worth nothing.
-            None => match (rpc_token.clone(), NODE_LAUNCH_TOKEN.get()) {
-                (Some(token), Some(launch_token)) => q21_core::http::serve_with_launch_token(
-                    address,
-                    token,
-                    launch_token.clone(),
-                    PUBLICS,
-                    move |req| serve(&ctx, req, false),
-                )
-                .map_err(|e| e.to_string())?,
-                (token, _) => {
-                    q21_core::http::serve_with_public(address, token, PUBLICS, move |req| {
-                        serve(&ctx, req, false)
-                    })
-                    .map_err(|e| e.to_string())?
-                }
-            },
-        };
-
-        // In quiet mode, the launcher has already said everything: repeating
-        // the address and the warnings would only lengthen what the user
-        // must read to find the link.
-        if !quiet {
-            println!("  RPC and explorer on http://{}", h.addr);
-            if rpc_wallet {
-                println!("  WARNING: wallet methods enabled on this port.");
-            } else {
-                println!("  Wallet disabled (--rpc-wallet to enable it).");
-            }
-            if rpc_token.is_some() {
-                // --- This message used to suggest the token in the address.
-                //
-                // `?token=...` stopped opening anything — an address ends up
-                // in the browser history, in the logs of a reverse proxy and
-                // in the `Referer` header — but this piece of advice survived
-                // the fix, and thus invited people to do exactly what had
-                // just been forbidden.
-                println!("  Token required. The pages ask for it when opened.");
-            }
-        }
-        Some(std::sync::Arc::new(h))
-    } else {
-        None
-    };
+        // From here on, every call is served by the node itself.
+        let _ = rpc_ready.set(ctx);
+    }
 
     // --- A second launch of the wallet opens this page again (see
     // `start_reopen_watcher`). Only `wallet` starts the watcher: for any
@@ -7348,8 +7464,12 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
 ///
 /// Only two paths: the explorer page and the API. Everything else returns
 /// 404 — a small surface is a surface that can be reviewed.
+/// What the RPC server of a node answers. `ctx` is `None` while the node
+/// starts: the two pages are served as always, and every RPC call gets the
+/// answer of `start` (see [`StartStatus`]).
 fn serve(
-    ctx: &q21_core::rpc::RpcContext,
+    ctx: Option<&q21_core::rpc::RpcContext>,
+    start: &StartStatus,
     req: q21_core::http::Request,
     public: bool,
 ) -> q21_core::http::Response {
@@ -7376,7 +7496,10 @@ fn serve(
         // The client's address follows the request: in public mode, it is
         // what gives each client its own scan budget instead of a single one
         // for everybody. It is neither logged nor returned.
-        ("POST", "/rpc") => Response::json(ctx.handle_from(&req.body, req.client)),
+        ("POST", "/rpc") => match ctx {
+            Some(ctx) => Response::json(ctx.handle_from(&req.body, req.client)),
+            None => start.answer(&req.body),
+        },
         ("GET", "/rpc") => Response::text(
             405,
             "The JSON-RPC API expects a POST request. Example:\n\n  \

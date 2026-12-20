@@ -360,10 +360,34 @@ pub fn resume_chain(
 pub fn resume_chain_preferring(
     network: Network,
     archive: &Arc<BlockArchive>,
+    bare_headers: Vec<BlockHeader>,
+    header_store: &HeaderStore,
+    state_store: &StateStore,
+    last_tip: Option<Hash256>,
+) -> Result<Chain, String> {
+    resume_chain_reporting(
+        network,
+        archive,
+        bare_headers,
+        header_store,
+        state_store,
+        last_tip,
+        &|_, _| {},
+    )
+}
+
+/// [`resume_chain_preferring`], calling `progress(done, total)` before the
+/// first block it replays and after each one: the replay of a window of full
+/// blocks takes minutes on a busy machine, and a starting node tells its RPC
+/// clients how far it is.
+pub fn resume_chain_reporting(
+    network: Network,
+    archive: &Arc<BlockArchive>,
     mut bare_headers: Vec<BlockHeader>,
     header_store: &HeaderStore,
     state_store: &StateStore,
     last_tip: Option<Hash256>,
+    progress: &dyn Fn(u64, u64),
 ) -> Result<Chain, String> {
     // --- 1. Adopted directory: the header chain comes from the store, not
     // from the bodies. A node that started from a snapshot does not have the
@@ -459,7 +483,12 @@ pub fn resume_chain_preferring(
         c.set_body_source(archive.clone());
         // Only the window that follows the snapshot is revalidated — this is
         // what rebuilds the undo records, hence the ability to reorg.
-        for id in &r.to_replay {
+        let total = r.to_replay.len() as u64;
+        progress(0, total);
+        for (done, id) in r.to_replay.iter().enumerate() {
+            if done > 0 {
+                progress(done as u64, total);
+            }
             let Some(b) = archive.read(id) else {
                 truncate_archive_at(archive, c.height() + 1, "body missing on replay")?;
                 break;
@@ -475,6 +504,7 @@ pub fn resume_chain_preferring(
                 break;
             }
         }
+        progress(total, total);
         return Ok(c);
     }
 
@@ -538,7 +568,12 @@ pub fn resume_chain_preferring(
     if hole_below.is_some() {
         return Ok(c);
     }
-    for id in tree.active.iter().skip(1) {
+    let total = tree.active.len().saturating_sub(1) as u64;
+    progress(0, total);
+    for (done, id) in tree.active.iter().skip(1).enumerate() {
+        if done > 0 {
+            progress(done as u64, total);
+        }
         let Some(b) = archive.read(id) else {
             truncate_archive_at(
                 archive,
@@ -561,6 +596,7 @@ pub fn resume_chain_preferring(
             break;
         }
     }
+    progress(total, total);
     // The side branches are fed back afterwards, once the active chain is in
     // place. Each one is then a mere competing branch with less work: none
     // triggers a reorg, and their presence in the index is what will allow
@@ -668,6 +704,55 @@ mod tests {
             archive.contains(&c.active_at(20).unwrap()),
             "the file is left as it is: its bodies serve the resync"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A start says how far its replay is: from 0 to the number of blocks
+    /// replayed, once per block, after a snapshot as without one.
+    #[test]
+    fn the_replay_reports_its_progress() {
+        let d = test_dir("progress");
+        let (archive, _, _) = BlockArchive::open(d.join("blocks.dat"), NETWORK).unwrap();
+        let archive = Arc::new(archive);
+        archive.append(&genesis_block(NETWORK)).unwrap();
+        let mut c = Chain::new(NETWORK, genesis_block(NETWORK));
+        for _ in 0..12 {
+            let t = c.tip().time + TARGET_BLOCK_SECS;
+            let b = c
+                .mine_block(Hash256([2u8; 32]), SchemeId::LamportOts, &[], t, 5_000_000)
+                .expect("mining");
+            c.connect(&b, t + 1).expect("connect");
+            archive.append(&b).unwrap();
+        }
+        drop(archive);
+        let state_store = state_store_in(&d);
+        let store = HeaderStore::new(d.join("headers.dat"));
+        let run = |expected_total: u64| {
+            let (archive, headers, _) = BlockArchive::open(d.join("blocks.dat"), NETWORK).unwrap();
+            let archive = Arc::new(archive);
+            let seen = std::cell::RefCell::new(Vec::new());
+            let r = resume_chain_reporting(
+                NETWORK,
+                &archive,
+                headers,
+                &store,
+                &state_store,
+                None,
+                &|done, total| seen.borrow_mut().push((done, total)),
+            )
+            .expect("starts");
+            assert_eq!(r.height(), 12);
+            let seen = seen.into_inner();
+            let want: Vec<(u64, u64)> = (0..=expected_total).map(|n| (n, expected_total)).collect();
+            assert_eq!(seen, want);
+        };
+        // No snapshot: the whole chain from the genesis.
+        run(12);
+        // A snapshot five blocks behind: the five after it.
+        state_store
+            .save(&c.snapshot_at_depth(5).expect("snapshot"))
+            .expect("snapshot written");
+        run(5);
         let _ = std::fs::remove_dir_all(&d);
     }
 

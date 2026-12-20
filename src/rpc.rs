@@ -379,6 +379,53 @@ pub const ERR_INTERNAL: i64 = -32603;
 pub const ERR_NOT_FOUND: i64 = -1;
 pub const ERR_WALLET_DISABLED: i64 = -2;
 pub const ERR_WALLET: i64 = -3;
+/// The node is starting: its chain and its pool are not loaded yet, and no
+/// method can be served. See [`starting_answer`].
+pub const ERR_STARTING: i64 = -32006;
+
+/// The answer of a node still starting, to any JSON-RPC document: an error
+/// [`ERR_STARTING`] per call, with the call's id, saying what the start is
+/// doing (`phase`, `done` of `total`, a count of 0 meaning none) in its
+/// message and in `data`. An error rather than a partial result: a client
+/// that reads `result.height` cannot take a starting node for a ready one.
+/// The server sends it with HTTP 503 and `Retry-After`.
+pub fn starting_answer(body: &str, phase: &str, done: u64, total: u64) -> String {
+    let message = if total > 0 {
+        format!("the node is starting: {phase} ({done} of {total}). Ask again in a moment")
+    } else {
+        format!("the node is starting: {phase}. Ask again in a moment")
+    };
+    let one = |id: Json| {
+        Json::obj()
+            .set("jsonrpc", Json::str("2.0"))
+            .set("id", id)
+            .set(
+                "error",
+                Json::obj()
+                    .set("code", Json::Int(ERR_STARTING))
+                    .set("message", Json::str(&message))
+                    .set(
+                        "data",
+                        Json::obj()
+                            .set("starting", Json::Bool(true))
+                            .set("phase", Json::str(phase))
+                            .set("done", Json::u64(done))
+                            .set("total", Json::u64(total))
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build()
+    };
+    let id_of = |r: &Json| r.get("id").cloned().unwrap_or(Json::Null);
+    match parse(body) {
+        Ok(Json::Array(calls)) if !calls.is_empty() && calls.len() <= MAX_BATCH => {
+            Json::array(calls.iter().map(|c| one(id_of(c))).collect()).encode()
+        }
+        Ok(request) => one(id_of(&request)).encode(),
+        Err(_) => one(Json::Null).encode(),
+    }
+}
 
 /// What is called after any operation that modified the wallet.
 ///
@@ -7342,6 +7389,68 @@ fn work_to_u128(t: crate::uint::U256) -> u128 {
 
 #[cfg(test)]
 mod tests {
+    /// A starting node answers every call with a well-formed JSON-RPC error
+    /// carrying the call's id, the phase and the counts.
+    #[test]
+    fn the_starting_answer_is_well_formed_json_rpc() {
+        use super::{starting_answer, ERR_STARTING};
+        use crate::json::{parse, Json};
+        let a = parse(&starting_answer(
+            r#"{"jsonrpc":"2.0","id":42,"method":"getinfo"}"#,
+            "checking the last blocks",
+            12,
+            1008,
+        ))
+        .expect("JSON");
+        assert_eq!(a.get("jsonrpc").and_then(Json::as_str), Some("2.0"));
+        assert_eq!(a.get("id").and_then(Json::as_u64), Some(42));
+        assert!(a.get("result").is_none());
+        let e = a.get("error").expect("an error");
+        assert_eq!(e.get("code"), Some(&Json::Int(ERR_STARTING)));
+        assert_eq!(
+            e.get("message").and_then(Json::as_str),
+            Some("the node is starting: checking the last blocks (12 of 1008). Ask again in a moment")
+        );
+        let d = e.get("data").expect("data");
+        assert_eq!(d.get("starting"), Some(&Json::Bool(true)));
+        assert_eq!(
+            d.get("phase").and_then(Json::as_str),
+            Some("checking the last blocks")
+        );
+        assert_eq!(d.get("done").and_then(Json::as_u64), Some(12));
+        assert_eq!(d.get("total").and_then(Json::as_u64), Some(1008));
+
+        // A string id, a phase without counts.
+        let a = parse(&starting_answer(
+            r#"{"jsonrpc":"2.0","id":"x","method":"getbalance"}"#,
+            "opening the wallet",
+            0,
+            0,
+        ))
+        .unwrap();
+        assert_eq!(a.get("id").and_then(Json::as_str), Some("x"));
+        assert_eq!(
+            a.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Json::as_str),
+            Some("the node is starting: opening the wallet. Ask again in a moment")
+        );
+        // A batch: one error per call, each with its id.
+        let a = parse(&starting_answer(
+            r#"[{"id":1,"method":"getinfo"},{"id":2,"method":"getinfo"}]"#,
+            "restoring pending transactions",
+            3,
+            9,
+        ))
+        .unwrap();
+        let calls = a.as_array().expect("an array");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].get("id").and_then(Json::as_u64), Some(2));
+        // Unreadable: id null, still the same error.
+        let a = parse(&starting_answer("{", "reading the block file", 0, 0)).unwrap();
+        assert_eq!(a.get("id"), Some(&Json::Null));
+        assert!(a.get("error").is_some());
+    }
     use super::*;
     use crate::chain::{genesis_block, Chain};
     use crate::json::parse as jparse;
