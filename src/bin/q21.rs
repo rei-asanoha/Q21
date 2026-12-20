@@ -5309,7 +5309,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // exactly what must never be done when funds are served on the same port.
     // The refusal is here, before anything starts, and it is not negotiable.
     if let Some(name) = &rpc_public {
-        if rpc_wallet || !wallet_path(datadir).exists() {
+        if rpc_wallet || wallet_path(datadir).exists() {
             return Err(format!(
                 "refused: --rpc-public {name} publishes this node on the Internet, and this folder
                        carries a wallet. A public explorer is started from a
