@@ -1703,14 +1703,6 @@ struct DropReports {
 }
 
 impl DropReports {
-    const fn new() -> DropReports {
-        DropReports {
-            since: 0,
-            written: 0,
-            suppressed: 0,
-        }
-    }
-
     /// Whether a report may be written at `now` (seconds), and if so how
     /// many were not written before it.
     fn admit(&mut self, now: u64) -> Option<u64> {
@@ -1733,10 +1725,40 @@ fn admit_report(reports: &mut [DropReports; 2], outbound: bool, now: u64) -> Opt
     reports[usize::from(!outbound)].admit(now)
 }
 
-/// Outbound, then inbound.
-static DROP_REPORTS: Mutex<[DropReports; 2]> = Mutex::new([DropReports::new(), DropReports::new()]);
+/// The disconnect reports of a node: the allowance of each direction
+/// (outbound, then inbound), and the lines admitted and not yet written.
+#[derive(Debug, Default)]
+struct DropLog {
+    reports: [DropReports; 2],
+    /// Written by [`write_drop_reports`], with no lock of the node held:
+    /// a write to a blocked standard error (a console paused by a selection,
+    /// a pipe nobody reads) must never hold the node's lock. Bounded by the
+    /// allowance; [`MAX_PENDING_DROP_REPORTS`] at most all the same.
+    pending: Vec<String>,
+}
+
+/// Lines a node keeps waiting to be written, at most.
+const MAX_PENDING_DROP_REPORTS: usize = 4 * DROP_REPORTS_PER_MINUTE as usize;
+
+/// Writes the disconnect reports waiting in `stats`. Called with no lock of
+/// the node held: by [`Node::disconnect`], which follows every disconnect
+/// that is reported.
+fn write_drop_reports(stats: &Stats) {
+    let lines = std::mem::take(
+        &mut stats
+            .drop_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending,
+    );
+    for line in lines {
+        eprintln!("{line}");
+    }
+}
 
 /// Writes a disconnect for silence or misconduct to the log, and counts it.
+/// The line waits in `stats` until [`write_drop_reports`]: this is called
+/// with the node's lock held.
 ///
 /// Up to 0.6.4 such disconnects were only counted (`peers_banned`), never
 /// said: the 30-hour load test of 0.6.4 showed "N silent or withholding
@@ -1756,22 +1778,18 @@ fn report_drop(
 ) {
     stats.count_drop(reason);
     let now = unix_now();
-    let admitted = admit_report(
-        &mut DROP_REPORTS.lock().unwrap_or_else(|e| e.into_inner()),
-        outbound,
-        now,
-    );
-    if let Some(suppressed) = admitted {
+    let mut log = stats.drop_log.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(suppressed) = admit_report(&mut log.reports, outbound, now) {
         let more = if suppressed > 0 {
             let way = if outbound { "outbound" } else { "inbound" };
             format!(" (and {suppressed} other disconnect(s) of {way} peers not shown)")
         } else {
             String::new()
         };
-        eprintln!(
-            "{}{more}",
-            drop_line(addr, outbound, version, reason, detail)
-        );
+        if log.pending.len() < MAX_PENDING_DROP_REPORTS {
+            let line = drop_line(addr, outbound, version, reason, detail);
+            log.pending.push(format!("{line}{more}"));
+        }
     }
 }
 
@@ -3195,6 +3213,8 @@ pub struct Node {
 
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// The disconnect reports and their allowance: see [`report_drop`].
+    drop_log: Mutex<DropLog>,
     /// Peers let go, by reason: see [`DropReason`].
     pub drops_silent: AtomicU64,
     pub drops_handshake: AtomicU64,
@@ -5357,6 +5377,8 @@ impl Node {
             }
             removed
         };
+        // Its report, written now that the lock is let go.
+        write_drop_reports(&self.stats);
         if let Some((p, channel)) = removed {
             p.writer.close();
             if channel {
@@ -9271,11 +9293,33 @@ mod tests {
         n.shutdown();
     }
 
+    /// A disconnect report decided under the node's lock waits there, and is
+    /// written once the peer is disconnected, with the lock let go: a write
+    /// to a blocked standard error must not hold the node.
+    #[test]
+    fn a_drop_report_is_written_once_the_lock_is_let_go() {
+        let n = node();
+        let addr: SocketAddr = "203.0.113.7:21121".parse().unwrap();
+        fake_peer(&n, 1, addr, true);
+        {
+            let mut g = n.shared.lock().unwrap();
+            let p = g.peers.get_mut(&1).unwrap();
+            p.ban_score = BAN_THRESHOLD;
+            report_banned(&n.stats, p, "invalid block");
+        }
+        let pending = n.stats.drop_log.lock().unwrap().pending.clone();
+        assert_eq!(pending.len(), 1, "written under the lock");
+        assert!(pending[0].contains("203.0.113.7:21121"));
+        assert!(pending[0].ends_with("misconduct (score 100; last: invalid block)"));
+        n.disconnect(1);
+        assert!(n.stats.drop_log.lock().unwrap().pending.is_empty());
+    }
+
     /// At most `DROP_REPORTS_PER_MINUTE` lines a minute; the next one says
     /// how many were not written.
     #[test]
     fn reports_are_limited_per_minute() {
-        let mut r = [DropReports::new(), DropReports::new()];
+        let mut r = [DropReports::default(), DropReports::default()];
         let t = 1_800_000_000;
         let written = (0..25)
             .filter(|_| admit_report(&mut r, true, t).is_some())
@@ -9290,7 +9334,7 @@ mod tests {
     /// peer.
     #[test]
     fn an_inbound_flood_does_not_hide_an_outbound_drop() {
-        let mut r = [DropReports::new(), DropReports::new()];
+        let mut r = [DropReports::default(), DropReports::default()];
         let t = 1_800_000_000;
         for _ in 0..1000 {
             admit_report(&mut r, false, t);
