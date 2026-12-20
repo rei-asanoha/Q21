@@ -2184,10 +2184,26 @@ pub struct OnionStatus {
 
 /// The origin of the clock the read loops share with the maintenance through
 /// atomics: [`Rx`] stores milliseconds since it, plus one, so that zero means
-/// "none".
+/// "none". An hour before its first use where the system clock allows it, so
+/// that a recent past can be stored too.
 fn clock_origin() -> Instant {
     static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    *ORIGIN.get_or_init(Instant::now)
+    *ORIGIN.get_or_init(|| {
+        let now = Instant::now();
+        now.checked_sub(Duration::from_secs(3600)).unwrap_or(now)
+    })
+}
+
+/// How long a frame still being handled exempts its peer from the silence
+/// and handshake rules, and from withholding charges: three times the
+/// silence limit. The handler only waits for our lock, for budgets that
+/// refill in seconds, and for room in the peer's queue; but a peer that fills
+/// its queue and then takes one chunk just before each write timeout keeps
+/// that last wait going for ever, and held a slot, a thread and four
+/// mebibytes for as long as it liked. Past this, the peer is judged as if we
+/// were reading, as 0.6.4 did.
+fn busy_grace() -> Duration {
+    max_silence() * 3
 }
 
 /// `t` as [`Rx`] stores it: never zero.
@@ -2221,9 +2237,9 @@ struct Rx {
     /// When the last read left an incomplete frame in the buffer (a
     /// [`stamp`]); zero when the buffer holds no partial frame.
     partial_at: AtomicU64,
-    /// True from the moment a frame is parsed until its handler returns: we
-    /// are the one not reading.
-    busy: AtomicBool,
+    /// From the moment a frame is parsed until its handler returns, when it
+    /// was parsed (a [`stamp`]); zero otherwise: we are the one not reading.
+    busy_since: AtomicU64,
     /// The block a frame in progress carries (`block`, `blocktxn`), once its
     /// first bytes are there.
     body: Mutex<Option<Hash256>>,
@@ -2247,8 +2263,16 @@ impl Rx {
         unstamp(self.partial_at.load(Ordering::Relaxed))
     }
 
-    fn is_busy(&self) -> bool {
-        self.busy.load(Ordering::Relaxed)
+    fn set_busy(&self, busy: bool) {
+        let at = if busy { stamp(Instant::now()) } else { 0 };
+        self.busy_since.store(at, Ordering::Relaxed);
+    }
+
+    /// Whether a frame of this peer has been in our hands since less than
+    /// [`busy_grace`] at `now`.
+    fn is_busy(&self, now: Instant) -> bool {
+        unstamp(self.busy_since.load(Ordering::Relaxed))
+            .is_some_and(|t| now.saturating_duration_since(t) < busy_grace())
     }
 
     fn body(&self) -> Option<Hash256> {
@@ -4690,7 +4714,7 @@ impl Node {
                 // first bytes name a body we asked this very peer for; a
                 // forged one ends in a bad checksum or an invalid block, and
                 // the exemption lasts one frame, which MIN_FRAME_RATE bounds.
-                let in_transit = p.rx.is_busy()
+                let in_transit = p.rx.is_busy(now)
                     || p.rx.body().is_some_and(|b| {
                         p.requested_bodies.contains_key(&b) || p.late_bodies.contains(&b)
                     });
@@ -4851,7 +4875,7 @@ impl Node {
                 // reading — waiting for the lock, a budget, or room in this
                 // peer's queue, which its writer's timeout bounds. Neither
                 // silent nor late for its handshake in this round.
-                if p.rx.is_busy() {
+                if p.rx.is_busy(now) {
                     continue;
                 }
                 // Silence is counted from the last bytes, not from the last
@@ -5403,7 +5427,7 @@ impl Node {
                         rx.set_body(None);
                         // Cleared when the handler returns, and when this
                         // loop ends the peer is gone.
-                        rx.busy.store(true, Ordering::Relaxed);
+                        rx.set_busy(true);
                         let handshaked = || {
                             self.shared
                                 .lock()
@@ -5434,7 +5458,7 @@ impl Node {
                         if !self.handle(id, msg) {
                             return false;
                         }
-                        rx.busy.store(false, Ordering::Relaxed);
+                        rx.set_busy(false);
                     }
                     Err(WireError::Incomplete) => break,
                     Err(e) => {
@@ -9103,12 +9127,39 @@ mod tests {
         let addr = a.listen("127.0.0.1:0").expect("listen");
         let (_s, id) = introduced_peer(&a, addr);
         let rx = rx_of(&a, id);
-        rx.busy.store(true, Ordering::Relaxed);
+        rx.set_busy(true);
         age_last_frames(&a);
         assert_eq!(a.maintain_peers(), 0, "dropped while we were not reading");
-        rx.busy.store(false, Ordering::Relaxed);
+        rx.set_busy(false);
         age_last_frames(&a);
         assert_eq!(a.maintain_peers(), 1, "a silent peer is still dropped");
+        a.shutdown();
+    }
+
+    /// The exemption of a frame still in our hands has a bound: a peer that
+    /// keeps its own reply waiting for room for ever — filling its queue,
+    /// then taking one chunk before each write timeout — is judged again
+    /// past three silence limits, silent and withholding.
+    #[test]
+    fn a_reply_stuck_for_ever_does_not_keep_its_peer() {
+        let a = node();
+        let addr = a.listen("127.0.0.1:0").expect("listen");
+        let (_s, id) = introduced_peer(&a, addr);
+        let rx = rx_of(&a, id);
+        let since = |ago: Duration| {
+            let at = Instant::now().checked_sub(ago).expect("clock");
+            rx.busy_since.store(stamp(at), Ordering::Relaxed);
+        };
+        since(busy_grace() - Duration::from_secs(5));
+        age_last_frames(&a);
+        assert_eq!(a.maintain_peers(), 0, "within the bound");
+        since(busy_grace() + Duration::from_secs(5));
+        age_last_frames(&a);
+        assert_eq!(
+            a.maintain_peers(),
+            1,
+            "a reply stuck for ever keeps its peer"
+        );
         a.shutdown();
     }
 
@@ -12672,11 +12723,11 @@ mod tests_hardening {
         assert_eq!(score(&b, 7), Some((0, 0)), "a body in transit was charged");
         // The same while we are still handling one of its frames.
         rx.set_body(None);
-        rx.busy.store(true, Ordering::Relaxed);
+        rx.set_busy(true);
         overdue_body(&b, 7, Hash256([4u8; 32]), long_ago);
         b.maintain_peers();
         assert_eq!(score(&b, 7), Some((0, 0)), "charged while we were busy");
-        rx.busy.store(false, Ordering::Relaxed);
+        rx.set_busy(false);
         // A frame naming a body we did not ask it for.
         rx.set_body(Some(Hash256([9u8; 32])));
         overdue_body(&b, 7, Hash256([5u8; 32]), long_ago);
