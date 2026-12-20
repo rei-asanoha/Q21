@@ -36,13 +36,29 @@
 //!   frames whose sending is recorded — requests, whose answer is then
 //!   expected, and pings. Dropping one of those while noting it as sent would
 //!   later hold an honest peer responsible for an answer to a question it
-//!   never received.
+//!   never received. They go to the [control lane](self#two-lanes).
+//! - [`Outbox::push_control`] never waits: the control lane for a frame that
+//!   may be lost (a `pong`), dropped when that lane already holds
+//!   [`CONTROL_MAX_BYTES`].
 //! - [`Outbox::close`] never waits either: it marks the queue closed and shuts
 //!   the socket down through a clone of its own, without any mutex a writer
 //!   could be holding.
 //!
 //! Frames are shared (`Arc<[u8]>`): a block relayed to twenty peers is
 //! serialized once and stored once.
+//!
+//! # Two lanes
+//!
+//! Up to 0.6.4 the queue was one FIFO: a ping, a request whose answer we
+//! await, or a pong, waited behind every megabyte of relayed transactions
+//! queued before it. On a slow link that was minutes, and the peer at the
+//! other end judged us silent, or charged us with a body we had not even
+//! asked for yet (the 30-hour load test of 0.6.4, December 2026). The writer
+//! now takes the small control frames first, then the bulk ones; never in the
+//! middle of a frame, which is always written whole. The control lane only
+//! holds frames this node originates at its own pace, and pongs, which are
+//! bounded by the peer's ping budget and by [`CONTROL_MAX_BYTES`]: no peer
+//! can make it starve the bulk lane.
 //!
 //! # Writing in bounded pieces
 //!
@@ -82,6 +98,12 @@ pub const OUTBOX_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// 550 bytes a second with the node's thirty seconds.
 pub const WRITE_CHUNK: usize = 16 * 1024;
 
+/// Bytes the control lane may hold before [`Outbox::push_control`] refuses a
+/// frame: thousands of pongs, far more than a peer's ping budget lets in.
+/// Forced frames ([`Outbox::push_force`]) count toward it but are never
+/// refused.
+pub const CONTROL_MAX_BYTES: usize = 64 * 1024;
+
 /// Stack of a writer thread. It does nothing but `write_all` on a slice.
 const WRITER_STACK: usize = 256 * 1024;
 
@@ -97,8 +119,13 @@ pub enum Push {
 }
 
 struct State {
+    /// The bulk lane.
     queue: VecDeque<Arc<[u8]>>,
     bytes: usize,
+    /// The control lane, written before the bulk one: see
+    /// [two lanes](self#two-lanes).
+    control: VecDeque<Arc<[u8]>>,
+    control_bytes: usize,
     closed: bool,
 }
 
@@ -122,6 +149,8 @@ impl Outbox {
             state: Mutex::new(State {
                 queue: VecDeque::new(),
                 bytes: 0,
+                control: VecDeque::new(),
+                control_bytes: 0,
                 closed: false,
             }),
             ready: Condvar::new(),
@@ -187,14 +216,37 @@ impl Outbox {
         }
     }
 
-    /// Queues `frame` whatever the queue holds. Only for small frames whose
-    /// sending is recorded: see the [module documentation](self).
+    fn enqueue_control(&self, s: &mut State, frame: Arc<[u8]>) {
+        s.control_bytes += frame.len();
+        s.control.push_back(frame);
+        self.ready.notify_one();
+    }
+
+    /// Queues `frame` whatever the queue holds, on the control lane: it is
+    /// written before any bulk frame not yet started. Only for small frames
+    /// whose sending is recorded: see the [module documentation](self).
     pub fn push_force(&self, frame: Arc<[u8]>) -> Push {
         let mut s = self.lock();
         if s.closed {
             return Push::Closed;
         }
-        self.enqueue(&mut s, frame);
+        self.enqueue_control(&mut s, frame);
+        Push::Queued
+    }
+
+    /// Queues `frame` on the control lane without ever waiting, or drops it
+    /// when that lane already holds [`CONTROL_MAX_BYTES`]. For a small reply
+    /// that must not wait behind bulk data and that the peer asks for again
+    /// if it is lost: a `pong`.
+    pub fn push_control(&self, frame: Arc<[u8]>) -> Push {
+        let mut s = self.lock();
+        if s.closed {
+            return Push::Closed;
+        }
+        if s.control_bytes.saturating_add(frame.len()) > CONTROL_MAX_BYTES {
+            return Push::Full;
+        }
+        self.enqueue_control(&mut s, frame);
         Push::Queued
     }
 
@@ -210,6 +262,8 @@ impl Outbox {
             s.closed = true;
             s.queue.clear();
             s.bytes = 0;
+            s.control.clear();
+            s.control_bytes = 0;
         }
         self.ready.notify_all();
         self.room.notify_all();
@@ -221,7 +275,7 @@ impl Outbox {
         self.lock().closed
     }
 
-    /// Bytes waiting, not counting the frame being written.
+    /// Bytes waiting in the bulk lane, not counting the frame being written.
     pub fn queued_bytes(&self) -> usize {
         self.lock().bytes
     }
@@ -233,6 +287,11 @@ impl Outbox {
                 loop {
                     if s.closed {
                         return;
+                    }
+                    // The control lane first: see [two lanes](self#two-lanes).
+                    if let Some(f) = s.control.pop_front() {
+                        s.control_bytes -= f.len();
+                        break f;
                     }
                     if let Some(f) = s.queue.pop_front() {
                         s.bytes -= f.len();
@@ -535,6 +594,134 @@ mod tests {
         assert_eq!(o.push_force(frame(24, 1)), Push::Queued);
         o.close();
         assert_eq!(o.push_force(frame(24, 1)), Push::Closed);
+    }
+
+    /// Fills the bulk lane of an outbox whose reader reads nothing, until the
+    /// socket buffers take nothing more and the queue refuses a frame.
+    /// Returns how many frames of `len` bytes were accepted.
+    fn fill(o: &Outbox, len: usize, byte: u8) -> usize {
+        let mut accepted = 0;
+        loop {
+            while o.push(frame(len, byte)) == Push::Queued {
+                accepted += 1;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            match o.push(frame(len, byte)) {
+                Push::Queued => accepted += 1,
+                _ => return accepted,
+            }
+        }
+    }
+
+    /// Reads `total` bytes from `b`.
+    fn read_all(mut b: TcpStream, total: usize) -> Vec<u8> {
+        b.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut got = vec![0u8; total];
+        b.read_exact(&mut got).unwrap();
+        got
+    }
+
+    /// Splits what a reader got into frames: runs of `len` bytes of `bulk`,
+    /// and the small frames between them, each a run of one other byte value.
+    /// Returns the sequence as (byte, length) pairs.
+    fn frames_seen(data: &[u8], len: usize, bulk: u8) -> Vec<(u8, usize)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < data.len() {
+            let b = data[at];
+            let n = if b == bulk {
+                len
+            } else {
+                data[at..].iter().take_while(|x| **x == b).count()
+            };
+            assert!(at + n <= data.len(), "a frame cut short");
+            assert!(
+                data[at..at + n].iter().all(|x| *x == b),
+                "a frame interleaved"
+            );
+            out.push((b, n));
+            at += n;
+        }
+        out
+    }
+
+    /// A forced frame does not wait behind the bulk frames queued before it:
+    /// it is the first whole frame after the one being written. Up to 0.6.4
+    /// it came after all of them, four mebibytes later.
+    #[test]
+    fn a_forced_frame_overtakes_queued_bulk() {
+        let (a, b) = pair();
+        a.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+        let o = Outbox::start(a).unwrap();
+        let len = 256 * 1024;
+        let bulk = fill(&o, len, 6);
+        let queued = o.queued_bytes() / len;
+        assert!(queued >= 2, "bulk frames are waiting");
+        assert_eq!(o.push_force(frame(24, 1)), Push::Queued);
+        let seen = frames_seen(&read_all(b, bulk * len + 24), len, 6);
+        let at = seen
+            .iter()
+            .position(|f| *f == (1, 24))
+            .expect("the forced frame");
+        assert_eq!(
+            seen.len() - 1 - at,
+            queued,
+            "every bulk frame queued before it comes after it: {seen:?}"
+        );
+        o.close();
+    }
+
+    /// Control frames keep their order among themselves: a `version`, then a
+    /// `verack`, then a ping, as they were queued.
+    #[test]
+    fn control_frames_keep_their_order() {
+        let (a, b) = pair();
+        a.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+        let o = Outbox::start(a).unwrap();
+        let len = 256 * 1024;
+        let bulk = fill(&o, len, 6);
+        assert_eq!(o.push_force(frame(30, 1)), Push::Queued);
+        assert_eq!(o.push_control(frame(31, 2)), Push::Queued);
+        assert_eq!(o.push_force(frame(32, 3)), Push::Queued);
+        let seen = frames_seen(&read_all(b, bulk * len + 93), len, 6);
+        let small: Vec<(u8, usize)> = seen.into_iter().filter(|f| f.0 != 6).collect();
+        assert_eq!(small, vec![(1, 30), (2, 31), (3, 32)]);
+        o.close();
+    }
+
+    /// A pong is dropped, not queued, when the control lane is full; a forced
+    /// frame still goes in.
+    #[test]
+    fn a_pong_is_dropped_when_the_control_lane_is_full() {
+        let (a, _b) = pair(); // never read
+        a.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+        let o = Outbox::start(a).unwrap();
+        fill(&o, 256 * 1024, 6);
+        while o.lock().control_bytes + 4000 <= CONTROL_MAX_BYTES {
+            assert_eq!(o.push_force(frame(4000, 1)), Push::Queued);
+        }
+        assert_eq!(o.push_control(frame(32, 2)), Push::Queued, "room for one");
+        assert_eq!(o.push_control(frame(4096, 2)), Push::Full);
+        assert_eq!(o.push_force(frame(4096, 3)), Push::Queued, "never refused");
+        assert!(o.lock().control_bytes > CONTROL_MAX_BYTES);
+        assert_eq!(o.push_control(frame(32, 2)), Push::Full);
+        o.close();
+        assert_eq!(o.push_control(frame(32, 2)), Push::Closed);
+    }
+
+    /// A close drops what both lanes hold.
+    #[test]
+    fn close_empties_both_lanes() {
+        let (a, _b) = pair(); // never read
+        a.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+        let o = Outbox::start(a).unwrap();
+        fill(&o, 256 * 1024, 6);
+        assert_eq!(o.push_force(frame(24, 1)), Push::Queued);
+        assert_eq!(o.push_control(frame(24, 2)), Push::Queued);
+        o.close();
+        let s = o.lock();
+        assert!(s.queue.is_empty() && s.control.is_empty());
+        assert_eq!((s.bytes, s.control_bytes), (0, 0));
     }
 
     /// A write that fails closes the outbox: the peer's read loop then ends,

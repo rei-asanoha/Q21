@@ -5334,9 +5334,9 @@ impl Node {
                 }
 
                 // Answered only after the handshake and within the peer's
-                // budget. The Pong is an ordinary reply, no longer forced past
-                // the queue's cap: a peer that does not read it only holds up
-                // its own read loop.
+                // budget. The Pong is not forced past every cap: it goes to
+                // the control lane, bounded by `CONTROL_MAX_BYTES`, and is
+                // dropped beyond it (see the send loop below).
                 Message::Ping(n) => {
                     let now = Instant::now();
                     let answer = g.peers.get_mut(&id).is_some_and(|p| {
@@ -6762,6 +6762,15 @@ impl Node {
                 if must_deliver(&e.message) {
                     // Recorded as sent just above: it must not be dropped.
                     let _ = s.push_force(frame);
+                } else if matches!(e.message, Message::Pong(_)) {
+                    // On the control lane, never waiting: a pong behind
+                    // megabytes of relayed data, or a read loop held until
+                    // they leave, made a live node look silent to a peer on a
+                    // slow link. Bounded by the ping budget and the lane's
+                    // cap; one lost is asked for again.
+                    if s.push_control(frame) != Push::Queued {
+                        self.stats.outbox_dropped.fetch_add(1, Ordering::Relaxed);
+                    }
                 } else if e.peer == id {
                     // A reply to the peer whose message we are handling: if it
                     // asks faster than it reads, it waits — only its own read
@@ -7584,13 +7593,15 @@ fn frame_of(m: &Message, magic: [u8; 4]) -> Arc<[u8]> {
 }
 
 /// The small frames that are never dropped from a full queue: their sending
-/// is recorded (`note_sent`, `pending_ping`) or the handshake depends on
-/// them. Dropping a request while noting it as sent would later blame an
-/// honest peer for not answering a question it never received.
+/// is recorded (`note_sent`, `pending_ping`, a reconstruction in `pending`)
+/// or the handshake depends on them. Dropping a request while noting it as
+/// sent would later blame an honest peer for not answering a question it
+/// never received. They go to the outbox's control lane, ahead of bulk data.
 fn must_deliver(m: &Message) -> bool {
     matches!(
         m,
         Message::GetData(_)
+            | Message::GetBlockTxn { .. }
             | Message::GetHeaders { .. }
             | Message::Ping(_)
             | Message::Version { .. }
@@ -11206,6 +11217,42 @@ mod tests_hardening {
         assert!(a.handle(7, Message::Addr(batch(12))));
         assert_eq!(a.stats.addresses_ignored.load(Ordering::Relaxed), 1);
         assert_eq!(a.address_count(), after_one);
+    }
+
+    /// Fills the outbox of peer `id`, whose other end reads nothing, until
+    /// its bulk lane refuses a frame.
+    fn fill_outbox(n: &Node, id: u64) -> Arc<Outbox> {
+        let w = n.shared.lock().unwrap().peers[&id].writer.clone();
+        let big: Arc<[u8]> = vec![0u8; 256 * 1024].into();
+        loop {
+            while w.push(big.clone()) == Push::Queued {}
+            std::thread::sleep(Duration::from_millis(100));
+            if w.push(big.clone()) == Push::Full {
+                return w;
+            }
+        }
+    }
+
+    /// A ping is answered at once even when the peer's queue is full of bulk
+    /// data: the pong takes the control lane. Up to 0.6.4 the pong waited
+    /// for room in `push_wait`, and the peer's read loop with it, reading
+    /// nothing more from a peer that was only slow.
+    #[test]
+    fn a_pong_does_not_wait_for_room() {
+        let a = Node::new(NETWORK, Chain::new(NETWORK, genesis_block(NETWORK)));
+        let _e = established_peer(&a, 7);
+        let w = fill_outbox(&a, 7);
+        let a2 = a.clone();
+        let handler = std::thread::spawn(move || a2.handle(7, Message::Ping(42)));
+        let start = Instant::now();
+        while !handler.is_finished() && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let finished = handler.is_finished();
+        // Frees a handler stuck in `push_wait` before asserting.
+        w.close();
+        assert!(handler.join().unwrap());
+        assert!(finished, "the pong waited for room behind bulk data");
     }
 
     /// A misbehavior score never overflows: `overflow-checks` is on in
