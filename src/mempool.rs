@@ -1379,6 +1379,28 @@ impl Mempool {
         height: u64,
     ) -> (usize, usize) {
         let returned = self.return_abandoned(abandoned, utxo, network, height);
+        let restored = self.restore_saved(saved, own, utxo, network, height);
+        (returned, restored)
+    }
+
+    /// The second step of [`Mempool::restore_at_startup`]: the saved pool, in
+    /// its saved order (parents first), the node's own transactions as its
+    /// own. Returns how many came back.
+    ///
+    /// Separate so that a start can restore the saved pool in slices, one
+    /// short lock hold each, rather than all of it under one: the signatures
+    /// of a full pool take seconds to check, more on a busy machine. The
+    /// result is the same pool, in the same order of arrival: a child in a
+    /// later slice finds its parent restored by an earlier one. Call
+    /// [`Mempool::return_abandoned`] first, as `restore_at_startup` does.
+    pub fn restore_saved(
+        &mut self,
+        saved: &[Transaction],
+        own: &dyn Fn(&Transaction) -> bool,
+        utxo: &UtxoSet,
+        network: Network,
+        height: u64,
+    ) -> usize {
         let mut restored = 0;
         for tx in saved {
             let ok = if own(tx) {
@@ -1391,7 +1413,7 @@ impl Mempool {
                 restored += 1;
             }
         }
-        (returned, restored)
+        restored
     }
 
     /// Removes what a block has just confirmed, or made invalid.
@@ -2442,6 +2464,88 @@ mod tests_chains {
     /// One mature coin, three sends: each spends the change of the one
     /// before. The announcement keeps the parents before the children, and
     /// a bound in inputs keeps a start of the chain, never a child alone.
+    /// A saved pool of parents and children, some of them the node's own:
+    /// the transactions in saved order, and which are own.
+    fn saved_pool() -> (Chain, Vec<Transaction>, HashSet<Hash256>) {
+        let mut w = Wallet::from_seed([0x31; 32], NETWORK);
+        // Two mature coins: the later sends can only spend pending change.
+        let c = funded_chain(&mut w, crate::consensus::COINBASE_MATURITY + 2);
+        let mut m = Mempool::new();
+        let mut own = HashSet::new();
+        for i in 0..6u64 {
+            // Each send may spend the change of the previous ones: children.
+            let tx = spend_with_pending(&mut w, &c, &m, 5_000 + 1_000 * i);
+            let id = m.accept(&tx, &c.utxo, NETWORK, c.height()).expect("accept");
+            if i % 2 == 0 {
+                own.insert(id);
+            }
+        }
+        let saved = m.ordered_transactions();
+        assert_eq!(saved.len(), 6);
+        (c, saved, own)
+    }
+
+    /// What tells two pools apart for a restart: entries, order of arrival,
+    /// own or not, and the bytes counted.
+    fn pool_print(m: &Mempool) -> (Vec<(u64, Hash256, bool)>, usize) {
+        let mut v: Vec<(u64, Hash256, bool)> = m
+            .entries
+            .iter()
+            .map(|(id, e)| (e.arrival, *id, e.local))
+            .collect();
+        v.sort_unstable();
+        (v, m.bytes())
+    }
+
+    #[test]
+    fn restore_in_slices_gives_the_same_pool() {
+        let (c, saved, own) = saved_pool();
+        let is_own = |t: &Transaction| own.contains(&t.txid());
+        let mut whole = Mempool::new();
+        let (back, restored) =
+            whole.restore_at_startup(&[], &saved, &is_own, &c.utxo, NETWORK, c.height());
+        assert_eq!((back, restored), (0, 6));
+
+        let mut sliced = Mempool::new();
+        assert_eq!(
+            sliced.return_abandoned(&[], &c.utxo, NETWORK, c.height()),
+            0
+        );
+        let mut total = 0;
+        for slice in saved.chunks(2) {
+            total += sliced.restore_saved(slice, &is_own, &c.utxo, NETWORK, c.height());
+        }
+        assert_eq!(total, 6);
+        assert_eq!(pool_print(&sliced), pool_print(&whole));
+        assert_eq!(
+            sliced.ordered_local_transactions(),
+            whole.ordered_local_transactions()
+        );
+    }
+
+    #[test]
+    fn a_child_in_a_later_slice_finds_its_parent() {
+        let (c, saved, _) = saved_pool();
+        let mut m = Mempool::new();
+        // Children spend the change of earlier sends: some transaction of
+        // the second half has its parent in the first.
+        let first: HashSet<Hash256> = saved[..3].iter().map(|t| t.txid()).collect();
+        assert!(saved[3..]
+            .iter()
+            .any(|t| t.inputs.iter().any(|i| first.contains(&i.prev_out.txid))));
+        assert_eq!(
+            m.restore_saved(&saved[..3], &|_| false, &c.utxo, NETWORK, c.height()),
+            3
+        );
+        assert_eq!(
+            m.restore_saved(&saved[3..], &|_| false, &c.utxo, NETWORK, c.height()),
+            3
+        );
+        for t in &saved {
+            assert!(m.contains(&t.txid()));
+        }
+    }
+
     #[test]
     fn the_announcement_keeps_parents_first_and_stays_bounded() {
         let mut w = Wallet::from_seed([0x27; 32], NETWORK);

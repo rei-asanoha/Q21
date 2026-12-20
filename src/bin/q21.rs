@@ -1081,6 +1081,11 @@ fn write_anchor(d: &Path, a: &Anchor) {
 /// The counter grows at every write and its high-water mark is kept in a
 /// separate file. A `wallet.dat` older than what has already been seen is
 /// refused, with a message that says what to do.
+/// Saved transactions restored under one hold of the chain and mempool lock
+/// at a start (see `Mempool::restore_saved`): 32 of the largest take about
+/// half a second to check.
+const RESTORE_SLICE: usize = 32;
+
 fn mempool_path(d: &Path) -> PathBuf {
     d.join("mempool.dat")
 }
@@ -5835,9 +5840,21 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                     && w.owns(&q21_core::sig::pubkey_hash(scheme, &i.witness.pubkey))
             })
         };
-        let (returned, restored) = node.with_chain_and_mempool(|c, m| {
-            m.restore_at_startup(&abandoned, &saved, &own, &c.utxo, network, c.height())
+        // The blocks left first, under one lock hold (see
+        // `Mempool::restore_at_startup`); then the saved pool in slices, one
+        // short hold each: the signatures of a full pool take seconds to
+        // check, more on a busy machine, and nothing else could take the
+        // lock meanwhile. Still before the listener, the first dial and the
+        // file of the wallet's own payments.
+        let returned = node.with_chain_and_mempool(|c, m| {
+            m.return_abandoned(&abandoned, &c.utxo, network, c.height())
         });
+        let mut restored = 0;
+        for slice in saved.chunks(RESTORE_SLICE) {
+            restored += node.with_chain_and_mempool(|c, m| {
+                m.restore_saved(slice, &own, &c.utxo, network, c.height())
+            });
+        }
         if !abandoned.is_empty() {
             println!(
                 "  tip changed while stopped: {} block(s) left, {returned} transaction(s) \
