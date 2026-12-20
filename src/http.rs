@@ -53,6 +53,18 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// plain refusal is better than one more thread.
 pub const MAX_CONNECTIONS: usize = 64;
 
+/// How long a refused connection is kept open, reading what its client still
+/// sends, after the refusal is written ([`refuse`]).
+const REFUSAL_LINGER: Duration = Duration::from_secs(3);
+
+/// Refused connections a server keeps open at once to read what their
+/// clients send ([`refuse`]); past it, a refused connection is closed at once.
+const MAX_LINGERING_REFUSALS: usize = 32;
+
+/// The bytes read at most from one refused client ([`refuse`]): a whole
+/// request of the largest size the server takes.
+const REFUSAL_DRAIN_MAX: usize = MAX_BODY + 64 * 1024;
+
 /// Validity period of a launch token that has not been used yet.
 ///
 /// It only lives for as long as it takes to open a page. Ten minutes cover the
@@ -186,6 +198,10 @@ pub struct Response {
     /// Carries this process's run id ([`run_id`]): set on the answers to an
     /// authorized request only.
     pub run: bool,
+    /// Seconds a client should wait before it asks again (`Retry-After`),
+    /// on a refusal that is not final: too many connections, a node still
+    /// starting.
+    pub retry_after: Option<u32>,
 }
 
 /// A random id drawn once per run of the program, sent with every answer to
@@ -214,6 +230,7 @@ impl Response {
             body,
             nonce: None,
             run: false,
+            retry_after: None,
         }
     }
 
@@ -257,6 +274,7 @@ impl Response {
             body,
             nonce,
             run: false,
+            retry_after: None,
         }
     }
     pub fn text(status: u16, body: &str) -> Response {
@@ -266,10 +284,17 @@ impl Response {
             body: body.into(),
             nonce: None,
             run: false,
+            retry_after: None,
         }
     }
     pub fn not_found() -> Response {
         Response::text(404, "not found")
+    }
+
+    /// The same answer, telling the client to ask again in `seconds`.
+    pub fn retry_after(mut self, seconds: u32) -> Response {
+        self.retry_after = Some(seconds);
+        self
     }
 }
 
@@ -541,6 +566,8 @@ where
     // Counter of connections in progress: without it, a connection cost one
     // system thread, with no cap.
     let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Refused connections still being read: see `refuse`.
+    let lingering = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     if local.ip().is_loopback() {
         SERVING
@@ -553,7 +580,7 @@ where
             if stop_thread.load(Ordering::Relaxed) {
                 break;
             }
-            let mut stream = match stream {
+            let stream = match stream {
                 Ok(f) => f,
                 Err(_) => break,
             };
@@ -570,21 +597,18 @@ where
             // wallet.
             if host.is_none() {
                 if let Err(reason) = local_account_allowed(&stream) {
-                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                    let _ = write_response(&mut stream, &Response::text(403, reason));
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    refuse(stream, &Response::text(403, reason), &lingering);
                     continue;
                 }
             }
             if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
-                // Plain refusal, without a thread: the client knows where it
+                // Plain refusal, without a handler: the client knows where it
                 // stands and the node pays nothing.
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                let _ = write_response(
-                    &mut stream,
-                    &Response::text(503, "too many simultaneous connections"),
+                refuse(
+                    stream,
+                    &Response::text(503, "too many simultaneous connections").retry_after(1),
+                    &lingering,
                 );
-                let _ = stream.shutdown(std::net::Shutdown::Both);
                 continue;
             }
             let h = handler.clone();
@@ -621,6 +645,65 @@ where
         stop,
         launch_token: launch_slot,
     })
+}
+
+/// Writes a refusal, closes the writing side, and reads what the client
+/// still sends before it closes. Runs no handler.
+///
+/// # Why the connection is not closed at once
+///
+/// A socket closed while its client still sends its request is answered
+/// with a reset, and a client that was still writing never reads the answer
+/// waiting for it: a 503 written to a client sending a large body was lost,
+/// and the client counted a node that did not answer at all. The connection
+/// is therefore read on a thread of its own, up to [`REFUSAL_DRAIN_MAX`]
+/// bytes, until the client hangs up or [`REFUSAL_LINGER`] has passed; at most
+/// [`MAX_LINGERING_REFUSALS`] at once per server, beyond which it is closed at
+/// once, as before. The same shape as the refusals of the peer-to-peer
+/// listener (`net::send_refusal`).
+fn refuse(mut stream: TcpStream, r: &Response, lingering: &Arc<std::sync::atomic::AtomicUsize>) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = write_response(&mut stream, r);
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let taken = lingering.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        (n < MAX_LINGERING_REFUSALS).then_some(n + 1)
+    });
+    if taken.is_err() {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
+    }
+    let count = lingering.clone();
+    let spawned = std::thread::Builder::new()
+        .name("q21-http-refusal".into())
+        .spawn(move || {
+            drain_refused(stream);
+            count.fetch_sub(1, Ordering::AcqRel);
+        });
+    if spawned.is_err() {
+        lingering.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Reads a refused connection until its client hangs up, [`REFUSAL_LINGER`]
+/// has passed or [`REFUSAL_DRAIN_MAX`] bytes have come, then closes it.
+fn drain_refused(stream: TcpStream) {
+    let start = std::time::Instant::now();
+    let mut sink = [0u8; 8192];
+    let mut read = 0usize;
+    while read < REFUSAL_DRAIN_MAX {
+        let left = match REFUSAL_LINGER.checked_sub(start.elapsed()) {
+            Some(left) if !left.is_zero() => left,
+            _ => break,
+        };
+        if stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match (&stream).read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => read += n,
+        }
+    }
+    let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
 /// What the kernel knows about the account holding the other end of a
@@ -1610,6 +1693,7 @@ fn write_response(stream: &mut TcpStream, r: &Response) -> std::io::Result<()> {
          Cross-Origin-Opener-Policy: same-origin\r\n\
          Content-Security-Policy: {}\r\n\
          {}\
+         {}\
          \r\n",
         r.status,
         reason_phrase,
@@ -1620,6 +1704,10 @@ fn write_response(stream: &mut TcpStream, r: &Response) -> std::io::Result<()> {
             format!("X-Q21-Run: {}\r\n", run_id())
         } else {
             String::new()
+        },
+        match r.retry_after {
+            Some(s) => format!("Retry-After: {s}\r\n"),
+            None => String::new(),
         }
     );
     stream.write_all(head.as_bytes())?;
@@ -2519,6 +2607,108 @@ mod tests {
         let h = serve("127.0.0.1:0", Some("s".into()), echo()).expect("startup");
         let r = post(h.addr, SESSION_PATH, "{}");
         assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+        h.shutdown();
+    }
+
+    /// Opens `MAX_CONNECTIONS` connections that send nothing, each holding a
+    /// handler of `h`, and returns once the server has taken them all.
+    fn hold_every_slot(addr: SocketAddr) -> Vec<TcpStream> {
+        let held: Vec<TcpStream> = (0..MAX_CONNECTIONS)
+            .map(|_| TcpStream::connect(addr).expect("held connection"))
+            .collect();
+        // The accept loop takes them in order: one more connection that is
+        // refused proves every held one has its handler.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let r = request(addr, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            if r.starts_with("HTTP/1.1 503") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "never full: {r}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        held
+    }
+
+    /// A client turned away while it still sends a large request reads its
+    /// 503 and when to ask again: the refusal was written and the socket
+    /// closed at once, so the client's bytes were answered with a reset and
+    /// the 503 was lost (the overload test of campaign 18 counted it as no
+    /// answer at all).
+    #[test]
+    fn a_refused_request_still_reads_its_503() {
+        let h = serve("127.0.0.1:0", None, echo()).expect("startup");
+        let _held = hold_every_slot(h.addr);
+        let mut s = TcpStream::connect(h.addr).expect("connection");
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        // The refusal is written meanwhile, and the server has closed its side.
+        std::thread::sleep(Duration::from_millis(200));
+        let body = "x".repeat(512 * 1024);
+        let raw = format!(
+            "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(raw.as_bytes())
+            .expect("the request is read, not reset");
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        let mut answer = Vec::new();
+        let _ = s.read_to_end(&mut answer);
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(answer.starts_with("HTTP/1.1 503"), "{answer:?}");
+        assert!(answer.contains("\r\nRetry-After: 1\r\n"), "{answer}");
+        h.shutdown();
+    }
+
+    /// Beyond `MAX_LINGERING_REFUSALS` refused connections being read, the
+    /// next one is closed at once: a flood of refused clients costs a bounded
+    /// number of threads.
+    #[test]
+    fn refusals_beyond_the_lingering_cap_are_closed_at_once() {
+        let h = serve("127.0.0.1:0", None, echo()).expect("startup");
+        let _held = hold_every_slot(h.addr);
+        // The refused probe of `hold_every_slot` hung up: its reader ends.
+        std::thread::sleep(Duration::from_millis(200));
+        // Refused clients that keep their side open: each holds a lingering
+        // reader for `REFUSAL_LINGER`.
+        let mut lingering = Vec::new();
+        for _ in 0..MAX_LINGERING_REFUSALS {
+            let mut s = TcpStream::connect(h.addr).expect("connection");
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut first = [0u8; 12];
+            s.read_exact(&mut first).expect("refusal");
+            assert_eq!(&first, b"HTTP/1.1 503");
+            lingering.push(s);
+        }
+        let started = std::time::Instant::now();
+        let mut s = TcpStream::connect(h.addr).expect("connection");
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut answer = Vec::new();
+        let _ = s.read_to_end(&mut answer);
+        assert!(answer.starts_with(b"HTTP/1.1 503"));
+        // Closed for reading too: what the client sends now is reset.
+        let mut reset = false;
+        for _ in 0..50 {
+            if s.write_all(&[b'x'; 1024]).is_err() {
+                reset = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(reset, "the connection past the cap was not closed");
+        assert!(
+            started.elapsed() < REFUSAL_LINGER,
+            "{:?}",
+            started.elapsed()
+        );
+        // One within the cap is still read: its writes succeed.
+        let w = &mut lingering[MAX_LINGERING_REFUSALS - 1];
+        for _ in 0..5 {
+            w.write_all(&[b'x'; 1024])
+                .expect("a lingering refusal is read");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         h.shutdown();
     }
 }
