@@ -514,12 +514,40 @@ brings it back ten seconds later; SSH, the mail ports and the rest of the
 machine are never touched.
 
 What a testnet node uses: the proof-of-work table (32 MiB, growing to
-128 MiB), the transaction pool (64 MiB at most), recent block bodies, and
-4 MiB of reply queue per peer. A few hundred megabytes in practice; 2 GiB
-leaves a wide margin. `MemoryHigh` slows the node down before `MemoryMax`
-stops it. On a machine with less than 2 GiB of RAM, lower both, keeping
-`MemoryMax` above 1 GiB. A mainnet **miner** needs the full table — 2 GiB,
-growing to 4 GiB — and must raise both by that much.
+128 MiB), the transaction pool (64 MiB at most), recent block bodies
+(128 MiB at most since 0.6.5, see below), and 4 MiB of reply queue per peer.
+A few hundred megabytes with ordinary blocks. With full blocks, a 0.6.5
+server measured about 300 MB once its body cache was full, before its pool
+and its proof-of-work table: count about 600 MB with both full. 2 GiB leaves
+a margin. `MemoryHigh` slows the node down
+before `MemoryMax` stops it. On a machine with less than 2 GiB of RAM, lower
+both, keeping `MemoryMax` above 1 GiB. A mainnet **miner** needs the full
+table — 2 GiB, growing to 4 GiB — and must raise both by that much.
+
+**Recent block bodies.** The node keeps the last blocks it accepted in
+memory, to serve peers at the tip and to undo a reorganization quickly;
+every block is also written to the block file as it is accepted, and an
+older one is read back from it in a few milliseconds. Until 0.6.4 this
+cache could reach 1 GiB, about 550 full blocks of 1.86 MiB. During the
+load test of 19–20 December 2026 (full blocks and full pools for a day),
+both entry points went past `MemoryHigh=1536M`: `memory.events` counted
+`high 531035` in France and `high 477803` in Singapore (`oom 0`), and
+`MemoryCurrent` was still 1.71 and 1.90 GB once the load had stopped. Each
+`high` event is an allocation the kernel made wait: the nodes were throttled
+for hours, handshakes took longer than their deadline, and the home nodes
+lost both entry points for about two hours. On the PC, two nodes of the
+same machine died for want of memory. Since 0.6.5 the cache holds 128 MiB
+(68 full blocks); `--block-memory <MiB>` sets another bound for one node,
+from 16 to 4096. Never raise it without raising `MemoryHigh` and
+`MemoryMax` by as much, and keep the default on a wallet's computer.
+
+Check whether the kernel has had to slow the node down (a `high` count that
+grows means the node runs above `MemoryHigh`; `oom` means it was stopped):
+
+```bash
+cat /sys/fs/cgroup/system.slice/q21.service/memory.events
+systemctl show q21 -p MemoryHigh -p MemoryMax -p MemoryCurrent
+```
 
 Check that the ceilings are applied:
 

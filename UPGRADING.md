@@ -67,6 +67,52 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.4 to 0.6.5
+
+0.6.5 changes no rule of the chain and no peer-to-peer or channel message: a
+0.6.4 node and a 0.6.5 node accept the same blocks and keep the same
+channels. Mining does not need to stop, and there is no deadline. It brings
+what the 30-hour load test of 19–20 December 2026 found: full blocks and full
+pools for a day ended in a partition of about two hours between the home
+nodes and the entry points, with no invalid block and no coin lost.
+
+The testnet schedule is unchanged: payment channels open since block 4,980,
+names since block 5,200, block timestamps strictly after their parent's from
+block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.4 | 0.6.5 |
+|---|---|---|
+| Recent block bodies kept in memory | Up to 1 GiB per node: on both entry points the service went past `MemoryHigh=1536M` (`memory.events`: `high 531035` in France, `high 477803` in Singapore, `oom 0`, and 1.71 and 1.90 GB still in use at rest), and the kernel slowed it down at every allocation; on the PC two nodes died for want of memory | 128 MiB by default (68 full blocks); the block file keeps every block and an older one is read back from it. The new node option `--block-memory <MiB>` (16 to 4096) sets another bound; see SERVER.md, "Memory and thread ceilings" |
+| The RPC while a node starts | Refused every connection until the chain was checked again and the saved pool restored: four to six minutes with full blocks | Answers from the first second: every call gets HTTP 503, `Retry-After: 2` and the JSON-RPC error -32006 naming the phase (`opening the wallet`, `reading the block file`, `checking the last blocks`, `restoring pending transactions`) and how far it is; the wallet page shows it. The start itself takes as long as before |
+| Restoring the saved pool at a start | Under one hold of the node's lock, seconds long | In slices of 32 transactions, the same pool in the same order |
+| An RPC client turned away because 64 connections are open | Its 503 could be lost in a reset when it was still sending a large request, and it saw no answer at all | Reads its 503, with `Retry-After: 1` |
+| An error of the RPC listener (no file descriptor left for a moment) | The node never listened again until it was restarted | The listener waits a tenth of a second and goes on |
+
+For test scripts and monitoring: a 503 is an answer, "refused, ask again";
+a 503 whose error code is -32006 means "starting". A script that waits for a
+node with `getinfo` keeps waiting until it gets a `result`.
+
+## Who should upgrade, and when
+
+The entry points first: their memory is what slowed them down. Then the
+PC and the Mac. All versions since 0.6.0 work together.
+
+## The servers
+
+Same steps as for 0.6.4 (the data folder, then `monitor.sh` from the
+archive). Keep `MemoryHigh=1536M` and `MemoryMax=2G`; after a few hours of
+load, `cat /sys/fs/cgroup/system.slice/q21.service/memory.events` should
+show a `high` count that no longer grows. Do not raise `--block-memory`
+without raising both ceilings by as much. Nothing changes in Caddy.
+
+## The data folder
+
+Nothing changes in its files: 0.6.4 and 0.6.5 read the same folder, both ways.
+
+---
+
 # Upgrading from 0.6.3 to 0.6.4
 
 0.6.4 changes no rule of the chain and no channel message: a 0.6.3 node and a
