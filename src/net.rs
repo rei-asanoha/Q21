@@ -1635,6 +1635,163 @@ fn report_rejection(address: Option<SocketAddr>, reason: &str) {
     eprintln!("  inbound connection from {who} rejected: {reason}{more}");
 }
 
+/// Why this node let a peer go, for the log ([`report_drop`]) and the
+/// counters of [`Stats`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropReason {
+    /// Nothing came from it for [`MAX_SILENCE`].
+    Silent,
+    /// It did not finish its handshake in time ([`HANDSHAKE_TIMEOUT`]).
+    Handshake,
+    /// Bodies asked from it went overdue ([`MISCONDUCT_BODY_WITHHELD`]).
+    Withholding,
+    /// Its misconduct score reached [`BAN_THRESHOLD`], or a frame of its
+    /// cannot be read or goes beyond its budget.
+    Misconduct,
+    /// A frame below [`MIN_FRAME_RATE`].
+    SlowFrame,
+}
+
+impl DropReason {
+    fn describe(self) -> &'static str {
+        match self {
+            DropReason::Silent => "silent",
+            DropReason::Handshake => "handshake not finished",
+            DropReason::Withholding => "withholding",
+            DropReason::Misconduct => "misconduct",
+            DropReason::SlowFrame => "frame too slow",
+        }
+    }
+}
+
+/// Disconnect reports written per minute for outbound peers, and as many for
+/// inbound ones: see [`report_drop`].
+pub const DROP_REPORTS_PER_MINUTE: u32 = 10;
+
+/// The log line of a disconnect: who, which way, why.
+fn drop_line(
+    addr: SocketAddr,
+    outbound: bool,
+    version: u32,
+    reason: DropReason,
+    detail: &str,
+) -> String {
+    let way = if outbound { "outbound" } else { "inbound" };
+    let protocol = match version {
+        0 => "protocol not yet known".to_string(),
+        v => format!("protocol {v}"),
+    };
+    format!(
+        "  peer {addr} ({way}, {protocol}) disconnected: {} {detail}",
+        reason.describe()
+    )
+}
+
+/// Mebibytes, one decimal.
+fn mib(bytes: usize) -> String {
+    format!("{:.1}", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// The rate limit of disconnect reports, for one direction.
+#[derive(Debug, Default)]
+struct DropReports {
+    /// Start of the current minute, in seconds.
+    since: u64,
+    written: u32,
+    /// Reports not written since the last one that was.
+    suppressed: u64,
+}
+
+impl DropReports {
+    const fn new() -> DropReports {
+        DropReports {
+            since: 0,
+            written: 0,
+            suppressed: 0,
+        }
+    }
+
+    /// Whether a report may be written at `now` (seconds), and if so how
+    /// many were not written before it.
+    fn admit(&mut self, now: u64) -> Option<u64> {
+        if now.saturating_sub(self.since) >= 60 {
+            self.since = now;
+            self.written = 0;
+        }
+        if self.written >= DROP_REPORTS_PER_MINUTE {
+            self.suppressed += 1;
+            return None;
+        }
+        self.written += 1;
+        Some(std::mem::take(&mut self.suppressed))
+    }
+}
+
+/// Whether a report of a disconnect of an `outbound` peer (or an inbound
+/// one) may be written at `now`: each direction has its own allowance.
+fn admit_report(reports: &mut [DropReports; 2], outbound: bool, now: u64) -> Option<u64> {
+    reports[usize::from(!outbound)].admit(now)
+}
+
+/// Outbound, then inbound.
+static DROP_REPORTS: Mutex<[DropReports; 2]> = Mutex::new([DropReports::new(), DropReports::new()]);
+
+/// Writes a disconnect for silence or misconduct to the log, and counts it.
+///
+/// Up to 0.6.4 such disconnects were only counted (`peers_banned`), never
+/// said: the 30-hour load test of 0.6.4 showed "N silent or withholding
+/// peer(s) disconnected" a thousand times, and nothing told which peer, nor
+/// why. A disconnect is also something an attacker can cause at will, so at
+/// most [`DROP_REPORTS_PER_MINUTE`] lines are written per minute, the next
+/// one saying how many were not; outbound and inbound peers each have their
+/// own allowance, so that a flood of hostile inbound connections cannot hide
+/// the loss of an entry point.
+fn report_drop(
+    stats: &Stats,
+    addr: SocketAddr,
+    outbound: bool,
+    version: u32,
+    reason: DropReason,
+    detail: &str,
+) {
+    stats.count_drop(reason);
+    let now = unix_now();
+    let admitted = admit_report(
+        &mut DROP_REPORTS.lock().unwrap_or_else(|e| e.into_inner()),
+        outbound,
+        now,
+    );
+    if let Some(suppressed) = admitted {
+        let more = if suppressed > 0 {
+            let way = if outbound { "outbound" } else { "inbound" };
+            format!(" (and {suppressed} other disconnect(s) of {way} peers not shown)")
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "{}{more}",
+            drop_line(addr, outbound, version, reason, detail)
+        );
+    }
+}
+
+/// [`report_drop`] for `p`.
+fn report_peer_drop(stats: &Stats, p: &Peer, reason: DropReason, detail: &str) {
+    report_drop(stats, p.addr, p.outbound, p.version, reason, detail);
+}
+
+/// A peer whose misconduct score reached [`BAN_THRESHOLD`]: counted, and
+/// said with the last thing it was charged for.
+fn report_banned(stats: &Stats, p: &Peer, last: &str) {
+    stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+    report_peer_drop(
+        stats,
+        p,
+        DropReason::Misconduct,
+        &format!("(score {}; last: {last})", p.ban_score),
+    );
+}
+
 /// Verification budget a peer can consume right away, in signatures.
 ///
 /// The bucket is now denominated in **signature verifications**, not in
@@ -3014,6 +3171,12 @@ pub struct Node {
 
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Peers let go, by reason: see [`DropReason`].
+    pub drops_silent: AtomicU64,
+    pub drops_handshake: AtomicU64,
+    pub drops_withholding: AtomicU64,
+    pub drops_misconduct: AtomicU64,
+    pub drops_slow_frame: AtomicU64,
     pub blocks_received: AtomicU64,
     pub blocks_accepted: AtomicU64,
     pub txs_received: AtomicU64,
@@ -3077,6 +3240,19 @@ pub struct Stats {
     /// Warnings logged about a connected peer that predates the policy
     /// activation. See [`Node::warn_peers_predating_activation`].
     pub peers_predating_activation_warned: AtomicU64,
+}
+
+impl Stats {
+    fn count_drop(&self, reason: DropReason) {
+        let c = match reason {
+            DropReason::Silent => &self.drops_silent,
+            DropReason::Handshake => &self.drops_handshake,
+            DropReason::Withholding => &self.drops_withholding,
+            DropReason::Misconduct => &self.drops_misconduct,
+            DropReason::SlowFrame => &self.drops_slow_frame,
+        };
+        c.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl Node {
@@ -4504,8 +4680,9 @@ impl Node {
             // separates the honest-but-slow peer from the one that answers
             // nothing.
             let mut withheld: Vec<Hash256> = Vec::new();
-            // (peer id, delivered nothing we asked for within the window).
-            let mut holders: Vec<(u64, bool)> = Vec::new();
+            // (peer id, delivered nothing we asked for within the window,
+            // bodies overdue in this round).
+            let mut holders: Vec<(u64, bool, u32)> = Vec::new();
             for (id, p) in peers.iter_mut() {
                 // A body of ours still arriving from this peer, or a frame of
                 // its that we are still handling: it is delivering, however
@@ -4537,7 +4714,7 @@ impl Node {
                 if overdue > 0 && in_transit {
                     // Asked elsewhere all the same, below: a block never
                     // waits for a slow holder. But no charge, and no round.
-                    holders.push((*id, false));
+                    holders.push((*id, false, overdue));
                 } else if overdue > 0 {
                     // Nothing we asked for within the window, or not one body
                     // for several rounds while answering only transactions.
@@ -4555,11 +4732,11 @@ impl Node {
                     if delivered_nothing {
                         p.start_height = p.start_height.min(chain.height());
                     }
-                    holders.push((*id, delivered_nothing));
+                    holders.push((*id, delivered_nothing, overdue));
                 }
             }
             if !withheld.is_empty() {
-                let withholders: Vec<u64> = holders.iter().map(|(id, _)| *id).collect();
+                let withholders: Vec<u64> = holders.iter().map(|(id, _, _)| *id).collect();
                 // To another peer — established, and not one of the holders.
                 let other = peers
                     .iter()
@@ -4580,12 +4757,27 @@ impl Node {
                 // still protected: a peer that answers nothing is charged at
                 // each round, one that serves only transactions at every
                 // MAX_BODY_OVERDUE_ROUNDS-th.
-                for (hid, delivered_nothing) in &holders {
+                for (hid, delivered_nothing, overdue) in &holders {
                     if *delivered_nothing {
                         if let Some(p) = peers.get_mut(hid) {
                             p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BODY_WITHHELD);
                             if p.ban_score >= BAN_THRESHOLD {
                                 self.stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                                let quiet = now.saturating_duration_since(p.last_delivered);
+                                let what = if quiet >= body_timeout() {
+                                    format!("nothing delivered for {} s", quiet.as_secs())
+                                } else {
+                                    format!("no body in {MAX_BODY_OVERDUE_ROUNDS} rounds")
+                                };
+                                report_peer_drop(
+                                    &self.stats,
+                                    p,
+                                    DropReason::Withholding,
+                                    &format!(
+                                        "(score {}; {overdue} bodies overdue, {what})",
+                                        p.ban_score
+                                    ),
+                                );
                                 dead.push(*hid);
                             }
                         }
@@ -4671,6 +4863,24 @@ impl Node {
                 let silence = now.saturating_duration_since(heard);
                 let since_frame = now.saturating_duration_since(p.last_received);
                 if silence >= max_silence() {
+                    let ping = match p.pending_ping {
+                        Some(at) => format!(
+                            "ping unanswered for {} s",
+                            now.saturating_duration_since(at).as_secs()
+                        ),
+                        None => "no ping pending".to_string(),
+                    };
+                    report_peer_drop(
+                        &self.stats,
+                        p,
+                        DropReason::Silent,
+                        &format!(
+                            "for {} s (last frame {} s ago, {ping}, {} MiB queued)",
+                            silence.as_secs(),
+                            since_frame.as_secs(),
+                            mib(p.writer.queued_bytes())
+                        ),
+                    );
                     dead.push(*id);
                 } else if !p.handshaked
                     && now.saturating_duration_since(p.connected_at)
@@ -4684,6 +4894,20 @@ impl Node {
                     // inbound slot must not stay squatted by a connection that
                     // only fidgets. See HANDSHAKE_TIMEOUT, and
                     // HANDSHAKE_TIMEOUT_ENTRY for the entry points we dial.
+                    let missing = if p.version_received {
+                        "its verack"
+                    } else {
+                        "its version"
+                    };
+                    report_peer_drop(
+                        &self.stats,
+                        p,
+                        DropReason::Handshake,
+                        &format!(
+                            "after {} s ({missing} was not received)",
+                            now.saturating_duration_since(p.connected_at).as_secs()
+                        ),
+                    );
                     dead.push(*id);
                 } else if since_frame >= ping_after()
                     && p.pending_ping.map_or(true, |at| {
@@ -5148,7 +5372,9 @@ impl Node {
                 Ok(n) => n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if let Some(t) = frame_started {
-                        if frame_too_slow(rx.now().saturating_duration_since(t), buffer.len()) {
+                        let age = rx.now().saturating_duration_since(t);
+                        if frame_too_slow(age, buffer.len()) {
+                            self.report_slow_frame(id, &buffer, age);
                             return false;
                         }
                     }
@@ -5165,7 +5391,7 @@ impl Node {
             buffer.extend_from_slice(&chunk[..n]);
 
             if buffer.len() > MAX_PAYLOAD + HEADER_LEN {
-                self.penalize(id, MISCONDUCT_MALFORMED * 10);
+                self.drop_for_frame(id, MISCONDUCT_MALFORMED * 10, "frame beyond the largest");
                 return false;
             }
 
@@ -5187,11 +5413,19 @@ impl Node {
                                 .is_some_and(|p| p.handshaked)
                         };
                         if !frames.take(Instant::now(), handshaked) {
-                            self.penalize(id, MISCONDUCT_MALFORMED);
+                            self.drop_for_frame(
+                                id,
+                                MISCONDUCT_MALFORMED,
+                                "frames beyond its budget",
+                            );
                             return false;
                         }
                         if msg.carries_policy_output() && self.policy_is_malformed_from(id, &msg) {
-                            self.penalize(id, MISCONDUCT_MALFORMED);
+                            self.drop_for_frame(
+                                id,
+                                MISCONDUCT_MALFORMED,
+                                "malformed policy output",
+                            );
                             return false;
                         }
                         if matches!(msg, Message::Channel(_)) {
@@ -5203,8 +5437,9 @@ impl Node {
                         rx.busy.store(false, Ordering::Relaxed);
                     }
                     Err(WireError::Incomplete) => break,
-                    Err(_) => {
-                        self.penalize(id, MISCONDUCT_MALFORMED);
+                    Err(e) => {
+                        let last = format!("unreadable frame ({e:?})");
+                        self.drop_for_frame(id, MISCONDUCT_MALFORMED, &last);
                         // Lost framing cannot be recovered: we disconnect.
                         return false;
                     }
@@ -5230,11 +5465,38 @@ impl Node {
                     // A frame that has been arriving for longer than the
                     // silence limit must keep a sane pace: see
                     // MIN_FRAME_RATE.
-                    if frame_too_slow(now.saturating_duration_since(t), buffer.len()) {
+                    let age = now.saturating_duration_since(t);
+                    if frame_too_slow(age, buffer.len()) {
+                        self.report_slow_frame(id, &buffer, age);
                         return false;
                     }
                 }
             }
+        }
+    }
+
+    /// Says that peer `id` is let go for a frame below [`MIN_FRAME_RATE`]:
+    /// what came of it, out of how much, in how long.
+    fn report_slow_frame(&self, id: u64, buffer: &[u8], age: Duration) {
+        let whole = buffer
+            .get(16..20)
+            .map(|l| HEADER_LEN + u32::from_le_bytes([l[0], l[1], l[2], l[3]]) as usize);
+        let detail = match whole {
+            Some(whole) => format!(
+                "({} of {} MiB in {} s)",
+                mib(buffer.len()),
+                mib(whole),
+                age.as_secs()
+            ),
+            None => format!(
+                "({} bytes of a frame header in {} s)",
+                buffer.len(),
+                age.as_secs()
+            ),
+        };
+        let g = self.shared.lock().unwrap();
+        if let Some(p) = g.peers.get(&id) {
+            report_peer_drop(&self.stats, p, DropReason::SlowFrame, &detail);
         }
     }
 
@@ -5350,18 +5612,35 @@ impl Node {
         }
     }
 
-    /// Adds `points` to the peer's score. Returns whether the peer may stay:
-    /// `false` once its score reaches [`BAN_THRESHOLD`].
-    fn penalize(&self, id: u64, points: u32) -> bool {
+    /// Adds `points` to the peer's score, for `last`. Returns whether the
+    /// peer may stay: `false` once its score reaches [`BAN_THRESHOLD`], said
+    /// in the log ([`report_drop`]).
+    fn penalize(&self, id: u64, points: u32, last: &str) -> bool {
         let mut g = self.shared.lock().unwrap();
         if let Some(p) = g.peers.get_mut(&id) {
             p.ban_score = p.ban_score.saturating_add(points);
             if p.ban_score >= BAN_THRESHOLD {
-                self.stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                report_banned(&self.stats, p, last);
                 return false;
             }
         }
         true
+    }
+
+    /// The read loop lets peer `id` go for a frame it cannot take: `points`
+    /// added for `last`, and the disconnect said whatever the score.
+    fn drop_for_frame(&self, id: u64, points: u32, last: &str) {
+        if self.penalize(id, points, last) {
+            let g = self.shared.lock().unwrap();
+            if let Some(p) = g.peers.get(&id) {
+                report_peer_drop(
+                    &self.stats,
+                    p,
+                    DropReason::Misconduct,
+                    &format!("(score {}; last: {last})", p.ban_score),
+                );
+            }
+        }
     }
 
     /// Verifies the proof of work of a received header **without** holding the
@@ -5896,7 +6175,7 @@ impl Node {
                     if let Some(p) = g.peers.get_mut(&id) {
                         p.ban_score = p.ban_score.saturating_add(MISCONDUCT_UNREQUESTED_HEADERS);
                         if p.ban_score >= BAN_THRESHOLD {
-                            self.stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                            report_banned(&self.stats, p, "headers nobody asked for");
                             drop_peer = true;
                         }
                     }
@@ -6367,7 +6646,11 @@ impl Node {
                             if let Some(p) = g.peers.get_mut(&id) {
                                 p.ban_score = p.ban_score.saturating_add(MISCONDUCT_CMPCT_REJECTED);
                                 if p.ban_score >= BAN_THRESHOLD {
-                                    self.stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                                    report_banned(
+                                        &self.stats,
+                                        p,
+                                        "compact announcements beyond its budget",
+                                    );
                                     drop_peer = true;
                                 }
                             }
@@ -6603,7 +6886,7 @@ impl Node {
                             if let Some(p) = g.peers.get_mut(&id) {
                                 p.ban_score = p.ban_score.saturating_add(MISCONDUCT_MALFORMED);
                                 if p.ban_score >= BAN_THRESHOLD {
-                                    self.stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                                    report_banned(&self.stats, p, "transactions beyond its budget");
                                     drop_peer = true;
                                 }
                             }
@@ -6751,7 +7034,7 @@ impl Node {
                                     if let Some(p) = g.peers.get_mut(&id) {
                                         p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BAD_TX);
                                         if p.ban_score >= BAN_THRESHOLD {
-                                            self.stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                                            report_banned(&self.stats, p, "invalid transaction");
                                             drop_peer = true;
                                         }
                                     }
@@ -7180,13 +7463,16 @@ impl Node {
         // peer's own was enough to drop the link, and the reestablish that
         // followed each reconnection crossed again, so the link fell at every
         // reconnection (D14).
-        if channel_penalty > 0 && !self.penalize(id, channel_penalty) {
+        if channel_penalty > 0 && !self.penalize(id, channel_penalty, "unsolicited channel message")
+        {
             drop_peer = true;
         }
         if let Some((bytes, link)) = channel_in {
             if let Some(sink) = self.channel_sink() {
                 let outcome = sink.deliver(id, &link, &bytes);
-                if outcome.penalize > 0 && !self.penalize(id, outcome.penalize) {
+                if outcome.penalize > 0
+                    && !self.penalize(id, outcome.penalize, "channel misconduct")
+                {
                     drop_peer = true;
                 }
                 for payload in outcome.replies {
@@ -7214,7 +7500,7 @@ impl Node {
         if let Some(r) = reach_in {
             match self.accept_reach(*r, Some(id)) {
                 ReachVerdict::Forged => {
-                    if !self.penalize(id, MISCONDUCT_MALFORMED) {
+                    if !self.penalize(id, MISCONDUCT_MALFORMED, "forged reach announcement") {
                         drop_peer = true;
                     }
                 }
@@ -7460,7 +7746,7 @@ impl Node {
                     if let Some(p) = g.peers.get_mut(&id) {
                         p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BAD_BLOCK);
                         if p.ban_score >= BAN_THRESHOLD {
-                            stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                            report_banned(stats, p, "invalid block");
                             drop_peer = true;
                         }
                     }
@@ -7530,7 +7816,7 @@ impl Node {
                     if let Some(p) = g.peers.get_mut(&id) {
                         p.ban_score = p.ban_score.saturating_add(MISCONDUCT_CMPCT_REJECTED);
                         if p.ban_score >= BAN_THRESHOLD {
-                            stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                            report_banned(stats, p, "malformed compact block");
                             drop_peer = true;
                         }
                     }
@@ -7770,7 +8056,7 @@ impl Node {
                 if let Some(p) = g.peers.get_mut(&source) {
                     p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BAD_BLOCK);
                     if p.ban_score >= BAN_THRESHOLD {
-                        stats.peers_banned.fetch_add(1, Ordering::Relaxed);
+                        report_banned(stats, p, "invalid block");
                         return false;
                     }
                 }
@@ -8876,6 +9162,90 @@ mod tests {
             "a slow frame above the floor was dropped"
         );
         a.shutdown();
+    }
+
+    /// A disconnect is said with who, which way, why, and the numbers.
+    #[test]
+    fn a_drop_is_reported_with_its_reason() {
+        let a: SocketAddr = "203.0.113.7:21121".parse().unwrap();
+        assert_eq!(
+            drop_line(
+                a,
+                true,
+                6,
+                DropReason::Silent,
+                "for 104 s (last frame 104 s ago, ping unanswered for 59 s, 3.9 MiB queued)"
+            ),
+            "  peer 203.0.113.7:21121 (outbound, protocol 6) disconnected: silent for 104 s \
+             (last frame 104 s ago, ping unanswered for 59 s, 3.9 MiB queued)"
+        );
+        assert_eq!(
+            drop_line(
+                a,
+                false,
+                0,
+                DropReason::Handshake,
+                "after 30 s (its version was not received)"
+            ),
+            "  peer 203.0.113.7:21121 (inbound, protocol not yet known) disconnected: \
+             handshake not finished after 30 s (its version was not received)"
+        );
+        assert!(
+            drop_line(a, true, 6, DropReason::Withholding, "(score 100)")
+                .ends_with("disconnected: withholding (score 100)")
+        );
+        assert!(
+            drop_line(a, true, 6, DropReason::Misconduct, "(score 100; last: x)")
+                .ends_with("disconnected: misconduct (score 100; last: x)")
+        );
+        assert!(drop_line(
+            a,
+            true,
+            6,
+            DropReason::SlowFrame,
+            "(1.2 of 1.9 MiB in 612 s)"
+        )
+        .ends_with("disconnected: frame too slow (1.2 of 1.9 MiB in 612 s)"));
+        assert_eq!(mib(4_089_446), "3.9");
+
+        // A silent peer dropped by the maintenance is counted under its
+        // reason.
+        let n = node();
+        let addr = n.listen("127.0.0.1:0").expect("listen");
+        let (_s, _id) = introduced_peer(&n, addr);
+        age_last_frames(&n);
+        assert_eq!(n.maintain_peers(), 1);
+        assert_eq!(n.stats.drops_silent.load(Ordering::Relaxed), 1);
+        assert_eq!(n.stats.drops_misconduct.load(Ordering::Relaxed), 0);
+        n.shutdown();
+    }
+
+    /// At most `DROP_REPORTS_PER_MINUTE` lines a minute; the next one says
+    /// how many were not written.
+    #[test]
+    fn reports_are_limited_per_minute() {
+        let mut r = [DropReports::new(), DropReports::new()];
+        let t = 1_800_000_000;
+        let written = (0..25)
+            .filter(|_| admit_report(&mut r, true, t).is_some())
+            .count();
+        assert_eq!(written, DROP_REPORTS_PER_MINUTE as usize);
+        assert_eq!(admit_report(&mut r, true, t + 59), None);
+        assert_eq!(admit_report(&mut r, true, t + 60), Some(16), "the count");
+        assert_eq!(admit_report(&mut r, true, t + 61), Some(0));
+    }
+
+    /// A flood of inbound disconnects does not hide the loss of an outbound
+    /// peer.
+    #[test]
+    fn an_inbound_flood_does_not_hide_an_outbound_drop() {
+        let mut r = [DropReports::new(), DropReports::new()];
+        let t = 1_800_000_000;
+        for _ in 0..1000 {
+            admit_report(&mut r, false, t);
+        }
+        assert_eq!(admit_report(&mut r, false, t), None);
+        assert_eq!(admit_report(&mut r, true, t), Some(0));
     }
 
     /// The test that proves phase 4 works.
@@ -12111,7 +12481,7 @@ mod tests_hardening {
             .get_mut(&7)
             .unwrap()
             .ban_score = u32::MAX - 1;
-        assert!(!a.penalize(7, MISCONDUCT_BAD_BLOCK));
+        assert!(!a.penalize(7, MISCONDUCT_BAD_BLOCK, "invalid block"));
         assert_eq!(a.shared.lock().unwrap().peers[&7].ban_score, u32::MAX);
     }
 
