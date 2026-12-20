@@ -161,7 +161,7 @@ fn a_node_dialing_at_startup_announces_the_channel_capability() {
         ],
     );
     let start = Instant::now();
-    while rpc(rpc_x, "getinfo").is_none() {
+    while !rpc(rpc_x, "getinfo").is_some_and(|r| r.contains("\"result\"")) {
         assert!(
             start.elapsed() < Duration::from_secs(60),
             "the first node does not start"
@@ -268,7 +268,7 @@ fn a_testnet_wallet_node_runs_channels_and_waits_for_the_activation() {
             .expect("launching the node"),
     );
     let start = Instant::now();
-    while rpc(port, "getinfo").is_none() {
+    while !rpc(port, "getinfo").is_some_and(|r| r.contains("\"result\"")) {
         assert!(
             start.elapsed() < Duration::from_secs(60),
             "the node does not start"

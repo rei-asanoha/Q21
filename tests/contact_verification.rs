@@ -229,7 +229,9 @@ fn two_wallets_read_the_same_words_and_verify_each_other() {
             format!("127.0.0.1:{rpc_x}"),
         ],
     );
-    wait("the first node", 60, || rpc(rpc_x, "getinfo", "{}"));
+    wait("the first node", 60, || {
+        rpc(rpc_x, "getinfo", "{}").filter(|r| r.get("result").is_some())
+    });
     let _y = launch(
         &dy,
         &passphrase,
