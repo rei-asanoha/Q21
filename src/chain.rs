@@ -575,6 +575,9 @@ pub struct Chain {
     /// Weight of the bodies in memory, in encoded bytes: see
     /// [`BODY_BUDGET_BYTES`].
     body_bytes: usize,
+    /// The byte bound of the bodies in memory: [`BODY_BUDGET_BYTES`] unless
+    /// the operator set another one (see [`Self::set_body_budget`]).
+    body_budget: usize,
     /// Side bodies taken by [`Self::submit`], oldest first, with their
     /// weight: see [`SIDE_BODY_BUDGET_BYTES`].
     side_bodies: VecDeque<(Hash256, usize)>,
@@ -732,6 +735,7 @@ impl Chain {
             blocks,
             body_order,
             body_bytes,
+            body_budget: BODY_BUDGET_BYTES,
             side_bodies: VecDeque::new(),
             side_bytes: 0,
             source: None,
@@ -1264,6 +1268,7 @@ impl Chain {
                 blocks: HashMap::new(),
                 body_order: VecDeque::new(),
                 body_bytes: 0,
+                body_budget: BODY_BUDGET_BYTES,
                 side_bodies: VecDeque::new(),
                 side_bytes: 0,
                 source: None,
@@ -1340,7 +1345,7 @@ impl Chain {
     /// Records a body and prunes the oldest ones.
     ///
     /// Two bounds, the first one reached wins: [`BODY_WINDOW`] in blocks,
-    /// [`BODY_BUDGET_BYTES`] in bytes. Bodies leave from oldest to most recent;
+    /// [`BODY_BUDGET_BYTES`] (or [`Self::set_body_budget`]) in bytes. Bodies leave from oldest to most recent;
     /// the body just stored is therefore the last to leave, which guarantees
     /// that a side branch being evaluated keeps its body for the duration of
     /// the reorg.
@@ -1363,7 +1368,26 @@ impl Chain {
                     .saturating_add(weight);
             }
         }
-        self.prune_bodies(BODY_WINDOW, BODY_BUDGET_BYTES);
+        self.prune_bodies(BODY_WINDOW, self.body_budget);
+    }
+
+    /// The smallest byte bound [`Self::set_body_budget`] accepts: two blocks
+    /// of the maximum size, so that the block being connected and its parent
+    /// always fit.
+    pub const MIN_BODY_BUDGET: usize = 2 * MAX_BLOCK_SIZE;
+
+    /// Sets the byte bound of the bodies kept in memory (the node option
+    /// `--block-memory`), at least [`Self::MIN_BODY_BUDGET`], and prunes at
+    /// once down to it. Memory only: the block file keeps every body, and
+    /// [`Self::block_by_id`] reads an evicted one back from it.
+    pub fn set_body_budget(&mut self, bytes: usize) {
+        self.body_budget = bytes.max(Self::MIN_BODY_BUDGET);
+        self.prune_bodies(BODY_WINDOW, self.body_budget);
+    }
+
+    /// The byte bound of the bodies kept in memory.
+    pub fn body_budget(&self) -> usize {
+        self.body_budget
     }
 
     /// Evicts the oldest bodies as long as either bound is exceeded. Separate
@@ -3271,6 +3295,55 @@ mod tests {
         // provider, or reported as absent, never invented.
         assert_eq!(c.height(), 30);
         assert!(c.block_by_id(&c.active[5]).is_none());
+    }
+
+    /// The operator's bound (`--block-memory`) is the one blocks are kept
+    /// under, never below two blocks of the maximum size, and a body it
+    /// evicts is still read back from the block file.
+    #[test]
+    fn the_body_budget_can_be_set() {
+        let mut c = new_chain();
+        c.set_body_budget(0);
+        assert_eq!(c.body_budget(), Chain::MIN_BODY_BUDGET);
+        c.set_body_budget(64 * 1024 * 1024);
+        assert_eq!(c.body_budget(), 64 * 1024 * 1024);
+
+        mine(&mut c, 22);
+        assert_eq!(c.bodies_in_memory(), 23, "nothing evicted yet");
+        c.set_body_source(std::sync::Arc::new(BodiesInMemory(c.blocks.clone())));
+        // Below the minimum the setter allows: small regtest blocks would
+        // need megabytes of them to reach it.
+        let genesis_weight = c.blocks[&c.active[0]].encode().len();
+        let last_five: usize = (18..=22)
+            .map(|h| c.blocks[&c.active[h]].encode().len())
+            .sum();
+        c.body_budget = genesis_weight + last_five + last_five / 5 * 2;
+        mine(&mut c, 1);
+
+        assert!(
+            c.body_bytes_in_memory() <= c.body_budget,
+            "{} bytes in memory for a budget of {}",
+            c.body_bytes_in_memory(),
+            c.body_budget
+        );
+        assert!(c.bodies_in_memory() <= 9, "{}", c.bodies_in_memory());
+        assert!(c.blocks.contains_key(&c.active[23]), "the newest stays");
+        for h in 1..=10 {
+            assert!(!c.blocks.contains_key(&c.active[h]), "body {h} left");
+            let id = c.active[h];
+            let back = c.block_by_id(&id).expect("read back from the source");
+            assert_eq!(back.header.block_id(), id);
+        }
+    }
+
+    /// A guard against a silent return to a gigabyte of bodies per node: the
+    /// default must fit a small server or a wallet's machine.
+    #[test]
+    fn the_default_budget_fits_a_small_server() {
+        let c = new_chain();
+        assert_eq!(c.body_budget(), BODY_BUDGET_BYTES);
+        assert!(c.body_budget() <= 256 * 1024 * 1024);
+        assert!(c.body_budget() >= Chain::MIN_BODY_BUDGET);
     }
 
     #[test]

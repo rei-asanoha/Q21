@@ -571,13 +571,23 @@ pub const BODY_WINDOW: usize = MAX_REORG_DEPTH as usize + 288;
 /// bodies leave memory, even if they are within the block window; the disk
 /// keeps them, and [`Chain::block_by_id`] reads them back from it. With
 /// ordinary blocks, the block window bites first; with full blocks, this one
-/// does, at 256 blocks.
+/// does.
 ///
-/// One gigabyte: half of a miner's proof of work table, and enough to keep
-/// eight hours of full blocks in memory.
+/// 128 MiB: 68 full blocks of 1.86 MiB, 32 of the maximum 4 MiB. This is
+/// only a cache: every accepted block is written to the block file as it is
+/// accepted, and anything older is read back from it in a few milliseconds.
+/// Peers at the tip ask for the last few blocks, ordinary reorganizations are
+/// a few blocks deep and uncles at most [`MAX_UNCLE_AGE`]. It was one
+/// gigabyte until 0.6.4: in a test of full blocks for a day, each node held
+/// about 1.4 GiB, and two nodes of the same machine died for want of memory;
+/// a server held under a memory limit of 1.5 GiB was slowed down by the
+/// kernel at every allocation. The node option `--block-memory` sets another
+/// value for one node (see [`Chain::set_body_budget`]). No consensus rule
+/// reads this constant.
 ///
 /// [`Chain::block_by_id`]: crate::chain::Chain::block_by_id
-pub const BODY_BUDGET_BYTES: usize = 1024 * 1024 * 1024;
+/// [`Chain::set_body_budget`]: crate::chain::Chain::set_body_budget
+pub const BODY_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 /// Share of the subsidy paid to the miner of an uncle, in percent.
 ///

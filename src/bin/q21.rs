@@ -145,6 +145,10 @@ COMMANDS
                              --peers <n>          target outbound connections
                                                   (default: 8, all from distinct
                                                   network groups)
+                             --block-memory <MiB> recent block bodies kept in
+                                                  memory, 16 to 4096 (default:
+                                                  128). The block file keeps
+                                                  them all; see SERVER.md
     pow [regtest|testnet|mainnet]
                             Proof-of-work benchmark.
                             `mainnet` builds the real 2 GiB table and
@@ -2374,6 +2378,28 @@ fn write_taken_snapshot(datadir: &Path, i: &q21_core::state::Snapshot) -> Result
         eprintln!("warning: snapshot not written: {e}");
     }
     written
+}
+
+/// Bounds of the node option `--block-memory`, in MiB. The lower one keeps
+/// a few full blocks (and is above `Chain::MIN_BODY_BUDGET`), the upper one
+/// is four times the 1 GiB that 0.6.4 kept.
+const BLOCK_MEMORY_MIN_MIB: usize = 16;
+const BLOCK_MEMORY_MAX_MIB: usize = 4096;
+
+/// Reads the value of `--block-memory`: an integer number of MiB within
+/// [`BLOCK_MEMORY_MIN_MIB`, `BLOCK_MEMORY_MAX_MIB`].
+fn parse_block_memory(text: &str) -> Result<usize, String> {
+    text.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|m| (BLOCK_MEMORY_MIN_MIB..=BLOCK_MEMORY_MAX_MIB).contains(m))
+        .ok_or_else(|| {
+            format!(
+                "--block-memory: a number of MiB from {BLOCK_MEMORY_MIN_MIB} to \
+                 {BLOCK_MEMORY_MAX_MIB} (default {})",
+                q21_core::consensus::BODY_BUDGET_BYTES / (1024 * 1024)
+            )
+        })
 }
 
 fn load_state(datadir: &Path) -> Result<DiskState, String> {
@@ -4950,6 +4976,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     let mut onion_arg: Option<String> = None;
     let mut assume_commitment: Option<String> = None;
     let mut assume_tip: Option<String> = None;
+    let mut block_memory: Option<usize> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -5042,6 +5069,13 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             }
             "--peers" if i + 1 < args.len() => {
                 target_peers = args[i + 1].parse().unwrap_or(8);
+                i += 2;
+            }
+            // The byte bound of the block bodies kept in memory. A refusal
+            // rather than a guess: a typo must not leave a small machine
+            // with the bound of a large one.
+            "--block-memory" if i + 1 < args.len() => {
+                block_memory = Some(parse_block_memory(&args[i + 1])?);
                 i += 2;
             }
             // The address index is paid for in disk space and in writes at
@@ -5177,6 +5211,12 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     }
     let network = state.chain.network;
     let start_height = state.chain.height();
+    if let Some(mib) = block_memory {
+        state.chain.set_body_budget(mib * 1024 * 1024);
+        if mib * 1024 * 1024 != q21_core::consensus::BODY_BUDGET_BYTES {
+            println!("  block memory: {mib} MiB of recent block bodies kept in memory");
+        }
+    }
     state.chain.set_mining_threads(threads);
     let effective_threads = state.chain.mining_threads();
     let last_tip = state.last_tip;
@@ -8541,6 +8581,21 @@ fn dial_missing(
 #[cfg(test)]
 mod tests {
     use super::{MiningGate, MINING_WAIT_FOR_PEER, MINING_WAIT_FOR_PROGRESS};
+
+    /// `--block-memory`: MiB from 16 to 4096, anything else refused; the
+    /// default, without the option, is the library's bound.
+    #[test]
+    fn the_block_memory_option_is_bounded() {
+        use super::parse_block_memory;
+        assert_eq!(parse_block_memory("16"), Ok(16));
+        assert_eq!(parse_block_memory("128"), Ok(128));
+        assert_eq!(parse_block_memory("4096"), Ok(4096));
+        for bad in ["0", "15", "4097", "-1", "", "64M", "1.5"] {
+            let e = parse_block_memory(bad).expect_err(bad);
+            assert!(e.contains("16 to 4096"), "{e}");
+        }
+        assert_eq!(q21_core::consensus::BODY_BUDGET_BYTES, 128 * 1024 * 1024);
+    }
 
     /// A new directory records that it is catching up, and a restart keeps
     /// it so; a bound one stays bound. On testnet a chain below the last
