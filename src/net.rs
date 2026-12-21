@@ -2547,6 +2547,13 @@ struct Peer {
     /// This peer's last batch of headers was full: it has more, to be
     /// requested again once the queue and the bodies in flight are drained.
     more_expected: bool,
+    /// This peer announced a block we skipped while catching up from it:
+    /// headers are owed for it, asked once the queue and the bodies in
+    /// flight are drained. Cleared only when that request goes out: a short
+    /// final batch answering an earlier request, which clears
+    /// `more_expected`, must not clear it too, or the node said it was
+    /// synced, behind, until the next announcement.
+    headers_owed: bool,
     /// Instant of the last frame received from this peer.
     ///
     /// # The defect this field fixes
@@ -2839,9 +2846,16 @@ impl Peer {
         // charged with headers nobody asked for.
         let drained =
             self.bodies_to_request.is_empty() && self.requested_bodies.is_empty() && late == 0;
-        let has_more = self.more_expected || (after_progress && self.start_height > chain.height());
-        if drained && has_more {
+        let has_more = self.more_expected
+            || self.headers_owed
+            || (after_progress && self.start_height > chain.height());
+        // Not while a request is outstanding, unless it waited past
+        // HEADERS_ANSWER_WAIT: one more would bring a reply beyond the
+        // MAX_EXPECTED_HEADERS expected, and an honest peer charged with
+        // headers nobody asked for. The marks stay for the next call.
+        if drained && has_more && self.may_ask_headers(now) {
             self.more_expected = false;
+            self.headers_owed = false;
             outgoing.push(Outgoing {
                 peer: id,
                 message: Message::GetHeaders {
@@ -5448,6 +5462,7 @@ impl Node {
                     requested_bodies: HashMap::new(),
                     bodies_to_request: VecDeque::new(),
                     more_expected: false,
+                    headers_owed: false,
                     version_received: false,
                     version_sent: outbound,
                     handshaked: false,
@@ -6533,8 +6548,15 @@ impl Node {
                         }
                     }
                     if skipped {
-                        if let Some(p) = g.peers.get_mut(&id) {
-                            p.more_expected = true;
+                        let Shared {
+                            ref chain,
+                            ref mut peers,
+                            ..
+                        } = *g;
+                        if let Some(p) = peers.get_mut(&id) {
+                            p.headers_owed = true;
+                            // Asked at once if nothing is left to fetch.
+                            p.continue_sync(id, chain, &mut outgoing, Instant::now(), false);
                         }
                     }
                     // Only what the peer's budget can pay for is requested
@@ -9688,6 +9710,7 @@ mod tests {
                 requested_bodies: HashMap::new(),
                 bodies_to_request: VecDeque::new(),
                 more_expected: false,
+                headers_owed: false,
                 version_received: false,
                 version_sent: outbound,
                 handshaked: false,
@@ -11192,6 +11215,7 @@ mod tests_hardening {
                 requested_bodies: HashMap::new(),
                 bodies_to_request: VecDeque::new(),
                 more_expected: false,
+                headers_owed: false,
                 version_received: true,
                 version_sent: true,
                 handshaked: true,
@@ -13266,7 +13290,9 @@ mod tests_hardening {
             let p = &g.peers[&7];
             assert!(p.requested_bodies.is_empty(), "an orphan asked for");
             assert!(p.bodies_to_request.is_empty(), "an orphan queued");
-            assert!(p.more_expected, "no batch of headers asked for it");
+            // Nothing else to fetch: the headers for it are asked at once.
+            assert_eq!(p.expected_headers, 1, "no batch of headers asked for it");
+            assert!(!p.headers_owed);
         }
         b.shared
             .lock()
@@ -13279,6 +13305,85 @@ mod tests_hardening {
         assert!(b.shared.lock().unwrap().peers[&7]
             .requested_bodies
             .contains_key(&tip));
+    }
+
+    /// The headers owed for an announcement skipped while a request was
+    /// outstanding survive its reply, a short final batch: they are asked
+    /// once that batch is in. Before, the reply cleared the mark, and the
+    /// node said it was synced, behind, until the next announcement.
+    #[test]
+    fn an_announcement_during_the_last_batch_is_asked_after_it() {
+        let (a, b) = node_pair();
+        let _p = established_peer(&b, 7);
+        crate::net::tests_util::mine_locally(&a, 3);
+        let blocks: Vec<Block> = (1..=3)
+            .map(|h| a.with_chain(|c| c.block_at(h).unwrap()))
+            .collect();
+        {
+            let mut g = b.shared.lock().unwrap();
+            let p = g.peers.get_mut(&7).unwrap();
+            p.start_height = 1_000;
+            // Our request for headers, outstanding.
+            p.note_sent(
+                &Message::GetHeaders {
+                    locator: Vec::new(),
+                    stop: Hash256::ZERO,
+                },
+                Instant::now(),
+            );
+        }
+        // A block announced meanwhile, far above us.
+        assert!(b.handle(
+            7,
+            Message::Inv(vec![InvItem {
+                kind: InvKind::CompactBlock,
+                hash: Hash256([9u8; 32]),
+            }])
+        ));
+        assert_eq!(b.shared.lock().unwrap().peers[&7].expected_headers, 1);
+        // The reply: the last three blocks it had when it answered.
+        let headers = blocks.iter().map(|b| b.header).collect();
+        assert!(b.handle(7, Message::Headers(headers)));
+        for blk in blocks {
+            assert!(b.handle(7, Message::Block(Box::new(blk))));
+        }
+        assert_eq!(b.height(), 3);
+        let g = b.shared.lock().unwrap();
+        assert_eq!(
+            g.peers[&7].expected_headers, 1,
+            "the headers owed for the announcement were never asked"
+        );
+    }
+
+    /// A second call while a request for headers is outstanding sends no
+    /// other: its reply would come beyond those expected, and an honest
+    /// peer would be charged with headers nobody asked for.
+    #[test]
+    fn no_second_request_for_headers_while_one_is_outstanding() {
+        let (_a, b) = node_pair();
+        let _p = established_peer(&b, 7);
+        let mut g = b.shared.lock().unwrap();
+        let Shared {
+            ref chain,
+            ref mut peers,
+            ..
+        } = *g;
+        let p = peers.get_mut(&7).unwrap();
+        p.more_expected = true;
+        let asks = |out: &[Outgoing]| {
+            out.iter()
+                .filter(|o| matches!(o.message, Message::GetHeaders { .. }))
+                .count()
+        };
+        let mut out = Vec::new();
+        p.continue_sync(7, chain, &mut out, Instant::now(), false);
+        assert_eq!(asks(&out), 1);
+        p.note_sent(&out[0].message, Instant::now());
+        p.headers_owed = true;
+        let mut out = Vec::new();
+        p.continue_sync(7, chain, &mut out, Instant::now(), true);
+        assert_eq!(asks(&out), 0, "a second request while one is outstanding");
+        assert!(p.headers_owed, "the mark was lost");
     }
 
     /// A body asked from two peers and brought by one is still a delivery
@@ -13685,6 +13790,7 @@ mod tests_handler_fuzz {
                 requested_bodies: HashMap::new(),
                 bodies_to_request: VecDeque::new(),
                 more_expected: false,
+                headers_owed: false,
                 version_received: established,
                 version_sent: established || outbound,
                 handshaked: established,
@@ -14556,6 +14662,7 @@ mod tests_handler_review {
                 requested_bodies: HashMap::new(),
                 bodies_to_request: VecDeque::new(),
                 more_expected: false,
+                headers_owed: false,
                 version_received: false,
                 version_sent: false,
                 handshaked: false,
