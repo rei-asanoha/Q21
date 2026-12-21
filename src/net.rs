@@ -112,6 +112,31 @@ pub const MAX_BODY_OVERDUE_ROUNDS: u8 = 3;
 /// the next one to go out.
 pub const MAX_BODIES_IN_FLIGHT: usize = 16;
 
+/// Bodies remembered per peer as asked from it and not yet received from it
+/// (`Peer::late_bodies`): its sixteen in flight, and as many that another
+/// peer brought first and that it may still be sending.
+pub const LATE_BODIES_MAX: usize = 2 * MAX_BODIES_IN_FLIGHT;
+
+/// Remembers `h`, asked from a peer, among its late bodies: past
+/// [`LATE_BODIES_MAX`], a body we already have is forgotten first, so that
+/// one still to come is recognized when it arrives.
+fn remember_late(late: &mut VecDeque<Hash256>, h: Hash256, chain: &Chain) {
+    if late.contains(&h) {
+        return;
+    }
+    if late.len() >= LATE_BODIES_MAX {
+        match late.iter().position(|l| chain.has_block(l)) {
+            Some(i) => {
+                late.remove(i);
+            }
+            None => {
+                late.pop_front();
+            }
+        }
+    }
+    late.push_back(h);
+}
+
 /// Block bodies a peer can leave us to request, while waiting for an
 /// in-flight slot to free up.
 ///
@@ -2547,9 +2572,11 @@ struct Peer {
     /// asked elsewhere, resets it: a slow link delivers late, a withholder
     /// never. Charged at [`MAX_BODY_OVERDUE_ROUNDS`].
     body_overdue_rounds: u8,
-    /// Bodies that went overdue from this peer, most recent last: one of them
-    /// arriving late still shows the peer delivers. Bounded by
-    /// [`MAX_BODIES_IN_FLIGHT`].
+    /// Bodies asked from this peer that went overdue, or that another peer
+    /// brought first, most recent last: one of them arriving late still shows
+    /// the peer delivers, and a frame carrying one is a body in transit. Those
+    /// we do not have yet keep their in-flight slot (see
+    /// [`Peer::continue_sync`]). Bounded by [`LATE_BODIES_MAX`].
     late_bodies: VecDeque<Hash256>,
     /// Instant of the last `Ping` sent that has gone unanswered.
     pending_ping: Option<Instant>,
@@ -2721,8 +2748,32 @@ impl Peer {
         // and sixteen large blocks in one request would have left the last
         // ones unserved, then waited for the body deadline.
         let catching_up = self.start_height > chain.height() + MAX_BODIES_IN_FLIGHT as u64;
+        // A body gone past its deadline still holds its slot until it
+        // arrives or we have it from elsewhere: a slow peer is still sending
+        // it. Freed at the deadline, as up to 0.6.4, the slot was refilled
+        // from the same peer, and a link delivering one full block every two
+        // minutes got sixteen more requests at every deadline; the list of
+        // late bodies then forgot those it was still sending, their arrival
+        // counted as no delivery, and both entry points of a home hub were
+        // dropped as withholding while they delivered (lab bench of 0.6.5,
+        // a link of 16 KiB a second).
+        //
+        // Only while the peer keeps delivering, within `body_transit_max()`:
+        // one that delivers nothing more frees its slots, its next requests
+        // go overdue, and it is charged as before. Otherwise a peer that sent
+        // one body and then nothing held every slot without a deadline, and
+        // a node with no other peer stalled for good.
+        let delivering = now.saturating_duration_since(self.last_delivered) < body_transit_max();
+        let late = if delivering {
+            self.late_bodies
+                .iter()
+                .filter(|h| !chain.has_block(h))
+                .count()
+        } else {
+            0
+        };
         let mut items = Vec::new();
-        while self.requested_bodies.len() < MAX_BODIES_IN_FLIGHT {
+        while self.requested_bodies.len() + late < MAX_BODIES_IN_FLIGHT {
             let Some(h) = self.bodies_to_request.pop_front() else {
                 break;
             };
@@ -2756,7 +2807,12 @@ impl Peer {
             }
             return;
         }
-        let drained = self.bodies_to_request.is_empty() && self.requested_bodies.is_empty();
+        // Late bodies still to come count as in flight here too: headers
+        // asked at every delivery while they came queued their answers
+        // behind them, past the replies we expect, and an honest peer was
+        // charged with headers nobody asked for.
+        let drained =
+            self.bodies_to_request.is_empty() && self.requested_bodies.is_empty() && late == 0;
         let has_more = self.more_expected || (after_progress && self.start_height > chain.height());
         if drained && has_more {
             self.more_expected = false;
@@ -4800,10 +4856,7 @@ impl Node {
                     if now.saturating_duration_since(*since) >= body_timeout() {
                         overdue += 1;
                         withheld.push(*h);
-                        if late.len() >= MAX_BODIES_IN_FLIGHT {
-                            late.pop_front();
-                        }
-                        late.push_back(*h);
+                        remember_late(late, *h, chain);
                         return false;
                     }
                     true
@@ -4881,6 +4934,14 @@ impl Node {
                     }
                 }
                 if let Some(id) = other {
+                    // Not a body it already has in flight: on a saturated
+                    // link a second copy only delays the first, and the
+                    // bodies it was asked for behind it.
+                    if let Some(p) = peers.get(&id) {
+                        withheld.retain(|h| {
+                            !p.requested_bodies.contains_key(h) && !p.late_bodies.contains(h)
+                        });
+                    }
                     // As a full block, and without noting it in flight: this
                     // peer announced none of these bodies, it must not be
                     // punished for not having them. Noted in flight, the
@@ -4889,18 +4950,20 @@ impl Node {
                     // thus disconnected an honest peer in two rounds. The
                     // number stays bounded: at most `MAX_BODIES_IN_FLIGHT` per
                     // withholder.
-                    to_rerequest.push(Outgoing {
-                        peer: id,
-                        message: Message::GetData(
-                            withheld
-                                .iter()
-                                .map(|h| InvItem {
-                                    kind: InvKind::Block,
-                                    hash: *h,
-                                })
-                                .collect(),
-                        ),
-                    });
+                    if !withheld.is_empty() {
+                        to_rerequest.push(Outgoing {
+                            peer: id,
+                            message: Message::GetData(
+                                withheld
+                                    .iter()
+                                    .map(|h| InvItem {
+                                        kind: InvKind::Block,
+                                        hash: *h,
+                                    })
+                                    .collect(),
+                            ),
+                        });
+                    }
                     if let Some(p) = peers.get_mut(&id) {
                         p.continue_sync(id, chain, &mut to_rerequest, now, false);
                     }
@@ -7978,6 +8041,24 @@ impl Node {
         }
         let height_before = g.chain.height();
         let result = g.chain.submit(b, unix_now());
+        // Asked from other peers too, it is no longer in flight from them, but
+        // they may still be sending it: what they send then is a delivery,
+        // not a frame for nothing. Two entry points sending the same blocks
+        // over slow links, the one a few seconds behind delivered only bodies
+        // the other had brought, was never credited, and was dropped as
+        // withholding (lab bench of 0.6.5).
+        if g.chain.has_block(&bid) {
+            let Shared {
+                ref chain,
+                ref mut peers,
+                ..
+            } = *g;
+            for (pid, p) in peers.iter_mut() {
+                if *pid != source && p.requested_bodies.remove(&bid).is_some() {
+                    remember_late(&mut p.late_bodies, bid, chain);
+                }
+            }
+        }
         if deep && matches!(result, Ok(Accept::SideBranch | Accept::Reorganized { .. })) {
             if let Some(p) = g.peers.get_mut(&source) {
                 p.deep_forks += 1;
@@ -12921,6 +13002,74 @@ mod tests_hardening {
             Some((MISCONDUCT_BODY_WITHHELD, 1)),
             "a body dripped for ever is no excuse"
         );
+    }
+
+    /// A body past its deadline keeps its in-flight slot while its peer keeps
+    /// delivering: a slow peer gets no more requests piled behind the ones it
+    /// is still sending. One that has delivered nothing for
+    /// `body_transit_max()` frees them, so that its next requests can go
+    /// overdue and be charged.
+    #[test]
+    fn late_bodies_keep_their_slots_while_their_peer_delivers() {
+        let (_a, b) = node_pair();
+        let _p = established_peer(&b, 7);
+        let mut g = b.shared.lock().unwrap();
+        let Shared {
+            ref chain,
+            ref mut peers,
+            ..
+        } = *g;
+        let p = peers.get_mut(&7).unwrap();
+        p.start_height = chain.height() + 1_000;
+        for i in 0..MAX_BODIES_IN_FLIGHT as u8 {
+            p.late_bodies.push_back(Hash256([100 + i; 32]));
+        }
+        p.bodies_to_request
+            .extend((0..20u8).map(|i| Hash256([i + 1; 32])));
+        p.last_delivered = Instant::now();
+        let mut out = Vec::new();
+        p.continue_sync(7, chain, &mut out, Instant::now(), true);
+        assert!(
+            out.is_empty(),
+            "{} requests piled on a slow peer",
+            out.len()
+        );
+        p.last_delivered = Instant::now() - body_transit_max() - Duration::from_secs(1);
+        p.continue_sync(7, chain, &mut out, Instant::now(), true);
+        assert_eq!(out.len(), MAX_BODIES_IN_FLIGHT, "slots held for ever");
+    }
+
+    /// A body asked from two peers and brought by one is still a delivery
+    /// when the other sends it, after a maintenance round: two entry points
+    /// sending the same blocks over slow links, the one a few seconds behind
+    /// was never credited, and was dropped as withholding.
+    #[test]
+    fn a_body_brought_by_another_peer_is_still_a_delivery() {
+        let (a, b) = node_pair();
+        let _first = established_peer(&b, 7);
+        let _second = established_peer(&b, 8);
+        crate::net::tests_util::mine_locally(&a, 1);
+        let block = a.with_chain(|c| c.block_at(1).unwrap());
+        let bid = block.header.block_id();
+        let long_ago = Instant::now() - Duration::from_secs(30);
+        {
+            let mut g = b.shared.lock().unwrap();
+            for id in [7, 8] {
+                let p = g.peers.get_mut(&id).unwrap();
+                p.requested_bodies.insert(bid, Instant::now());
+                p.last_delivered = long_ago;
+            }
+        }
+        assert!(b.handle(7, Message::Block(Box::new(block.clone()))));
+        assert_eq!(b.height(), 1);
+        b.maintain_peers();
+        assert!(b.handle(8, Message::Block(Box::new(block))));
+        let g = b.shared.lock().unwrap();
+        assert!(
+            g.peers[&8].last_delivered > long_ago,
+            "the second copy counted as no delivery"
+        );
+        assert!(g.peers[&8].late_bodies.is_empty());
     }
 
     /// A body that comes back as `cmpctblock` then `blocktxn` is delivered
