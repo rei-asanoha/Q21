@@ -99,7 +99,7 @@ fn chain_of(blocks: u64) -> Chain {
 
 /// How far behind the hub a node may say it is synced: the blocks the hub
 /// mined since its last batch of headers, which come by announcement.
-const BEHIND_SYNCED: u64 = 100;
+const BEHIND_SYNCED: u64 = 10;
 
 /// Mines one block on `hub`'s tip and announces it, as a hub's miner does.
 fn mine_and_announce(hub: &Node) {

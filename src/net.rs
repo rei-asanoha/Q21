@@ -6504,7 +6504,8 @@ impl Node {
                     let mut blocks = Vec::new();
                     // Catching up from this peer, a block it announces lies
                     // far above what we have: the batches of headers bring it
-                    // in its turn. Asked for now, it came as an orphan, was
+                    // in its turn, and one more batch is asked for it once the
+                    // current one is in (`more_expected`). Asked for now, it came as an orphan, was
                     // dropped, and held an in-flight slot that kept the next
                     // batch of headers from being asked: fresh nodes stopped
                     // at 2 000, 4 000 or 6 000 blocks while their hub mined
@@ -6512,11 +6513,16 @@ impl Node {
                     let far_behind = g.peers.get(&id).is_some_and(|p| {
                         p.start_height > g.chain.height() + MAX_BODIES_IN_FLIGHT as u64
                     });
+                    let mut skipped = false;
                     for i in v {
                         match i.kind {
                             InvKind::Block | InvKind::CompactBlock => {
-                                if !far_behind && !g.chain.has_block(&i.hash) {
-                                    blocks.push(i.hash);
+                                if !g.chain.has_block(&i.hash) {
+                                    if far_behind {
+                                        skipped = true;
+                                    } else {
+                                        blocks.push(i.hash);
+                                    }
                                 }
                             }
                             InvKind::Tx => {
@@ -6524,6 +6530,11 @@ impl Node {
                                     wanted.push(i);
                                 }
                             }
+                        }
+                    }
+                    if skipped {
+                        if let Some(p) = g.peers.get_mut(&id) {
+                            p.more_expected = true;
                         }
                     }
                     // Only what the peer's budget can pay for is requested
@@ -13225,6 +13236,49 @@ mod tests_hardening {
         }
         b.maintain_peers();
         assert_eq!(blocks_asked(&other), vec![aged]);
+    }
+
+    /// Catching up from a peer, a block it announces is not asked for, nor
+    /// queued: it lies far above our chain and would come as an orphan. One
+    /// more batch of headers is asked once the current one is in. Near its
+    /// height, an announcement is asked for as before.
+    #[test]
+    fn an_announcement_far_above_us_waits_for_the_headers() {
+        let (_a, b) = node_pair();
+        let _p = established_peer(&b, 7);
+        let tip = Hash256([9u8; 32]);
+        let announce = || {
+            Message::Inv(vec![InvItem {
+                kind: InvKind::CompactBlock,
+                hash: tip,
+            }])
+        };
+        b.shared
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&7)
+            .unwrap()
+            .start_height = MAX_BODIES_IN_FLIGHT as u64 + 100;
+        assert!(b.handle(7, announce()));
+        {
+            let g = b.shared.lock().unwrap();
+            let p = &g.peers[&7];
+            assert!(p.requested_bodies.is_empty(), "an orphan asked for");
+            assert!(p.bodies_to_request.is_empty(), "an orphan queued");
+            assert!(p.more_expected, "no batch of headers asked for it");
+        }
+        b.shared
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&7)
+            .unwrap()
+            .start_height = 3;
+        assert!(b.handle(7, announce()));
+        assert!(b.shared.lock().unwrap().peers[&7]
+            .requested_bodies
+            .contains_key(&tip));
     }
 
     /// A body asked from two peers and brought by one is still a delivery
