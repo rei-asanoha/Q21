@@ -6502,10 +6502,20 @@ impl Node {
                 Message::Inv(v) => {
                     let mut wanted = Vec::new();
                     let mut blocks = Vec::new();
+                    // Catching up from this peer, a block it announces lies
+                    // far above what we have: the batches of headers bring it
+                    // in its turn. Asked for now, it came as an orphan, was
+                    // dropped, and held an in-flight slot that kept the next
+                    // batch of headers from being asked: fresh nodes stopped
+                    // at 2 000, 4 000 or 6 000 blocks while their hub mined
+                    // (lab of 0.6.5).
+                    let far_behind = g.peers.get(&id).is_some_and(|p| {
+                        p.start_height > g.chain.height() + MAX_BODIES_IN_FLIGHT as u64
+                    });
                     for i in v {
                         match i.kind {
                             InvKind::Block | InvKind::CompactBlock => {
-                                if !g.chain.has_block(&i.hash) {
+                                if !far_behind && !g.chain.has_block(&i.hash) {
                                     blocks.push(i.hash);
                                 }
                             }
