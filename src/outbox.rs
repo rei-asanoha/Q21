@@ -104,6 +104,12 @@ pub const WRITE_CHUNK: usize = 16 * 1024;
 /// refused.
 pub const CONTROL_MAX_BYTES: usize = 64 * 1024;
 
+/// Bytes of forced frames the control lane may hold before the connection is
+/// closed: a peer that lets a mebibyte of our requests and pings pile up is
+/// not reading. Forced frames are never dropped, so without this bound they
+/// were bounded only by our own pace.
+pub const CONTROL_FORCED_MAX: usize = 1024 * 1024;
+
 /// Stack of a writer thread. It does nothing but `write_all` on a slice.
 const WRITER_STACK: usize = 256 * 1024;
 
@@ -171,8 +177,11 @@ impl Outbox {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Room for a bulk frame: the control lane counts toward
+    /// [`OUTBOX_MAX_BYTES`] too.
     fn fits(s: &State, len: usize) -> bool {
-        s.queue.is_empty() || s.bytes.saturating_add(len) <= OUTBOX_MAX_BYTES
+        s.queue.is_empty()
+            || s.bytes.saturating_add(s.control_bytes).saturating_add(len) <= OUTBOX_MAX_BYTES
     }
 
     fn enqueue(&self, s: &mut State, frame: Arc<[u8]>) {
@@ -225,9 +234,16 @@ impl Outbox {
     /// Queues `frame` whatever the queue holds, on the control lane: it is
     /// written before any bulk frame not yet started. Only for small frames
     /// whose sending is recorded: see the [module documentation](self).
+    ///
+    /// Past [`CONTROL_FORCED_MAX`] waiting, the connection is closed instead.
     pub fn push_force(&self, frame: Arc<[u8]>) -> Push {
         let mut s = self.lock();
         if s.closed {
+            return Push::Closed;
+        }
+        if s.control_bytes.saturating_add(frame.len()) > CONTROL_FORCED_MAX {
+            drop(s);
+            self.close();
             return Push::Closed;
         }
         self.enqueue_control(&mut s, frame);
@@ -275,9 +291,10 @@ impl Outbox {
         self.lock().closed
     }
 
-    /// Bytes waiting in the bulk lane, not counting the frame being written.
+    /// Bytes waiting in both lanes, not counting the frame being written.
     pub fn queued_bytes(&self) -> usize {
-        self.lock().bytes
+        let s = self.lock();
+        s.bytes + s.control_bytes
     }
 
     fn write_loop(&self, mut stream: TcpStream) {
@@ -707,6 +724,42 @@ mod tests {
         assert_eq!(o.push_control(frame(32, 2)), Push::Full);
         o.close();
         assert_eq!(o.push_control(frame(32, 2)), Push::Closed);
+    }
+
+    /// The control lane counts toward the bulk bound, and in what is queued.
+    #[test]
+    fn control_bytes_count_toward_the_bound() {
+        let (a, _b) = pair(); // never read
+        a.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+        let o = Outbox::start(a).unwrap();
+        fill(&o, 300_000, 6);
+        let bulk = o.queued_bytes();
+        let room = OUTBOX_MAX_BYTES - bulk;
+        assert!(room > 1000, "{room}");
+        assert_eq!(o.push_force(frame(room - 500, 1)), Push::Queued);
+        assert_eq!(o.queued_bytes(), bulk + room - 500);
+        assert_eq!(
+            o.push(frame(1000, 2)),
+            Push::Full,
+            "the control lane is room taken"
+        );
+        o.close();
+    }
+
+    /// A peer that lets a mebibyte of forced frames pile up is closed.
+    #[test]
+    fn a_peer_that_takes_no_forced_frame_is_closed() {
+        let (a, _b) = pair(); // never read
+        a.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+        let o = Outbox::start(a).unwrap();
+        fill(&o, 256 * 1024, 6);
+        let mut queued = 0;
+        while o.push_force(frame(4096, 1)) == Push::Queued {
+            queued += 4096;
+            assert!(queued <= CONTROL_FORCED_MAX, "forced frames without bound");
+        }
+        assert!(o.is_closed());
+        assert!(queued > CONTROL_FORCED_MAX - 4096);
     }
 
     /// A close drops what both lanes hold.
