@@ -408,6 +408,10 @@ pub const DIAL_BACKOFF_BASE: Duration = Duration::from_secs(15);
 pub const DIAL_BACKOFF_MAX: Duration = Duration::from_secs(240);
 /// A link to an entry point that lasts this long was a success.
 pub const ENTRY_LINK_STABLE: Duration = Duration::from_secs(120);
+/// The longest wait before an address the operator configured for Tor is
+/// dialed again ([`Node::set_configured_targets`]): the operator named it,
+/// and through Tor its calls do not all come from the household's address.
+pub const CONFIGURED_DIAL_WAIT_MAX: Duration = Duration::from_secs(60);
 /// The least wait after an entry point refused us for
 /// [`REFUSED_GROUP_ARRIVALS`] (it takes the household again a minute later),
 /// plus up to [`REFUSED_ARRIVALS_JITTER`].
@@ -4102,7 +4106,17 @@ impl Node {
     /// Waits at least `wait` from `now` before the next dial of `addr`, an
     /// entry point; `failed`: one more failure in a row, which doubles the
     /// next wait.
-    fn delay_dial(g: &mut Shared, addr: SocketAddr, now: Instant, failed: bool, wait: Duration) {
+    ///
+    /// At most [`CONFIGURED_DIAL_WAIT_MAX`] for an address the operator
+    /// configured.
+    fn delay_dial(
+        &self,
+        g: &mut Shared,
+        addr: SocketAddr,
+        now: Instant,
+        failed: bool,
+        wait: Duration,
+    ) {
         if g.entry_backoff.len() >= MAX_ENTRY_POINTS && !g.entry_backoff.contains_key(&addr) {
             g.entry_backoff.clear();
         }
@@ -4117,6 +4131,14 @@ impl Node {
             b.failures = b.failures.saturating_add(1);
             wait = wait.max(dial_wait(b.failures, jitter_seed()));
         }
+        let configured = self
+            .configured
+            .read()
+            .map(|c| c.contains(&addr))
+            .unwrap_or(false);
+        if configured {
+            wait = wait.min(CONFIGURED_DIAL_WAIT_MAX);
+        }
         b.not_before = b.not_before.max(now + wait);
     }
 
@@ -4124,7 +4146,7 @@ impl Node {
     /// or it ended early. Only an entry point keeps a wait.
     fn note_link_failed(&self, addr: SocketAddr, now: Instant) {
         if self.is_entry_point(addr) {
-            Self::delay_dial(
+            self.delay_dial(
                 &mut self.shared.lock().unwrap(),
                 addr,
                 now,
@@ -5402,7 +5424,7 @@ impl Node {
                     if p.handshaked && lasted {
                         g.entry_backoff.remove(&p.addr);
                     } else {
-                        Self::delay_dial(&mut g, p.addr, now, true, Duration::ZERO);
+                        self.delay_dial(&mut g, p.addr, now, true, Duration::ZERO);
                     }
                 }
             }
@@ -7367,7 +7389,7 @@ impl Node {
                         g.entry_refusals.insert(code, (addr, Instant::now()));
                         // Not before the entry point takes us again.
                         let wait = refusal_wait(code, jitter_seed());
-                        Self::delay_dial(&mut g, addr, Instant::now(), false, wait);
+                        self.delay_dial(&mut g, addr, Instant::now(), false, wait);
                         if !told {
                             if let Some(why) = refusal_explanation(code) {
                                 eprintln!("  entry point {addr} refused this connection: {why}");
@@ -9666,6 +9688,33 @@ mod tests {
         assert!(last >= DIAL_BACKOFF_MAX);
     }
 
+    /// An address the operator configured for Tor waits one minute at most,
+    /// whatever its failures and refusals.
+    #[test]
+    fn a_configured_address_waits_a_minute_at_most() {
+        let n = node();
+        let configured: SocketAddr = "203.0.113.7:21021".parse().unwrap();
+        n.set_configured_targets(vec![configured]);
+        let now = Instant::now();
+        for _ in 0..6 {
+            n.note_link_failed(configured, now);
+        }
+        {
+            let mut g = n.shared.lock().unwrap();
+            let wait = refusal_wait(REFUSED_GROUP_FULL, jitter_seed());
+            n.delay_dial(&mut g, configured, now, false, wait);
+        }
+        let b = n.shared.lock().unwrap().entry_backoff[&configured];
+        assert_eq!(b.failures, 6);
+        assert!(
+            b.not_before.saturating_duration_since(now) <= CONFIGURED_DIAL_WAIT_MAX,
+            "{:?}",
+            b.not_before.saturating_duration_since(now)
+        );
+        assert!(n.dial_postponed(configured, now + CONFIGURED_DIAL_WAIT_MAX / 2));
+        assert!(!n.dial_postponed(configured, now + CONFIGURED_DIAL_WAIT_MAX));
+    }
+
     /// A link to an entry point that lasted is a success: the wait is
     /// cleared. One that ended early is one more failure.
     #[test]
@@ -9720,10 +9769,10 @@ mod tests {
                 let mut g = n.shared.lock().unwrap();
                 if recent > INBOUND_ARRIVALS_PER_GROUP {
                     let wait = refusal_wait(REFUSED_GROUP_ARRIVALS, jitter_seed());
-                    Node::delay_dial(&mut g, entry, now, false, wait);
+                    n.delay_dial(&mut g, entry, now, false, wait);
                 }
                 // Refused, or a handshake never answered: the link fails.
-                Node::delay_dial(&mut g, entry, now, true, Duration::ZERO);
+                n.delay_dial(&mut g, entry, now, true, Duration::ZERO);
             }
         }
         let per_minute: Vec<usize> = (0..10u64)
