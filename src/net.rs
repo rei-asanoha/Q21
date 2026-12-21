@@ -2259,8 +2259,8 @@ struct Rx {
     /// was parsed (a [`stamp`]); zero otherwise: we are the one not reading.
     busy_since: AtomicU64,
     /// The block a frame in progress carries (`block`, `blocktxn`), once its
-    /// first bytes are there.
-    body: Mutex<Option<Hash256>>,
+    /// first bytes are there, and when that frame started to arrive.
+    body: Mutex<Option<(Hash256, Instant)>>,
     /// Moves the read loop's clock forward, for the tests of the floor.
     #[cfg(test)]
     skew_ms: AtomicU64,
@@ -2293,19 +2293,42 @@ impl Rx {
             .is_some_and(|t| now.saturating_duration_since(t) < busy_grace())
     }
 
-    fn body(&self) -> Option<Hash256> {
+    fn body(&self) -> Option<(Hash256, Instant)> {
         *self.body.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set_body(&self, body: Option<Hash256>) {
+    fn set_body(&self, body: Option<(Hash256, Instant)>) {
         *self.body.lock().unwrap_or_else(|e| e.into_inner()) = body;
     }
 }
 
+/// The largest frame that can carry a block body: a block of
+/// [`crate::consensus::MAX_BLOCK_SIZE`], and room for the frame's own fields.
+/// A frame announcing more cannot be a body we asked for, and does not exempt
+/// its sender from withholding charges ([`Rx`]).
+pub const BODY_FRAME_MAX: usize = crate::consensus::MAX_BLOCK_SIZE + 64 * 1024;
+
+/// How long a frame carrying a body we asked for exempts its sender from
+/// withholding charges: three body timeouts, three minutes. A full block of
+/// 1.86 MiB takes that long below 10.6 KiB a second, one of 4 MiB below
+/// 23 KiB a second. Without a bound, a peer naming a requested body in a
+/// frame announcing a few mebibytes, then dripping just above
+/// [`MIN_FRAME_RATE`], escaped every charge for half an hour. Past it, the
+/// sender is judged as before: charged only if it delivered nothing else.
+fn body_transit_max() -> Duration {
+    body_timeout() * 3
+}
+
 /// The block a frame carries, from its first bytes: a `block` begins with
 /// its header, a `blocktxn` with the block's id. `None` for any other
-/// command, or while the bytes are not there yet.
+/// command, while the bytes are not there yet, or for a frame announcing
+/// more than [`BODY_FRAME_MAX`].
 fn body_in_frame(buffer: &[u8]) -> Option<Hash256> {
+    let length = buffer.get(16..20)?;
+    let length = u32::from_le_bytes([length[0], length[1], length[2], length[3]]) as usize;
+    if length > BODY_FRAME_MAX {
+        return None;
+    }
     let command = buffer.get(4..16)?;
     let payload = buffer.get(HEADER_LEN..)?;
     if command == b"block\0\0\0\0\0\0\0" {
@@ -4733,10 +4756,12 @@ impl Node {
                 // slowly (see `Rx`). Not any byte counts: only a frame whose
                 // first bytes name a body we asked this very peer for; a
                 // forged one ends in a bad checksum or an invalid block, and
-                // the exemption lasts one frame, which MIN_FRAME_RATE bounds.
+                // the exemption lasts one frame, of a body's size at most,
+                // for body_transit_max() at most.
                 let in_transit = p.rx.is_busy(now)
-                    || p.rx.body().is_some_and(|b| {
-                        p.requested_bodies.contains_key(&b) || p.late_bodies.contains(&b)
+                    || p.rx.body().is_some_and(|(b, since)| {
+                        now.saturating_duration_since(since) < body_transit_max()
+                            && (p.requested_bodies.contains_key(&b) || p.late_bodies.contains(&b))
                     });
                 let mut overdue = 0u32;
                 let late = &mut p.late_bodies;
@@ -5502,11 +5527,11 @@ impl Node {
             match frame_started {
                 None => {
                     frame_started = Some(now);
-                    rx.set_body(body_in_frame(&buffer));
+                    rx.set_body(body_in_frame(&buffer).map(|b| (b, now)));
                 }
                 Some(t) => {
                     if rx.body().is_none() {
-                        rx.set_body(body_in_frame(&buffer));
+                        rx.set_body(body_in_frame(&buffer).map(|b| (b, t)));
                     }
                     // A frame that has been arriving for longer than the
                     // silence limit must keep a sane pace: see
@@ -9127,7 +9152,11 @@ mod tests {
             wait_until(|| rx.partial_at().is_some(), 5),
             "part of the frame read"
         );
-        assert_eq!(rx.body(), Some(block.header.block_id()), "the body named");
+        assert_eq!(
+            rx.body().map(|b| b.0),
+            Some(block.header.block_id()),
+            "the body named"
+        );
         // No whole frame for longer than the silence limit, bytes a moment ago.
         age_last_frames(&a);
         assert_eq!(a.maintain_peers(), 0, "a peer sending a block was dropped");
@@ -9135,7 +9164,7 @@ mod tests {
         s.write_all(rest).unwrap();
         assert!(wait_until(|| a.height() == 1, 10), "the block arrived");
         assert!(wait_until(|| rx.partial_at().is_none(), 5));
-        assert_eq!(rx.body(), None);
+        assert_eq!(rx.body().map(|b| b.0), None);
         assert_eq!(a.peer_count(), 1);
         a.shutdown();
     }
@@ -12761,7 +12790,7 @@ mod tests_hardening {
         let body = Hash256([3u8; 32]);
         let long_ago = Instant::now() - BODY_TIMEOUT - Duration::from_secs(5);
         let rx = b.shared.lock().unwrap().peers[&7].rx.clone();
-        rx.set_body(Some(body));
+        rx.set_body(Some((body, Instant::now())));
         overdue_body(&b, 7, body, long_ago);
         b.maintain_peers();
         assert_eq!(score(&b, 7), Some((0, 0)), "a body in transit was charged");
@@ -12773,13 +12802,53 @@ mod tests_hardening {
         assert_eq!(score(&b, 7), Some((0, 0)), "charged while we were busy");
         rx.set_busy(false);
         // A frame naming a body we did not ask it for.
-        rx.set_body(Some(Hash256([9u8; 32])));
+        rx.set_body(Some((Hash256([9u8; 32]), Instant::now())));
         overdue_body(&b, 7, Hash256([5u8; 32]), long_ago);
         b.maintain_peers();
         assert_eq!(
             score(&b, 7),
             Some((MISCONDUCT_BODY_WITHHELD, 1)),
             "charged as before"
+        );
+    }
+
+    /// The exemption of a body in transit has bounds: a frame announcing
+    /// more than any block names no body, and one arriving for longer than
+    /// `body_transit_max()` no longer exempts its sender, which is charged
+    /// as before when it delivered nothing else.
+    #[test]
+    fn a_body_dripped_for_ever_is_charged() {
+        let (a, b) = node_pair();
+        crate::net::tests_util::mine_locally(&a, 1);
+        let block = a.with_chain(|c| c.block_at(1).unwrap());
+        let frame = Message::Block(Box::new(block.clone())).frame(magic_for(NETWORK));
+        assert_eq!(body_in_frame(&frame), Some(block.header.block_id()));
+        let mut huge = frame.clone();
+        huge[16..20].copy_from_slice(&((BODY_FRAME_MAX + 1) as u32).to_le_bytes());
+        assert_eq!(body_in_frame(&huge), None, "a frame larger than any block");
+
+        let _sole = established_peer(&b, 7);
+        let body = Hash256([3u8; 32]);
+        let long_ago = Instant::now() - BODY_TIMEOUT - Duration::from_secs(5);
+        let rx = b.shared.lock().unwrap().peers[&7].rx.clone();
+        let started = |ago: Duration| Instant::now().checked_sub(ago).expect("clock");
+        rx.set_body(Some((
+            body,
+            started(body_transit_max() - Duration::from_secs(5)),
+        )));
+        overdue_body(&b, 7, body, long_ago);
+        b.maintain_peers();
+        assert_eq!(score(&b, 7), Some((0, 0)), "within the bound");
+        rx.set_body(Some((
+            body,
+            started(body_transit_max() + Duration::from_secs(5)),
+        )));
+        overdue_body(&b, 7, Hash256([4u8; 32]), long_ago);
+        b.maintain_peers();
+        assert_eq!(
+            score(&b, 7),
+            Some((MISCONDUCT_BODY_WITHHELD, 1)),
+            "a body dripped for ever is no excuse"
         );
     }
 
