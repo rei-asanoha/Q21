@@ -117,15 +117,31 @@ pub const MAX_BODIES_IN_FLIGHT: usize = 16;
 /// peer brought first and that it may still be sending.
 pub const LATE_BODIES_MAX: usize = 2 * MAX_BODIES_IN_FLIGHT;
 
-/// Remembers `h`, asked from a peer, among its late bodies: past
-/// [`LATE_BODIES_MAX`], a body we already have is forgotten first, so that
-/// one still to come is recognized when it arrives.
-fn remember_late(late: &mut VecDeque<Hash256>, h: Hash256, chain: &Chain) {
-    if late.contains(&h) {
+/// How long a late body keeps its in-flight slot, counted from the moment
+/// it went late: sixteen body transits, 48 minutes. A peer delivering at
+/// least one body per transit ([`body_transit_max`]) still owes us at most
+/// sixteen, and the last of them arrives within that time: a link of
+/// 16 KiB a second sends sixteen full blocks in half an hour. A body that
+/// takes longer frees its slot, so that no peer pins a slot for ever by
+/// delivering just enough.
+fn late_hold() -> Duration {
+    body_transit_max() * MAX_BODIES_IN_FLIGHT as u32
+}
+
+/// Whether a late body, gone late `at`, still holds its slot at `now`.
+fn late_holds(at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(at) < late_hold()
+}
+
+/// Remembers `h`, asked from a peer and late from `now`, among its late
+/// bodies: past [`LATE_BODIES_MAX`], a body we already have is forgotten
+/// first, so that one still to come is recognized when it arrives.
+fn remember_late(late: &mut VecDeque<(Hash256, Instant)>, h: Hash256, chain: &Chain, now: Instant) {
+    if late.iter().any(|(l, _)| *l == h) {
         return;
     }
     if late.len() >= LATE_BODIES_MAX {
-        match late.iter().position(|l| chain.has_block(l)) {
+        match late.iter().position(|(l, _)| chain.has_block(l)) {
             Some(i) => {
                 late.remove(i);
             }
@@ -134,7 +150,7 @@ fn remember_late(late: &mut VecDeque<Hash256>, h: Hash256, chain: &Chain) {
             }
         }
     }
-    late.push_back(h);
+    late.push_back((h, now));
 }
 
 /// Block bodies a peer can leave us to request, while waiting for an
@@ -2577,7 +2593,14 @@ struct Peer {
     /// the peer delivers, and a frame carrying one is a body in transit. Those
     /// we do not have yet keep their in-flight slot (see
     /// [`Peer::continue_sync`]). Bounded by [`LATE_BODIES_MAX`].
-    late_bodies: VecDeque<Hash256>,
+    late_bodies: VecDeque<(Hash256, Instant)>,
+    /// Instant this peer last delivered a block body we had asked it for, on
+    /// time or late. Unlike `last_delivered`, no transaction refreshes it:
+    /// it is what lets a late body keep its slot (see
+    /// [`Peer::continue_sync`]). A peer that served the transactions we
+    /// asked for and never a body kept sixteen slots for ever, made no
+    /// body go overdue again, and was never charged.
+    last_body_delivered: Instant,
     /// Instant of the last `Ping` sent that has gone unanswered.
     pending_ping: Option<Instant>,
     /// Transactions we asked this peer for and that have not arrived yet.
@@ -2617,12 +2640,13 @@ impl Peer {
     /// A block body arrived from this peer: if we had asked it for that body,
     /// on time or past its deadline, it is answering, and owes us no body.
     fn note_body_delivered(&mut self, bid: &Hash256) {
-        let late = self.late_bodies.iter().position(|h| h == bid);
+        let late = self.late_bodies.iter().position(|(h, _)| h == bid);
         if let Some(i) = late {
             self.late_bodies.remove(i);
         }
         if late.is_some() || self.requested_bodies.contains_key(bid) {
             self.last_delivered = Instant::now();
+            self.last_body_delivered = self.last_delivered;
             self.body_overdue_rounds = 0;
         }
     }
@@ -2758,16 +2782,18 @@ impl Peer {
         // dropped as withholding while they delivered (lab bench of 0.6.5,
         // a link of 16 KiB a second).
         //
-        // Only while the peer keeps delivering, within `body_transit_max()`:
-        // one that delivers nothing more frees its slots, its next requests
-        // go overdue, and it is charged as before. Otherwise a peer that sent
-        // one body and then nothing held every slot without a deadline, and
-        // a node with no other peer stalled for good.
-        let delivering = now.saturating_duration_since(self.last_delivered) < body_transit_max();
+        // Only while the peer keeps delivering bodies, one within
+        // `body_transit_max()`, and for `late_hold()` at most: one that
+        // delivers no body frees its slots, its next requests go overdue, and
+        // it is charged as before. Otherwise a peer that sent one body, or
+        // only transactions, held every slot without a deadline, and a node
+        // with no other peer stalled for good.
+        let delivering =
+            now.saturating_duration_since(self.last_body_delivered) < body_transit_max();
         let late = if delivering {
             self.late_bodies
                 .iter()
-                .filter(|h| !chain.has_block(h))
+                .filter(|(h, at)| late_holds(*at, now) && !chain.has_block(h))
                 .count()
         } else {
             0
@@ -4845,7 +4871,8 @@ impl Node {
                 let in_transit = p.rx.is_busy(now)
                     || p.rx.body().is_some_and(|(b, since)| {
                         now.saturating_duration_since(since) < body_transit_max()
-                            && (p.requested_bodies.contains_key(&b) || p.late_bodies.contains(&b))
+                            && (p.requested_bodies.contains_key(&b)
+                                || p.late_bodies.iter().any(|(l, _)| *l == b))
                     });
                 let mut overdue = 0u32;
                 let late = &mut p.late_bodies;
@@ -4856,7 +4883,7 @@ impl Node {
                     if now.saturating_duration_since(*since) >= body_timeout() {
                         overdue += 1;
                         withheld.push(*h);
-                        remember_late(late, *h, chain);
+                        remember_late(late, *h, chain, now);
                         return false;
                     }
                     true
@@ -4936,10 +4963,15 @@ impl Node {
                 if let Some(id) = other {
                     // Not a body it already has in flight: on a saturated
                     // link a second copy only delays the first, and the
-                    // bodies it was asked for behind it.
+                    // bodies it was asked for behind it. A late body of its
+                    // counts only while it holds its slot.
                     if let Some(p) = peers.get(&id) {
                         withheld.retain(|h| {
-                            !p.requested_bodies.contains_key(h) && !p.late_bodies.contains(h)
+                            !p.requested_bodies.contains_key(h)
+                                && !p
+                                    .late_bodies
+                                    .iter()
+                                    .any(|(l, at)| l == h && late_holds(*at, now))
                         });
                     }
                     // As a full block, and without noting it in flight: this
@@ -4967,6 +4999,17 @@ impl Node {
                     if let Some(p) = peers.get_mut(&id) {
                         p.continue_sync(id, chain, &mut to_rerequest, now, false);
                     }
+                }
+            }
+            // --- Late bodies whose slots time freed: the peer delivered no
+            // body for a while, or they waited past `late_hold()`. Nothing
+            // else would ask that peer for more, since no body of it
+            // arrives; asked now, its next requests go overdue, and one that
+            // serves only transactions is charged at every
+            // MAX_BODY_OVERDUE_ROUNDS-th round, as finding 12 wants.
+            for (id, p) in peers.iter_mut() {
+                if !p.late_bodies.is_empty() && !dead.contains(id) {
+                    p.continue_sync(*id, chain, &mut to_rerequest, now, false);
                 }
             }
             // --- The pool, offered to the peers that were catching up when
@@ -5427,6 +5470,7 @@ impl Node {
                     last_received: Instant::now(),
                     last_delivered: Instant::now(),
                     body_overdue_rounds: 0,
+                    last_body_delivered: Instant::now(),
                     late_bodies: VecDeque::new(),
                     pending_ping: None,
                     requested_txs: HashMap::new(),
@@ -8055,7 +8099,7 @@ impl Node {
             } = *g;
             for (pid, p) in peers.iter_mut() {
                 if *pid != source && p.requested_bodies.remove(&bid).is_some() {
-                    remember_late(&mut p.late_bodies, bid, chain);
+                    remember_late(&mut p.late_bodies, bid, chain, Instant::now());
                 }
             }
         }
@@ -9636,6 +9680,7 @@ mod tests {
                 last_received: Instant::now(),
                 last_delivered: Instant::now(),
                 body_overdue_rounds: 0,
+                last_body_delivered: Instant::now(),
                 late_bodies: VecDeque::new(),
                 pending_ping: None,
                 requested_txs: HashMap::new(),
@@ -11139,6 +11184,7 @@ mod tests_hardening {
                 last_received: Instant::now(),
                 last_delivered: Instant::now(),
                 body_overdue_rounds: 0,
+                last_body_delivered: Instant::now(),
                 late_bodies: VecDeque::new(),
                 pending_ping: None,
                 requested_txs: HashMap::new(),
@@ -13004,11 +13050,16 @@ mod tests_hardening {
         );
     }
 
+    /// An instant `d` ago, if this machine has been up that long.
+    fn ago(d: Duration) -> Option<Instant> {
+        Instant::now().checked_sub(d)
+    }
+
     /// A body past its deadline keeps its in-flight slot while its peer keeps
-    /// delivering: a slow peer gets no more requests piled behind the ones it
-    /// is still sending. One that has delivered nothing for
-    /// `body_transit_max()` frees them, so that its next requests can go
-    /// overdue and be charged.
+    /// delivering bodies: a slow peer gets no more requests piled behind the
+    /// ones it is still sending. One that has delivered no body for
+    /// `body_transit_max()` frees them, transactions or not, and so does a
+    /// late body older than `late_hold()`.
     #[test]
     fn late_bodies_keep_their_slots_while_their_peer_delivers() {
         let (_a, b) = node_pair();
@@ -13021,22 +13072,149 @@ mod tests_hardening {
         } = *g;
         let p = peers.get_mut(&7).unwrap();
         p.start_height = chain.height() + 1_000;
-        for i in 0..MAX_BODIES_IN_FLIGHT as u8 {
-            p.late_bodies.push_back(Hash256([100 + i; 32]));
-        }
-        p.bodies_to_request
-            .extend((0..20u8).map(|i| Hash256([i + 1; 32])));
-        p.last_delivered = Instant::now();
-        let mut out = Vec::new();
-        p.continue_sync(7, chain, &mut out, Instant::now(), true);
-        assert!(
-            out.is_empty(),
-            "{} requests piled on a slow peer",
+        let late = |at: Instant| -> VecDeque<(Hash256, Instant)> {
+            (0..MAX_BODIES_IN_FLIGHT as u8)
+                .map(|i| (Hash256([100 + i; 32]), at))
+                .collect()
+        };
+        let queue: Vec<Hash256> = (0..20u8).map(|i| Hash256([i + 1; 32])).collect();
+        let asked = |p: &mut Peer| {
+            p.requested_bodies.clear();
+            p.bodies_to_request = queue.iter().copied().collect();
+            let mut out = Vec::new();
+            p.continue_sync(7, chain, &mut out, Instant::now(), true);
             out.len()
+        };
+        p.late_bodies = late(Instant::now());
+        p.last_body_delivered = Instant::now();
+        assert_eq!(asked(p), 0, "requests piled on a slow peer");
+        // Transactions only: no body for longer than a transit.
+        let Some(no_body) = ago(body_transit_max() + Duration::from_secs(1)) else {
+            return;
+        };
+        p.last_body_delivered = no_body;
+        p.last_delivered = Instant::now();
+        assert_eq!(asked(p), MAX_BODIES_IN_FLIGHT, "slots held by transactions");
+        // Bodies delivered, but these late ones waited too long.
+        let Some(old) = ago(late_hold() + Duration::from_secs(1)) else {
+            return;
+        };
+        p.last_body_delivered = Instant::now();
+        p.late_bodies = late(old);
+        assert_eq!(asked(p), MAX_BODIES_IN_FLIGHT, "slots held for ever");
+    }
+
+    /// A peer that serves the transactions we ask for and never a body does
+    /// not pin its slots with late bodies: once it has delivered no body for
+    /// `body_transit_max()`, it is asked for more, those go overdue, it is
+    /// charged every `MAX_BODY_OVERDUE_ROUNDS` rounds and dropped, and the
+    /// overdue bodies are asked from the other peer meanwhile.
+    #[test]
+    fn a_peer_serving_only_transactions_does_not_pin_its_slots() {
+        let (_a, b) = node_pair();
+        let _pin = established_peer(&b, 7);
+        let other = established_peer(&b, 8);
+        let (Some(no_body), Some(overdue)) = (
+            ago(body_transit_max() + Duration::from_secs(1)),
+            ago(BODY_TIMEOUT + Duration::from_secs(1)),
+        ) else {
+            return;
+        };
+        {
+            let mut g = b.shared.lock().unwrap();
+            let p = g.peers.get_mut(&7).unwrap();
+            p.start_height = 1_000;
+            p.late_bodies = (0..MAX_BODIES_IN_FLIGHT as u8)
+                .map(|i| (Hash256([100 + i; 32]), Instant::now()))
+                .collect();
+            p.bodies_to_request = (0..200u8).map(|i| Hash256([i.max(1); 32])).collect();
+            p.last_body_delivered = no_body;
+        }
+        let mut rounds = 0;
+        while b.shared.lock().unwrap().peers.contains_key(&7) {
+            rounds += 1;
+            assert!(rounds <= 2 * MAX_BODY_OVERDUE_ROUNDS as usize + 1, "pinned");
+            {
+                let mut g = b.shared.lock().unwrap();
+                let p = g.peers.get_mut(&7).unwrap();
+                // A transaction we asked for, a moment ago, every round.
+                p.last_delivered = Instant::now();
+            }
+            // The maintenance asks it for more bodies ...
+            b.maintain_peers();
+            let mut g = b.shared.lock().unwrap();
+            let Some(p) = g.peers.get_mut(&7) else { break };
+            assert!(!p.requested_bodies.is_empty(), "not asked for more");
+            // ... which then go past their deadline.
+            for at in p.requested_bodies.values_mut() {
+                *at = overdue;
+            }
+            drop(g);
+            b.maintain_peers();
+        }
+        // The other peer was asked for what the first withheld.
+        assert!(
+            !blocks_asked(&other).is_empty(),
+            "the withheld bodies were not asked elsewhere"
         );
-        p.last_delivered = Instant::now() - body_transit_max() - Duration::from_secs(1);
-        p.continue_sync(7, chain, &mut out, Instant::now(), true);
-        assert_eq!(out.len(), MAX_BODIES_IN_FLIGHT, "slots held for ever");
+    }
+
+    /// The whole blocks the node asked for from the peer behind `listener`
+    /// (see `established_peer`).
+    fn blocks_asked(listener: &TcpListener) -> Vec<Hash256> {
+        use std::io::Read;
+        let (mut s, _) = listener.accept().expect("accept");
+        s.set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(k) = s.read(&mut chunk) {
+            if k == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..k]);
+        }
+        let mut asked = Vec::new();
+        let mut at = 0;
+        while let Ok((m, used)) = Message::parse(&buf[at..], magic_for(NETWORK)) {
+            if let Message::GetData(v) = m {
+                asked.extend(
+                    v.iter()
+                        .filter(|i| i.kind == InvKind::Block)
+                        .map(|i| i.hash),
+                );
+            }
+            at += used;
+        }
+        asked
+    }
+
+    /// A body overdue from one peer is asked from another unless that one
+    /// has it in flight, requested or late and still holding its slot: a
+    /// late entry older than `late_hold()` no longer counts.
+    #[test]
+    fn a_re_request_skips_only_a_body_still_in_flight_elsewhere() {
+        let (_a, b) = node_pair();
+        let _holder = established_peer(&b, 7);
+        let other = established_peer(&b, 8);
+        let (Some(overdue), Some(old)) = (
+            ago(BODY_TIMEOUT + Duration::from_secs(1)),
+            ago(late_hold() + Duration::from_secs(1)),
+        ) else {
+            return;
+        };
+        let (young, aged) = (Hash256([3u8; 32]), Hash256([4u8; 32]));
+        {
+            let mut g = b.shared.lock().unwrap();
+            let p = g.peers.get_mut(&7).unwrap();
+            p.requested_bodies.insert(young, overdue);
+            p.requested_bodies.insert(aged, overdue);
+            let o = g.peers.get_mut(&8).unwrap();
+            o.late_bodies.push_back((young, Instant::now()));
+            o.late_bodies.push_back((aged, old));
+        }
+        b.maintain_peers();
+        assert_eq!(blocks_asked(&other), vec![aged]);
     }
 
     /// A body asked from two peers and brought by one is still a delivery
@@ -13051,7 +13229,9 @@ mod tests_hardening {
         crate::net::tests_util::mine_locally(&a, 1);
         let block = a.with_chain(|c| c.block_at(1).unwrap());
         let bid = block.header.block_id();
-        let long_ago = Instant::now() - Duration::from_secs(30);
+        let Some(long_ago) = ago(Duration::from_secs(30)) else {
+            return;
+        };
         {
             let mut g = b.shared.lock().unwrap();
             for id in [7, 8] {
@@ -13081,12 +13261,14 @@ mod tests_hardening {
         crate::net::tests_util::mine_locally(&a, 1);
         let block = a.with_chain(|c| c.block_at(1).unwrap());
         let bid = block.header.block_id();
-        let long_ago = Instant::now() - Duration::from_secs(120);
+        let Some(long_ago) = Instant::now().checked_sub(Duration::from_secs(120)) else {
+            return;
+        };
         {
             let mut g = b.shared.lock().unwrap();
             let p = g.peers.get_mut(&7).unwrap();
             // Asked for, gone overdue, announced, its transactions requested.
-            p.late_bodies.push_back(bid);
+            p.late_bodies.push_back((bid, Instant::now()));
             p.last_delivered = long_ago;
             p.body_overdue_rounds = 2;
             p.pending
@@ -13452,6 +13634,7 @@ mod tests_handler_fuzz {
                 last_received: now,
                 last_delivered: now,
                 body_overdue_rounds: 0,
+                last_body_delivered: Instant::now(),
                 late_bodies: VecDeque::new(),
                 pending_ping: None,
                 requested_txs: HashMap::new(),
@@ -14322,6 +14505,7 @@ mod tests_handler_review {
                 last_received: now,
                 last_delivered: now,
                 body_overdue_rounds: 0,
+                last_body_delivered: Instant::now(),
                 late_bodies: VecDeque::new(),
                 pending_ping: None,
                 requested_txs: HashMap::new(),
