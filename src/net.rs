@@ -1695,19 +1695,25 @@ fn mib(bytes: usize) -> String {
 /// The rate limit of disconnect reports, for one direction.
 #[derive(Debug, Default)]
 struct DropReports {
-    /// Start of the current minute, in seconds.
-    since: u64,
+    /// Start of the current minute. On the monotonic clock: on the wall
+    /// clock, stepped back by an hour, the minute lasted an hour, and no
+    /// disconnect was said meanwhile.
+    since: Option<Instant>,
     written: u32,
     /// Reports not written since the last one that was.
     suppressed: u64,
 }
 
 impl DropReports {
-    /// Whether a report may be written at `now` (seconds), and if so how
-    /// many were not written before it.
-    fn admit(&mut self, now: u64) -> Option<u64> {
-        if now.saturating_sub(self.since) >= 60 {
-            self.since = now;
+    /// Whether a report may be written at `now`, and if so how many were
+    /// not written before it.
+    fn admit(&mut self, now: Instant) -> Option<u64> {
+        let minute_over = self.since.map_or(true, |since| {
+            now.checked_duration_since(since)
+                .map_or(true, |d| d >= Duration::from_secs(60))
+        });
+        if minute_over {
+            self.since = Some(now);
             self.written = 0;
         }
         if self.written >= DROP_REPORTS_PER_MINUTE {
@@ -1721,7 +1727,7 @@ impl DropReports {
 
 /// Whether a report of a disconnect of an `outbound` peer (or an inbound
 /// one) may be written at `now`: each direction has its own allowance.
-fn admit_report(reports: &mut [DropReports; 2], outbound: bool, now: u64) -> Option<u64> {
+fn admit_report(reports: &mut [DropReports; 2], outbound: bool, now: Instant) -> Option<u64> {
     reports[usize::from(!outbound)].admit(now)
 }
 
@@ -1777,7 +1783,7 @@ fn report_drop(
     detail: &str,
 ) {
     stats.count_drop(reason);
-    let now = unix_now();
+    let now = Instant::now();
     let mut log = stats.drop_log.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(suppressed) = admit_report(&mut log.reports, outbound, now) {
         let more = if suppressed > 0 {
@@ -9349,14 +9355,30 @@ mod tests {
     #[test]
     fn reports_are_limited_per_minute() {
         let mut r = [DropReports::default(), DropReports::default()];
-        let t = 1_800_000_000;
+        let t = Instant::now();
+        let s = Duration::from_secs;
         let written = (0..25)
             .filter(|_| admit_report(&mut r, true, t).is_some())
             .count();
         assert_eq!(written, DROP_REPORTS_PER_MINUTE as usize);
-        assert_eq!(admit_report(&mut r, true, t + 59), None);
-        assert_eq!(admit_report(&mut r, true, t + 60), Some(16), "the count");
-        assert_eq!(admit_report(&mut r, true, t + 61), Some(0));
+        assert_eq!(admit_report(&mut r, true, t + s(59)), None);
+        assert_eq!(admit_report(&mut r, true, t + s(60)), Some(16), "the count");
+        assert_eq!(admit_report(&mut r, true, t + s(61)), Some(0));
+    }
+
+    /// A clock that goes back does not silence the reports: the minute is
+    /// counted on the monotonic clock, and a time before its start opens a
+    /// new one.
+    #[test]
+    fn a_clock_going_back_does_not_silence_the_reports() {
+        let mut r = [DropReports::default(), DropReports::default()];
+        let later = Instant::now() + Duration::from_secs(7200);
+        for _ in 0..DROP_REPORTS_PER_MINUTE {
+            assert!(admit_report(&mut r, true, later).is_some());
+        }
+        assert_eq!(admit_report(&mut r, true, later), None);
+        let earlier = later - Duration::from_secs(3600);
+        assert_eq!(admit_report(&mut r, true, earlier), Some(1), "silenced");
     }
 
     /// A flood of inbound disconnects does not hide the loss of an outbound
@@ -9364,7 +9386,7 @@ mod tests {
     #[test]
     fn an_inbound_flood_does_not_hide_an_outbound_drop() {
         let mut r = [DropReports::default(), DropReports::default()];
-        let t = 1_800_000_000;
+        let t = Instant::now();
         for _ in 0..1000 {
             admit_report(&mut r, false, t);
         }
