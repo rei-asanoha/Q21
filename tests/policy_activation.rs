@@ -1223,7 +1223,8 @@ mod node_option {
             .expect("q21");
         let t = Instant::now();
         let status = loop {
-            if let Some(r) = rpc(port, "channelstatus") {
+            // A starting node answers -32006 until it is ready.
+            if let Some(r) = rpc(port, "channelstatus").filter(|r| r.contains("\"result\"")) {
                 break r;
             }
             assert!(
