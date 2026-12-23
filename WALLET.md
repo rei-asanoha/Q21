@@ -346,6 +346,31 @@ RPC: `addressbooklist`, `addressbookadd` (`name`, `address`, `note`),
 
 ---
 
+## Speed, and speeding up a payment (0.6.6)
+
+The Send page has a **Speed** under the fee. **Normal**, the default, pays
+what the next block asks, as before. **Fast** pays a quarter more, to go
+first when the network is busy. **Economy** pays the least the network takes
+now, and may wait several blocks. Whatever the speed, the wallet never pays on
+its own less than a full network asks to let a payment in, nor more than
+1,000 units per thousand weight units (about 0.0001 Q21 for an ordinary
+payment): above that, it refuses before signing and says the network is
+full. A fee typed by hand always wins.
+
+A payment still pending shows **Accelerate** in Activity. The wallet then
+sends itself a small transaction that spends the payment's change and pays
+for both: miners take the two together. The extra fee is shown first; nothing
+is signed until you confirm. It needs change, or another output paid back to
+this wallet: a payment that sends everything to someone else can only be
+accelerated by its receiver. Nothing is replaced or cancelled: the payment
+stays the one you sent.
+
+RPC: `priority` (`economy`, `normal`, `fast`) on `sendtoaddress`,
+`sendmany`, `preparesend` and `estimatefee`; `bumpfee` (`txid`, `priority`
+or `fee_rate`, `max_fee`, `preview`).
+
+---
+
 ## What protects the wallet
 
 | Defense | What it prevents |

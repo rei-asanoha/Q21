@@ -67,6 +67,55 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.5 to 0.6.6
+
+0.6.6 changes no rule of the chain and no peer-to-peer or channel message: a
+0.6.5 node and a 0.6.6 node accept the same blocks, relay the same
+transactions and keep the same channels. Mining does not need to stop, and
+there is no deadline. It answers what the 30-hour load test of 19–20
+December 2026 showed about fees: with the pools full for a day, an ordinary
+payment waited more than an hour and nothing could speed it up. Like
+Bitcoin, a holder can now pay more to go first, and speed up a payment
+already sent. Nothing is replaced: a payment, once sent, stays as it is, and
+a double spend is still refused by every pool.
+
+The testnet schedule is unchanged: payment channels open since block 4,980,
+names since block 5,200, block timestamps strictly after their parent's from
+block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.5 | 0.6.6 |
+|---|---|---|
+| For a miner: the block template | Each transaction on its own rate: a child paying well for a cheap parent waited until the parent's own rate came up, which under congestion never happened | Each step takes the transaction whose package with its pending ancestors pays the best rate, and the whole package, parents first. The ancestor walk stops past 64 transactions (the wallet builds chains of 25 at most); a deeper one is taken on its own rate once its parents are in. A full pool of 64 MiB is ordered in under a tenth of a second |
+| For a wallet: the automatic fee | What the next block asks, from the node's own pool, between 10 and 1,000 units per thousand weight units; a full pool could still refuse it, after it was signed | Never below the pool's **entry price**, the lowest rate it lets in now (10 while it has room; once full, 10 above the cheapest entries it would push out). If the entry price is above 1,000, the send is refused before anything is signed: "the mempool is full: getting in now takes … Nothing was signed" |
+| For a wallet: choosing a speed | One rate | `priority` on `sendtoaddress`, `sendmany`, `preparesend` and `estimatefee`: `economy` (the entry price: may wait), `normal` (the default, the rate of 0.6.5 and never below the entry price), `fast` (a quarter above what the next block asks, and at least 10 above the entry price), all within 1,000. An explicit `fee` still wins. The wallet page has a **Speed** choice under the fee |
+| For a wallet: a payment already sent | Nothing to do but wait | `bumpfee {txid}` (the **Accelerate** button of a pending payment in Activity): a new transaction of the wallet to itself spends the payment's change and pays so that both together reach the `fast` rate, or `priority`, or `fee_rate`; `preview` shows the extra fee and signs nothing, `max_fee` holds it. It works when an output of the payment comes back to the wallet; otherwise "nothing to accelerate: … Ask the receiver to spend it, or wait" |
+| For test scripts: replies | `sendtoaddress` and `sendmany`: `txid`, `fee` | Also `rate_per_kilo_weight` (the rate paid) and `priority` (`null` when the fee was given). `getmempool` adds `entry_fee_rate` (`null` when nothing can get in); `estimatefee` adds `entry_fee_rate`, `priority`, `priorities` (`economy`, `normal`, `fast`, each with its rate and fee, or `null` above 1,000) and `above_automatic_cap`. An unknown `priority` is refused with -32602 |
+
+A node still on 0.6.5 relays a payment and its accelerating child like any
+other two transactions; only a 0.6.6 miner puts them in a block together
+ahead of what pays less than the two. The more miners upgrade, the better
+acceleration works.
+
+## Who should upgrade, and when
+
+The miners first: their templates are what makes acceleration work. Then
+every wallet. All versions since 0.6.0 work together.
+
+## The servers
+
+Same steps as for 0.6.5. Nothing changes in the services, their ceilings or
+Caddy.
+
+## The data folder
+
+Nothing changes in its files: 0.6.5 and 0.6.6 read the same folder, both
+ways. An accelerating child is one of the wallet's pending payments, written
+with them at once, and put back after a restart.
+
+---
+
 # Upgrading from 0.6.4 to 0.6.5
 
 0.6.5 changes no rule of the chain and no peer-to-peer or channel message: a
