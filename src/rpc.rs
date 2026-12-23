@@ -7632,6 +7632,7 @@ impl RpcContext {
             // 0.6.6).
             let mine = |o: &crate::tx::TxOut| g.owns_output(o);
             let mut parent = parent;
+            let requested = txid;
             let mut txid = txid;
             let mut steps = 0;
             let anchor = loop {
@@ -7710,6 +7711,22 @@ impl RpcContext {
                 let (package_fee, package_weight, package_count) =
                     m.package_below(&txid, target).ok_or_else(too_deep)?;
                 let before_rate = package_fee.saturating_mul(1000) / package_weight.max(1);
+                // Followed to a later payment: if the one asked for, with
+                // what it needs, already reaches the target alone, nothing
+                // is paid to speed up the later one (review of 0.6.6).
+                if txid != requested {
+                    let (f, w, _) = m.package_below(&requested, target).ok_or_else(too_deep)?;
+                    let alone = f.saturating_mul(1000) / w.max(1);
+                    if alone >= target {
+                        return Err(rpc_error(
+                            ERR_WALLET,
+                            &format!(
+                                "this payment already pays {alone} per thousand weight \
+                                 units, as much as the {target} asked: nothing to add"
+                            ),
+                        ));
+                    }
+                }
                 if before_rate >= target {
                     return Err(rpc_error(
                         ERR_WALLET,
@@ -11260,6 +11277,35 @@ mod tests {
             paid > competitor && paid <= target + 2,
             "{paid}: {competitor} {target}"
         );
+    }
+
+    /// A payment that pays the rate asked on its own is not accelerated
+    /// through a later, cheaper payment of the wallet spending its change:
+    /// nothing is paid to speed up the later one (review of 0.6.6).
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_does_not_pay_for_a_later_payment() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 1);
+        let mut other = Wallet::from_seed([0x1f; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let send = |fee: u64| {
+            let r = call_ok(
+                &c,
+                "sendtoaddress",
+                &format!(r#"{{"address":"{to}","units":100000,"fee":{fee}}}"#),
+            );
+            r.get("txid").and_then(|v| v.as_str()).unwrap().to_string()
+        };
+        let p = send(2_700);
+        let _q = send(110);
+        let len = c.node.with_mempool(|m| m.len());
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{p}","fee_rate":100}}"#),
+        );
+        assert!(error_text(&r).contains("nothing to add"), "{}", r.encode());
+        assert_eq!(c.node.with_mempool(|m| m.len()), len, "nothing signed");
     }
 
     /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
