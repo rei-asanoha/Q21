@@ -10488,6 +10488,7 @@ mod tests {
 
     /// The node's pool, made full of `count` strangers paying `fee` each:
     /// room for them alone. Returns the size of one.
+    #[cfg(feature = "mldsa")]
     fn fill_pool(c: &RpcContext, count: u64, fee: u64) -> usize {
         c.node.with_mempool(|m| {
             let mut probe = crate::mempool::Mempool::new();
@@ -10555,6 +10556,7 @@ mod tests {
 
     /// The node's pool, made busy but far from full: more than a block's
     /// weight of strangers, so that the next block asks more than the floor.
+    #[cfg(feature = "mldsa")]
     fn busy_pool(c: &RpcContext) -> u64 {
         c.node.with_mempool(|m| {
             for k in 0..400u64 {
@@ -10568,6 +10570,7 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "mldsa")]
     fn units_of(r: &Json, field: &str) -> u64 {
         r.get(field)
             .and_then(|f| f.get("units"))
