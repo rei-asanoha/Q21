@@ -7589,10 +7589,6 @@ impl RpcContext {
                 )
             };
             m.ancestor_package(&txid).ok_or_else(too_deep)?;
-            let pending: Vec<(crate::tx::OutPoint, crate::tx::TxOut)> = own_pending_coins(&g, c, m)
-                .into_iter()
-                .filter(|(p, _)| p.txid != txid)
-                .collect();
             let mut coins = g.spendable(&c.utxo, c.height());
             crate::wallet::largest_first(&mut coins);
             // The child's weight depends on the coins it takes, and those on
@@ -7642,9 +7638,17 @@ impl RpcContext {
                         anchor,
                         Amount::from_units(fee),
                         &|o| m.spends(o),
-                        &pending,
+                        // Confirmed coins only beside the anchor: another
+                        // pending output would tie the child to a package
+                        // its fee does not count (review of 0.6.6).
+                        &[],
                     )
-                    .map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))?;
+                    .map_err(|e| match e {
+                        crate::wallet::WalletError::InsufficientFunds { .. } => {
+                            rpc_error(ERR_WALLET, BUMP_SHORT_OF_COINS)
+                        }
+                        e => rpc_error(ERR_WALLET, wallet_message(&e)),
+                    })?;
                 let n = p.indices().len() as u64;
                 if n <= inputs {
                     last = Some(BumpPlan {
@@ -7725,6 +7729,12 @@ pub const BUMP_SCANNED_BLOCKS: u64 = 60;
 /// spend: only the one who receives an output can speed it up that way.
 pub const NOTHING_TO_ACCELERATE: &str = "nothing to accelerate: no output of this payment \
      comes back to this wallet. Ask the receiver to spend it, or wait";
+
+/// The refusal of `bumpfee` when the output it spends cannot pay the
+/// acceleration and the wallet's confirmed coins cannot make up the rest.
+pub const BUMP_SHORT_OF_COINS: &str = "the output of this payment that comes back to the \
+     wallet cannot pay the acceleration, and the wallet has not enough confirmed coins \
+     beside it: wait for the next block, or ask for a lower rate";
 
 /// What `bumpfee` settles under the node's lock: the child prepared, its fee
 /// and weight, the rate asked, and the package it completes.
@@ -10883,6 +10893,46 @@ mod tests {
             .unwrap();
         assert_eq!(n, 2);
         assert!(fee * 1000 / weight >= 100);
+    }
+
+    /// The coins a child adds to its anchor are confirmed ones only: another
+    /// pending output would tie it to a package its fee does not count
+    /// (review of 0.6.6). Without enough of them, a clear refusal.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_adds_no_other_pending_output() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let mut other = Wallet::from_seed([0x19; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let r = call_ok(
+                &c,
+                "sendtoaddress",
+                &format!(r#"{{"address":"{to}","units":100000}}"#),
+            );
+            ids.push(Hash256::from_hex(r.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap());
+        }
+        // Both confirmed coins are spent; each payment has its change.
+        let anchor = c.node.with_mempool(|m| {
+            let tx = m.get(&ids[0]).unwrap();
+            let g = c.wallet.as_ref().unwrap().lock().unwrap();
+            tx.outputs
+                .iter()
+                .filter(|o| g.owns_output(o))
+                .map(|o| o.value.units())
+                .max()
+                .unwrap()
+        });
+        // A rate whose fee takes more than the change, less than both.
+        let rate = anchor * 3 / 2 * 1000 / 24_500;
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{}","fee_rate":{rate}}}"#, ids[0].to_hex()),
+        );
+        assert_eq!(error_text(&r), BUMP_SHORT_OF_COINS, "{}", r.encode());
+        assert_eq!(c.node.with_mempool(|m| m.len()), 2, "nothing signed");
     }
 
     /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
