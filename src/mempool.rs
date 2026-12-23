@@ -623,8 +623,48 @@ impl Mempool {
     /// The best rate of a transaction waiting here, `None` when there is
     /// none. No package pays more than its dearest member, so a rate above
     /// this one goes in front of every pending payment.
+    ///
+    /// Each entry is rated at the lower of its own rate and that of its
+    /// package with its pending ancestors: a child paying for its parent,
+    /// an acceleration, goes into a block at the package's rate, not at its
+    /// own. Rated at its own, it made every `fast` send pay about twice what
+    /// was needed, and a second acceleration climb toward the cap for
+    /// nothing (review of 0.6.6).
     pub fn best_fee_rate(&self) -> Option<u64> {
-        self.entries.values().map(MempoolEntry::fee_rate).max()
+        self.best_fee_rate_excluding(&HashSet::new())
+    }
+
+    /// [`Mempool::best_fee_rate`], leaving out `exclude`: a package does not
+    /// compete with itself.
+    pub fn best_fee_rate_excluding(&self, exclude: &HashSet<Hash256>) -> Option<u64> {
+        self.entries
+            .iter()
+            .filter(|(id, _)| !exclude.contains(*id))
+            .map(|(id, e)| {
+                let own = e.fee_rate();
+                let has_parents = self
+                    .parents
+                    .get(id)
+                    .is_some_and(|ps| ps.iter().any(|p| self.entries.contains_key(p)));
+                if !has_parents {
+                    return own;
+                }
+                self.ancestor_package(id)
+                    .map_or(own, |(f, w, _)| own.min(f.saturating_mul(1000) / w.max(1)))
+            })
+            .max()
+    }
+
+    /// `txid` and its pending ancestors.
+    pub fn with_ancestors(&self, txid: &Hash256) -> HashSet<Hash256> {
+        let mut seen: HashSet<Hash256> = HashSet::new();
+        let mut todo = vec![*txid];
+        while let Some(id) = todo.pop() {
+            if self.entries.contains_key(&id) && seen.insert(id) {
+                todo.extend(self.parents.get(&id).into_iter().flatten().copied());
+            }
+        }
+        seen
     }
 
     /// The lowest fee rate a transaction of `size` bytes must pay to get
@@ -711,6 +751,18 @@ impl Mempool {
         priority: Priority,
         size: usize,
     ) -> Result<u64, NoAutomaticRate> {
+        self.priority_fee_rate_excluding(priority, size, &HashSet::new())
+    }
+
+    /// [`Mempool::priority_fee_rate`], the transactions of `exclude` left out
+    /// of the best rate waiting: for a child accelerating them, they are not
+    /// in front of it.
+    pub fn priority_fee_rate_excluding(
+        &self,
+        priority: Priority,
+        size: usize,
+        exclude: &HashSet<Hash256>,
+    ) -> Result<u64, NoAutomaticRate> {
         let entry = self.entry_fee_rate(size).ok_or(NoAutomaticRate::NoRoom)?;
         if entry > MAX_AUTOMATIC_FEE_RATE {
             return Err(NoAutomaticRate::AboveCap { entry });
@@ -728,7 +780,10 @@ impl Mempool {
                 .saturating_mul(5)
                 .div_ceil(4)
                 .max(entry.saturating_add(INCREMENTAL_FEE_RATE))
-                .max(self.best_fee_rate().map_or(0, |r| r.saturating_add(1))),
+                .max(
+                    self.best_fee_rate_excluding(exclude)
+                        .map_or(0, |r| r.saturating_add(1)),
+                ),
         };
         Ok(rate.clamp(MIN_FEE_RATE, MAX_AUTOMATIC_FEE_RATE))
     }

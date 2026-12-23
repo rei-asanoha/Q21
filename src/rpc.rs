@@ -7685,6 +7685,7 @@ impl RpcContext {
                 )
             };
             m.ancestor_package(&txid).ok_or_else(too_deep)?;
+            let package_members = m.with_ancestors(&txid);
             let mut coins = g.spendable(&c.utxo, c.height());
             crate::wallet::largest_first(&mut coins);
             // The child's weight depends on the coins it takes, and those on
@@ -7698,8 +7699,10 @@ impl RpcContext {
                 let size = usize::try_from(base_size + witness).unwrap_or(usize::MAX);
                 let target = match fee_rate {
                     Some(r) => r,
+                    // The payment's own package is not in front of it: a
+                    // package already ahead answers "nothing to add".
                     None => m
-                        .priority_fee_rate(priority, size)
+                        .priority_fee_rate_excluding(priority, size, &package_members)
                         .map_err(no_automatic_rate)?,
                 };
                 // What the child pays for: not the ancestors a block takes
@@ -11000,12 +11003,24 @@ mod tests {
         });
         assert!(restored);
 
-        // Accelerated again, its change being spent by the child: the child
-        // is accelerated, its package carrying the payment (review of 0.6.6).
+        // Accelerated again at the same speed: already in front, nothing to
+        // add. At a higher rate, its change being spent by the child: the
+        // child is accelerated, its package carrying the payment (review of
+        // 0.6.6).
         let r = call(
             &c,
             "bumpfee",
             &format!(r#"{{"txid":"{}"}}"#, parent.to_hex()),
+        );
+        assert!(error_text(&r).contains("nothing to add"), "{}", r.encode());
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(
+                r#"{{"txid":"{}","fee_rate":{}}}"#,
+                parent.to_hex(),
+                target * 2
+            ),
         );
         assert!(r.get("error").is_none(), "{}", r.encode());
         let r = r.get("result").unwrap();
@@ -11200,6 +11215,51 @@ mod tests {
             assert!(error_text(&r).contains("'preview'"), "{}", r.encode());
         }
         assert_eq!(c.node.with_mempool(|m| m.len()), 1, "nothing signed");
+    }
+
+    /// Behind a single competitor: one acceleration puts the payment in
+    /// front of it, a second one has nothing to add, and a fast send after
+    /// it pays just above the competitor, not above the child's own rate,
+    /// inflated by the parent it pays for (review of 0.6.6).
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn an_accelerated_package_is_rated_as_a_package() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let mut other = Wallet::from_seed([0x1e; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let competitor = c.node.with_mempool(|m| {
+            let id = m.insert_unchecked(8_000, None, 4_700, 7_300);
+            m.best_fee_rate().map(|r| (id, r)).unwrap().1
+        });
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000,"priority":"economy"}}"#),
+        );
+        let parent = r.get("txid").and_then(|v| v.as_str()).unwrap().to_string();
+        let r = call_ok(&c, "bumpfee", &format!(r#"{{"txid":"{parent}"}}"#));
+        let child = Hash256::from_hex(r.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap();
+        let target = r.get("target_rate").and_then(|v| v.as_u64()).unwrap();
+        assert_eq!(target, competitor + 1);
+        assert!(c.node.with_mempool(|m| m.contains(&child)));
+        let r = call(&c, "bumpfee", &format!(r#"{{"txid":"{parent}"}}"#));
+        assert!(error_text(&r).contains("nothing to add"), "{}", r.encode());
+        // The best rate waiting is the package's, not the child's own.
+        let best = c.node.with_mempool(|m| m.best_fee_rate()).unwrap();
+        assert!(best <= target + 1, "{best} for a package at {target}");
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000,"priority":"fast"}}"#),
+        );
+        let paid = r
+            .get("rate_per_kilo_weight")
+            .and_then(|v| v.as_u64())
+            .unwrap();
+        assert!(
+            paid > competitor && paid <= target + 2,
+            "{paid}: {competitor} {target}"
+        );
     }
 
     /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
