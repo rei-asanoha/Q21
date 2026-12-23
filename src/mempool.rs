@@ -164,6 +164,11 @@ pub const BLOCK_PACKAGE_MAX: usize = 64;
 /// that would bring them back. Far beyond what six blocks can hold.
 pub const LOCAL_CONFIRMED_MAX: usize = 4096;
 
+/// Transactions of the last blocks remembered as confirmed, for the relay
+/// to skip announcements of them (see [`Mempool::confirmed_recently`]).
+/// Several full blocks of small payments.
+pub const RECENT_CONFIRMED_MAX: usize = 32_768;
+
 /// Blocks during which a transaction put back by a reorganization is
 /// protected from eviction. Past them it is an ordinary entry: a miner that
 /// orphans its own blocks of minimum-fee transactions could otherwise pin pool
@@ -534,6 +539,10 @@ pub struct Mempool {
     /// Protections of returned entries ended so far: each one can change
     /// the entry price without changing anything else counted.
     protection_ends: u64,
+    /// Transactions of the blocks connected lately, oldest first, at most
+    /// [`RECENT_CONFIRMED_MAX`]; and the same as a set.
+    recent_order: VecDeque<Hash256>,
+    recent_confirmed: HashSet<Hash256>,
 }
 
 /// An entry price, the size it was asked for, and what identifies the state
@@ -815,6 +824,21 @@ impl Mempool {
     /// choosing it again only builds a double spend that this pool refuses.
     pub fn spends(&self, o: &OutPoint) -> bool {
         self.committed.contains_key(o)
+    }
+
+    /// Was `txid` in one of the blocks connected lately? The relay skips an
+    /// announcement of it: asked for, it got no answer, the peer having
+    /// mined or dropped it, and held a request slot for a minute.
+    ///
+    /// # The defect this closes (live campaign of 0.6.6, R2-N1)
+    ///
+    /// After a burst of a few thousand cheap payments, mined at once, each
+    /// neighbor still had their announcements queued, up to nine thousand,
+    /// and asked for them in order, sixteen a second, each unanswered request
+    /// holding its slot a minute: an honest payment announced next reached
+    /// the neighbors after almost five minutes.
+    pub fn confirmed_recently(&self, txid: &Hash256) -> bool {
+        self.recent_confirmed.contains(txid)
     }
 
     /// The pending transaction that spends `o`, if one does.
@@ -1691,6 +1715,8 @@ impl Mempool {
             // The first transaction of a block is its coinbase: it has no
             // place in a pool.
             for tx in b.transactions.iter().skip(1) {
+                // No longer confirmed: announced again, it is worth asking.
+                self.recent_confirmed.remove(&tx.txid());
                 let local = self.local_confirmed.remove(&tx.txid());
                 // These transactions were confirmed a moment ago and the
                 // wallets that sent them count on them: they come back through
@@ -1786,6 +1812,14 @@ impl Mempool {
     pub fn on_block_connected(&mut self, block: &crate::block::Block) {
         for tx in &block.transactions {
             let txid = tx.txid();
+            if self.recent_confirmed.insert(txid) {
+                self.recent_order.push_back(txid);
+                if self.recent_order.len() > RECENT_CONFIRMED_MAX {
+                    if let Some(old) = self.recent_order.pop_front() {
+                        self.recent_confirmed.remove(&old);
+                    }
+                }
+            }
             if self.remove_one(&txid).is_some_and(|e| e.local) {
                 if self.local_confirmed.len() >= LOCAL_CONFIRMED_MAX {
                     self.local_confirmed.clear();

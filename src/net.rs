@@ -7817,6 +7817,14 @@ impl Node {
         if g.mempool.contains(hash) || g.orphans.contains(hash) {
             return false;
         }
+        // Confirmed lately: the peer has it no more, and an unanswered
+        // request would hold a slot for a minute (R2-N1, see
+        // `Mempool::confirmed_recently`). Skipped in the waiting queue too,
+        // without a slot, so a fresh announcement behind thousands of stale
+        // ones is asked for at the next refill.
+        if g.mempool.confirmed_recently(hash) {
+            return false;
+        }
         if g.rejected_at == g.chain.tip_id() && g.rejected.contains(hash) {
             return false;
         }
@@ -12159,6 +12167,72 @@ mod tests_hardening {
             other => panic!("expected a request, got {other:?}"),
         }
         assert_eq!(waiting(&b), 0);
+    }
+
+    /// A fresh announcement queued behind thousands of announcements of
+    /// transactions mined since is asked for at the next refill of the
+    /// peer's budget, the stale ones skipped without a request: they were
+    /// asked for in order, sixteen a second, each unanswered request holding
+    /// a slot a minute, and the fresh one waited minutes (R2-N1).
+    #[test]
+    fn a_fresh_announcement_is_not_stuck_behind_mined_ones() {
+        let (_a, b) = node_pair();
+        let _e = established_peer(&b, 7);
+        let stale: Vec<crate::tx::Transaction> = (0..3_000u64)
+            .map(|k| crate::tx::Transaction {
+                version: 1,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                lock_time: k,
+            })
+            .collect();
+        let items: Vec<InvItem> = stale
+            .iter()
+            .map(|t| InvItem {
+                kind: InvKind::Tx,
+                hash: t.txid(),
+            })
+            .collect();
+        assert!(b.handle(7, Message::Inv(items)));
+        // Mined: a block carrying them all connects.
+        let block = Block {
+            header: b.with_chain(|c| c.tip()),
+            transactions: stale,
+            uncles: Vec::new(),
+        };
+        b.with_mempool(|m| m.on_block_connected(&block));
+        let fresh = Hash256([0x5e; 32]);
+        assert!(b.handle(
+            7,
+            Message::Inv(vec![InvItem {
+                kind: InvKind::Tx,
+                hash: fresh,
+            }])
+        ));
+        // A minute later the unanswered requests are forgotten: the fresh
+        // one is asked for, alone.
+        let now = Instant::now();
+        {
+            let mut g = b.shared.lock().unwrap();
+            let p = g.peers.get_mut(&7).unwrap();
+            let Some(past) = now.checked_sub(TX_REQUEST_MEMORY + Duration::from_secs(1)) else {
+                return; // A machine up for less than a minute.
+            };
+            for at in p.requested_txs.values_mut() {
+                *at = past;
+            }
+        }
+        let later = now + Duration::from_secs(40);
+        match Node::request_waiting_txs(&mut b.shared.lock().unwrap(), 7, later) {
+            Some(Message::GetData(v)) => {
+                assert_eq!(v.len(), 1, "{} asked", v.len());
+                assert_eq!(v[0].hash, fresh);
+            }
+            other => panic!("expected a request, got {other:?}"),
+        }
+        // An announcement of a mined one is not asked for at all.
+        let g = b.shared.lock().unwrap();
+        assert!(!Node::should_request_tx(&g, &block.transactions[0].txid()));
     }
 
     /// What a peer announces is requested only within its budget: the
