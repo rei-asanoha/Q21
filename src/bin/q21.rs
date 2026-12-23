@@ -1439,13 +1439,30 @@ fn write_wallet(d: &Path, w: &Wallet) -> Result<(), String> {
 
     // The address cache follows the wallet. Its failure is not fatal: it
     // costs startup time, never funds.
-    if let Err(e) =
-        AddressCache::new(addresses_path(d)).save(w.scheme(), &w.known_hashes(), &w.cache_key())
-    {
-        eprintln!("warning: address cache not written: {e}");
+    //
+    // A send saves the wallet twice, before and after it signs, and derives
+    // its change address once: the second write of the same cache, hundreds
+    // of kilobytes on a wallet of ten thousand addresses, is skipped.
+    let cache = AddressCache::new(addresses_path(d));
+    let hashes = w.known_hashes();
+    let mut bytes = vec![w.scheme().as_u8()];
+    bytes.extend(hashes.iter().flat_map(|h| h.0));
+    let print = q21_core::kdf::hmac_sha256(&w.cache_key(), &bytes);
+    let mut written = CACHE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let same = matches!(&*written, Some((path, p)) if path == d && *p == print);
+    if !same || !cache.exists() {
+        *written = None;
+        match cache.save(w.scheme(), &hashes, &w.cache_key()) {
+            Ok(()) => *written = Some((d.to_path_buf(), print)),
+            Err(e) => eprintln!("warning: address cache not written: {e}"),
+        }
     }
     Ok(())
 }
+
+/// The address cache this process last wrote: its folder, and a print of
+/// what it holds. See `write_wallet`.
+static CACHE_WRITTEN: std::sync::Mutex<Option<(PathBuf, [u8; 32])>> = std::sync::Mutex::new(None);
 
 /// Passphrase kept for the lifetime of the process.
 ///
