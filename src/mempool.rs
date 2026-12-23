@@ -528,6 +528,22 @@ pub struct Mempool {
     pending_names: HashMap<Vec<u8>, (String, Hash256)>,
     /// Names registered by pooled transactions, per owner.
     pending_owned: HashMap<Hash256, usize>,
+    /// The last entry price computed, for one size, and the state of the
+    /// pool it was computed on (see [`Mempool::entry_fee_rate`]).
+    entry_cache: std::cell::Cell<Option<EntryPrice>>,
+}
+
+/// An entry price, the size it was asked for, and what identifies the state
+/// of the pool it was read from: every accept moves `counter`, every removal
+/// lowers `entries` and `bytes`, an end of protection grows `evictable`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EntryPrice {
+    counter: u64,
+    entries: usize,
+    bytes: usize,
+    evictable: usize,
+    size: usize,
+    price: Option<u64>,
 }
 
 impl Mempool {
@@ -628,6 +644,30 @@ impl Mempool {
         if self.bytes.saturating_add(size) <= self.capacity() {
             return Some(MIN_FEE_RATE);
         }
+        // Read again only once the pool changed: a send asks it at every
+        // pass of its fee, for each priority, under the node's lock, and a
+        // full pool of nine thousand entries takes a few milliseconds each
+        // time (review of 0.6.6).
+        let key = EntryPrice {
+            counter: self.counter,
+            entries: self.entries.len(),
+            bytes: self.bytes,
+            evictable: self.evictable.len(),
+            size,
+            price: None,
+        };
+        if let Some(c) = self.entry_cache.get() {
+            if (EntryPrice { price: None, ..c }) == key {
+                return c.price;
+            }
+        }
+        let price = self.entry_fee_rate_uncached(size);
+        self.entry_cache.set(Some(EntryPrice { price, ..key }));
+        price
+    }
+
+    /// [`Mempool::entry_fee_rate`] of a full pool, computed.
+    fn entry_fee_rate_uncached(&self, size: usize) -> Option<u64> {
         let none = HashSet::new();
         let admits = |rate: u64| self.room_for(rate, size, &none, false).is_some();
         // Every entry, alone or in a package, can be pushed out at this rate:
@@ -3715,6 +3755,23 @@ mod tests_chains {
         assert!(!block.is_empty());
         parents_first(&m, &whole);
         assert!(d < std::time::Duration::from_secs(1), "{d:?}");
+        // The entry price of the full pool, what `getmempool` and every
+        // send ask for: bounded too.
+        let t1 = std::time::Instant::now();
+        // Larger than the room left: the pool is full for it.
+        let price = m.entry_fee_rate(200_000);
+        let e = t1.elapsed();
+        let t2 = std::time::Instant::now();
+        assert_eq!(m.entry_fee_rate(200_000), price);
+        let again = t2.elapsed();
+        println!("entry price of the full pool: {price:?} in {e:?}, then {again:?} unchanged");
+        // Changed, read again.
+        let id = *m.entries.keys().next().unwrap();
+        m.remove(&id);
+        let fresh = Mempool::entry_fee_rate_uncached(&m, 200_000);
+        assert_eq!(m.entry_fee_rate(200_000), fresh);
+        assert!(price.is_some_and(|p| p > MIN_FEE_RATE));
+        assert!(e < std::time::Duration::from_secs(1), "{e:?}");
     }
 
     /// A dear parent goes into a block on its own: a child of the cheap
