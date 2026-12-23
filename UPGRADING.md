@@ -93,6 +93,8 @@ block 5,950, and the one-day maturity from block 7,000.
 | For a wallet: a payment already sent | Nothing to do but wait | `bumpfee {txid}` (the **Accelerate** button of a pending payment in Activity): a new transaction of the wallet to itself spends the payment's change, with confirmed coins of the wallet if needed (never another pending payment), and pays so that the payment and those of its pending ancestors a block would not take first reach the `fast` rate, or `priority`, or `fee_rate`; `preview` shows the extra fee and signs nothing, `max_fee` holds it. A payment accelerated once is accelerated again through its child. A `fee_rate` far below what a full pool asks to let the child in is refused, naming that price. It works when an output of the payment comes back to the wallet; otherwise "nothing to accelerate: … Ask the receiver to spend it, or wait" |
 | For test scripts: replies | `sendtoaddress` and `sendmany`: `txid`, `fee` | Also `rate_per_kilo_weight` (the rate paid) and `priority` (`null` when the fee was given). `getmempool` adds `entry_fee_rate` (`null` when nothing can get in); `estimatefee` adds `entry_fee_rate`, `required_fee` (what getting in costs now), `priority`, `priorities` (`economy`, `normal`, `fast`, each with the fee a send then really pays and its rate, or `null` above 1,000) and `above_automatic_cap`; its `suggested_fee` never goes above the cap (the wallet page then leaves the fee empty and says what the network asks). `bumpfee` answers `parent` (the payment accelerated) and `requested`; a payment already in front of every other one answers "nothing to add". `sendtoaddress` and `sendmany` also answer `may_wait` (`true` when signed at the cap behind more than a block of dearer payments). An unknown `priority`, or a `preview` that is not `true` or `false` (on `consolidate`, `bumpfee`, `nameregister`, `identitysweep`), is refused with -32602 |
 | For every node: after a deep reorganization | Neighbors of the node that reorganized onto a branch forking deep below the tip stopped short of the block that paid the depth surcharge, stayed on the old chain for one to two minutes and dropped the relayer as withholding | They follow at once: a block refused for the surcharge but kept is a parent like any other |
+| For a wallet: many payments pending | Each send wrote every pending payment to the disk again: 34 MB and a fifth of a second with 4,500 pending, and as many copies in memory as calls at once | Each send writes its own payment, about 7 KB, still before it is answered: 40 sends a second instead of 5 with 4,500 pending, 0.2 MB a send in all, and no growth of the memory with the number of calls |
+| For a wallet: closing a channel from the side that has nothing in it | `channelclose` answered "BadParameters" | It says that this share cannot pay the closing fee, and to let the other side close, or to close alone |
 | For every node: after a burst of payments mined at once | Neighbors kept asking for the burst's announcements in order, sixteen a second, and a payment announced next reached them after up to five minutes | The transactions of the last blocks (up to 32,768) are remembered and their announcements skipped: the next payment is asked for at the next refill of the peer's budget, within a minute at worst |
 | For every node: a restart on a damaged block file | The replay was cut at the damaged body but the headers above stayed known: the node asked for no body and said it was up to date, hundreds of blocks behind, until the next block | The headers above the cut are forgotten, and the bodies asked for again from the peers |
 
@@ -113,9 +115,17 @@ Caddy.
 
 ## The data folder
 
-Nothing changes in its files: 0.6.5 and 0.6.6 read the same folder, both
-ways. An accelerating child is one of the wallet's pending payments, written
-with them at once, and put back after a restart.
+One file is new: `own-sends.log`, beside `own-sends.dat`. The wallet's own
+payments accepted since the full list was written are appended to it; it is
+folded into `own-sends.dat` when it grows past it, at each start and at a
+clean stop, and then removed. It is as private as the others (`0600`). Copy
+both or neither if you copy a folder by hand, node stopped. An accelerating
+child is one of those payments, and put back after a restart.
+
+Going back to 0.6.5 is possible, **after a clean stop only**: everything is
+then in `own-sends.dat`, which has not changed. After a crash or a power
+cut, start 0.6.6 once and stop it cleanly first: 0.6.5 does not know
+`own-sends.log`, and would forget the payments still in it.
 
 ---
 

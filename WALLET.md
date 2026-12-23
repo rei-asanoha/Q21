@@ -142,6 +142,16 @@ it is the same limit, already accepted, as the serial number. An older
 directory, without an anchor, acquires one at its first write. A restore into
 an empty directory is not affected.
 
+### Pending payments: written before they are answered
+
+A payment is answered "accepted" once a crash can no longer forget it. The
+wallet's own pending payments are in two files: `own-sends.dat`, the full
+list, and `own-sends.log`, the payments accepted since, each appended with a
+seal of its own and synced to the disk. The second is folded into the first
+when it outgrows it, at a start and at a clean stop. Both are read at a
+start, and every payment is checked against the chain again; a damaged one
+is reported and costs itself alone.
+
 ### One-time keys: reserved is not revealed
 
 With Lamport (test networks), the index of a coin being spent is written to
@@ -171,9 +181,10 @@ sign** rather than fall back to the deterministic variant. The verifier
 accepts both; nothing changes for the network.
 
 The directory itself is created with mode `0700`, and tightened at startup if
-it is looser; `wallet.dat`, `wallet.seq`, `wallet.anchor`, `addresses.dat`
-and `mempool.dat` are `0600`, and the temporary file through which every
-wallet write goes is **born** `0600` — it never exists, at any moment, with
+it is looser; `wallet.dat`, `wallet.seq`, `wallet.anchor`, `addresses.dat`,
+`mempool.dat`, `own-sends.dat` and `own-sends.log` are `0600`, and the
+temporary file through which every wallet write goes is **born** `0600` — it
+never exists, at any moment, with
 another mode. On Windows, the equivalent is set by `icacls` before the first
 byte is written.
 
