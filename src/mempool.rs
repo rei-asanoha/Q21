@@ -100,6 +100,51 @@ pub fn next_block_rate(mut rates: Vec<(u64, u64)>, weight: u64) -> u64 {
     MIN_FEE_RATE
 }
 
+/// How soon a send without a fee of its own wants to be mined (0.6.6). See
+/// [`Mempool::priority_fee_rate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    /// What the pool asks to get in now ([`Mempool::entry_fee_rate`]): the
+    /// payment may wait several blocks while the pool stays busy.
+    Economy,
+    /// What the next block asks for an ordinary transaction, never below the
+    /// entry price: what a send paid before priorities existed, while the
+    /// pool is not full.
+    Normal,
+    /// A quarter above what the next block asks, and at least
+    /// [`INCREMENTAL_FEE_RATE`] above the entry price: the next block, with
+    /// a margin for the payments that arrive meanwhile.
+    Fast,
+}
+
+impl Priority {
+    /// The three priorities, the cheapest first.
+    pub const ALL: [Priority; 3] = [Priority::Economy, Priority::Normal, Priority::Fast];
+
+    /// `economy`, `normal` or `fast`.
+    pub fn parse(s: &str) -> Option<Priority> {
+        Priority::ALL.into_iter().find(|p| p.name() == s)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Priority::Economy => "economy",
+            Priority::Normal => "normal",
+            Priority::Fast => "fast",
+        }
+    }
+}
+
+/// Why a send gets no automatic rate: see [`Mempool::priority_fee_rate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoAutomaticRate {
+    /// The pool is full and getting in costs more than
+    /// [`MAX_AUTOMATIC_FEE_RATE`].
+    AboveCap { entry: u64 },
+    /// The pool is full of entries it never pushes out: nothing gets in.
+    NoRoom,
+}
+
 /// Packages a full pool examines at most for one newcomer, cheapest first.
 /// See `Mempool::room_for`.
 pub const PACKAGE_CANDIDATES: usize = 256;
@@ -546,14 +591,94 @@ impl Mempool {
         )
     }
 
-    /// The rate the wallet pays when the holder does not choose one: what the
-    /// next block asks for an ordinary transaction, never below the relay
-    /// floor nor above [`MAX_AUTOMATIC_FEE_RATE`]. Past the cap, a
-    /// transaction waits for the congestion to pass rather than pay a rate
-    /// that anyone filling the pool could dictate.
+    /// The rate the wallet pays when the holder does not choose one: the
+    /// [`Priority::Normal`] rate of an ordinary transaction, what the next
+    /// block asks for it, never below what the pool asks to get in, nor above
+    /// [`MAX_AUTOMATIC_FEE_RATE`]. Past the cap, a transaction waits for the
+    /// congestion to pass rather than pay a rate that anyone filling the pool
+    /// could dictate; a send then refuses to sign (see
+    /// [`Mempool::priority_fee_rate`]), and this answers the cap.
     pub fn automatic_fee_rate(&self) -> u64 {
-        self.next_block_fee_rate(TYPICAL_TX_WEIGHT)
-            .clamp(MIN_FEE_RATE, MAX_AUTOMATIC_FEE_RATE)
+        self.priority_fee_rate(Priority::Normal, TYPICAL_TX_WEIGHT as usize)
+            .unwrap_or(MAX_AUTOMATIC_FEE_RATE)
+    }
+
+    /// The lowest fee rate a transaction of `size` bytes must pay to get
+    /// into this pool **now**: the relay floor while there is room for it;
+    /// once full, what [`Mempool::room_for`] asks to push out enough of the
+    /// cheapest entries, [`INCREMENTAL_FEE_RATE`] above them. `None`: no rate
+    /// gets in, what is left being the node's own payments or protected ones.
+    ///
+    /// # Why (0.6.6)
+    ///
+    /// During the 30-hour test of 0.6.4, the pools stayed full for a day.
+    /// The wallet priced a payment on the next block alone, a rate a full
+    /// pool can refuse: it was signed, refused, and the holder learned only
+    /// that the pool was full. The entry price is read from the same rule
+    /// that admits or refuses, so a rate at or above it gets in.
+    pub fn entry_fee_rate(&self, size: usize) -> Option<u64> {
+        if self.bytes.saturating_add(size) <= self.capacity() {
+            return Some(MIN_FEE_RATE);
+        }
+        let none = HashSet::new();
+        let admits = |rate: u64| self.room_for(rate, size, &none, false).is_some();
+        // Every entry, alone or in a package, can be pushed out at this rate:
+        // a package pays no more than its dearest member.
+        let top = self
+            .entries
+            .values()
+            .map(MempoolEntry::fee_rate)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(INCREMENTAL_FEE_RATE)
+            .max(MIN_FEE_RATE);
+        if !admits(top) {
+            return None;
+        }
+        if admits(MIN_FEE_RATE) {
+            return Some(MIN_FEE_RATE);
+        }
+        // A higher rate pushes out a superset of what a lower one does: the
+        // lowest rate that gets in is found by halving, a few dozen passes.
+        let (mut refused, mut admitted) = (MIN_FEE_RATE, top);
+        while admitted - refused > 1 {
+            let mid = refused + (admitted - refused) / 2;
+            if admits(mid) {
+                admitted = mid;
+            } else {
+                refused = mid;
+            }
+        }
+        Some(admitted)
+    }
+
+    /// The rate a send of `size` bytes pays at `priority` when the holder
+    /// gives no fee (see [`Priority`]), never above
+    /// [`MAX_AUTOMATIC_FEE_RATE`]. Refused when even the entry price is
+    /// above the cap: signed anyway, the payment would be refused by this
+    /// pool, or, let in by a pool with room, would wait unconfirmed while the
+    /// pools stay full.
+    pub fn priority_fee_rate(
+        &self,
+        priority: Priority,
+        size: usize,
+    ) -> Result<u64, NoAutomaticRate> {
+        let entry = self.entry_fee_rate(size).ok_or(NoAutomaticRate::NoRoom)?;
+        if entry > MAX_AUTOMATIC_FEE_RATE {
+            return Err(NoAutomaticRate::AboveCap { entry });
+        }
+        let next = self
+            .next_block_fee_rate(TYPICAL_TX_WEIGHT)
+            .clamp(MIN_FEE_RATE, MAX_AUTOMATIC_FEE_RATE);
+        let rate = match priority {
+            Priority::Economy => entry,
+            Priority::Normal => next.max(entry),
+            Priority::Fast => next
+                .saturating_mul(5)
+                .div_ceil(4)
+                .max(entry.saturating_add(INCREMENTAL_FEE_RATE)),
+        };
+        Ok(rate.clamp(MIN_FEE_RATE, MAX_AUTOMATIC_FEE_RATE))
     }
 
     pub fn len(&self) -> usize {
@@ -1497,6 +1622,78 @@ impl Mempool {
                 self.evictable.insert(key);
             }
         }
+    }
+
+    /// A pool entry built without any check, for measuring the template
+    /// and the entry price on pools no signature could fill in a test's time: `parent`, if
+    /// given, is spent through its first output.
+    #[cfg(test)]
+    pub(crate) fn insert_unchecked(
+        &mut self,
+        k: u64,
+        parent: Option<Hash256>,
+        fee: u64,
+        witness: usize,
+    ) -> Hash256 {
+        let mut fake = [0u8; 32];
+        fake[..8].copy_from_slice(&k.to_le_bytes());
+        let prev_out = OutPoint {
+            txid: parent.unwrap_or(Hash256(fake)),
+            index: 0,
+        };
+        let tx = Transaction {
+            version: 1,
+            inputs: vec![crate::tx::TxIn {
+                prev_out,
+                witness: crate::tx::Witness {
+                    pubkey: Vec::new(),
+                    signature: vec![0; witness],
+                },
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOut {
+                value: Amount::from_units(1_000_000),
+                scheme: SchemeId::MlDsa87,
+                pubkey_hash: Hash256(fake),
+            }],
+            lock_time: k,
+        };
+        let txid = tx.txid();
+        let weight = tx.weight(WITNESS_DISCOUNT);
+        let size = tx.encode().len();
+        self.counter += 1;
+        self.bytes += size;
+        self.committed.insert(prev_out, txid);
+        self.created.insert(
+            OutPoint { txid, index: 0 },
+            UtxoEntry {
+                output: tx.outputs[0],
+                height: 1,
+                is_coinbase: false,
+            },
+        );
+        let parents: Vec<Hash256> = parent.into_iter().collect();
+        for p in &parents {
+            self.children.entry(*p).or_default().push(txid);
+            if let Some(e) = self.entries.get(p) {
+                self.evictable.remove(&Self::eviction_key(p, e));
+            }
+        }
+        self.parents.insert(txid, parents);
+        let entry = MempoolEntry {
+            tx,
+            fee: Amount::from_units(fee),
+            weight,
+            size,
+            arrival: self.counter,
+            local: false,
+            returned: false,
+            policy: false,
+            name: false,
+        };
+        self.evictable.insert(Self::eviction_key(&txid, &entry));
+        self.entries.insert(txid, entry);
+        txid
     }
 
     /// Candidate transactions for a block, highest-paying first.
@@ -3282,75 +3479,6 @@ mod tests_chains {
         assert_eq!(alone, vec![sid, pid]);
     }
 
-    /// A pool entry built without any check, for measuring the template
-    /// on pools no signature could fill in a test's time: `parent`, if
-    /// given, is spent through its first output.
-    fn insert_unchecked(
-        m: &mut Mempool,
-        k: u64,
-        parent: Option<Hash256>,
-        fee: u64,
-        witness: usize,
-    ) -> Hash256 {
-        let mut fake = [0u8; 32];
-        fake[..8].copy_from_slice(&k.to_le_bytes());
-        let prev_out = OutPoint {
-            txid: parent.unwrap_or(Hash256(fake)),
-            index: 0,
-        };
-        let tx = Transaction {
-            version: 1,
-            inputs: vec![crate::tx::TxIn {
-                prev_out,
-                witness: crate::tx::Witness {
-                    pubkey: Vec::new(),
-                    signature: vec![0; witness],
-                },
-                sequence: u32::MAX,
-            }],
-            outputs: vec![TxOut {
-                value: Amount::from_units(1_000_000),
-                scheme: SchemeId::MlDsa87,
-                pubkey_hash: Hash256(fake),
-            }],
-            lock_time: k,
-        };
-        let txid = tx.txid();
-        let weight = tx.weight(WITNESS_DISCOUNT);
-        let size = tx.encode().len();
-        m.counter += 1;
-        m.bytes += size;
-        m.committed.insert(prev_out, txid);
-        m.created.insert(
-            OutPoint { txid, index: 0 },
-            UtxoEntry {
-                output: tx.outputs[0],
-                height: 1,
-                is_coinbase: false,
-            },
-        );
-        let parents: Vec<Hash256> = parent.into_iter().collect();
-        for p in &parents {
-            m.children.entry(*p).or_default().push(txid);
-        }
-        m.parents.insert(txid, parents);
-        m.entries.insert(
-            txid,
-            MempoolEntry {
-                tx,
-                fee: Amount::from_units(fee),
-                weight,
-                size,
-                arrival: m.counter,
-                local: false,
-                returned: false,
-                policy: false,
-                name: false,
-            },
-        );
-        txid
-    }
-
     /// The block order of a pool keeps every parent before its children.
     fn parents_first(m: &Mempool, order: &[Transaction]) {
         let mut seen: HashSet<Hash256> = HashSet::new();
@@ -3379,14 +3507,14 @@ mod tests_chains {
         for k in 0..links {
             // Cheap links, and a dear one at the end.
             let fee = if k + 1 == links { 50_000_000 } else { 100 };
-            let id = insert_unchecked(&mut m, k, last, fee, 4_000);
+            let id = m.insert_unchecked(k, last, fee, 4_000);
             chain.push(id);
             last = Some(id);
         }
         // Strangers of a middle rate.
         let mut strangers = HashSet::new();
         for k in 0..20 {
-            strangers.insert(insert_unchecked(&mut m, 1_000_000 + k, None, 2_000, 4_000));
+            strangers.insert(m.insert_unchecked(1_000_000 + k, None, 2_000, 4_000));
         }
         let t0 = std::time::Instant::now();
         let order = m.select_for_block(u64::MAX);
@@ -3418,12 +3546,12 @@ mod tests_chains {
         let mut chain = Vec::new();
         for k in 0..20u64 {
             let fee = if k == 19 { 5_000_000 } else { 100 };
-            let id = insert_unchecked(&mut m, k, last, fee, 4_000);
+            let id = m.insert_unchecked(k, last, fee, 4_000);
             chain.push(id);
             last = Some(id);
         }
         for k in 0..20 {
-            insert_unchecked(&mut m, 1_000_000 + k, None, 2_000, 4_000);
+            m.insert_unchecked(1_000_000 + k, None, 2_000, 4_000);
         }
         let order: Vec<Hash256> = m
             .select_for_block(u64::MAX)
@@ -3442,11 +3570,11 @@ mod tests_chains {
         // ML-DSA-87 sized witnesses, about 7.4 KB a transaction; every tenth
         // starts a chain of five.
         while m.bytes() < MEMPOOL_MAX_BYTES - 64 * 1024 {
-            let mut last = insert_unchecked(&mut m, k, None, 1_000 + k % 997, 7_300);
+            let mut last = m.insert_unchecked(k, None, 1_000 + k % 997, 7_300);
             k += 1;
             if k % 10 == 0 {
                 for _ in 0..5 {
-                    last = insert_unchecked(&mut m, k, Some(last), 500 + (k * 7) % 3_000, 7_300);
+                    last = m.insert_unchecked(k, Some(last), 500 + (k * 7) % 3_000, 7_300);
                     k += 1;
                 }
             }
@@ -3464,6 +3592,129 @@ mod tests_chains {
         assert!(!block.is_empty());
         parents_first(&m, &whole);
         assert!(d < std::time::Duration::from_secs(1), "{d:?}");
+    }
+
+    // --- The entry price and the priorities (0.6.6) -------------------------
+
+    /// The entry price is the floor while there is room; once the pool is
+    /// full, what the cheapest entries ask to be pushed out, read from the
+    /// rule that admits: a rate at the price gets in, a unit less does not.
+    #[test]
+    fn the_entry_price_follows_the_rule_that_admits() {
+        let mut probe = Mempool::new();
+        let one = probe.insert_unchecked(0, None, 1_000, 7_300);
+        let size = probe.entries[&one].size;
+        let mut m = Mempool::with_capacity(3 * size);
+        assert_eq!(m.entry_fee_rate(size), Some(MIN_FEE_RATE), "empty");
+        let ids: Vec<Hash256> = [2_000u64, 5_000, 9_000]
+            .iter()
+            .enumerate()
+            .map(|(k, fee)| m.insert_unchecked(k as u64, None, *fee, 7_300))
+            .collect();
+        let rates: Vec<u64> = ids.iter().map(|id| m.entries[id].fee_rate()).collect();
+        assert_eq!(
+            m.entry_fee_rate(0),
+            Some(MIN_FEE_RATE),
+            "room for nothing more"
+        );
+        let price = m.entry_fee_rate(size).expect("full, not closed");
+        assert_eq!(price, rates[0] + INCREMENTAL_FEE_RATE);
+        assert!(m.would_admit(price, size) && !m.would_admit(price - 1, size));
+        // Twice the size pushes out the two cheapest.
+        assert_eq!(
+            m.entry_fee_rate(2 * size),
+            Some(rates[1] + INCREMENTAL_FEE_RATE)
+        );
+        // A pool of the node's own payments lets nothing in.
+        for id in &ids {
+            let e = m.entries.get_mut(id).unwrap();
+            e.local = true;
+            let key = Mempool::eviction_key(id, e);
+            m.evictable.remove(&key);
+        }
+        assert_eq!(m.entry_fee_rate(size), None);
+        assert_eq!(
+            m.priority_fee_rate(Priority::Economy, size),
+            Err(NoAutomaticRate::NoRoom)
+        );
+    }
+
+    /// The automatic rate never goes below the entry price: a full pool of
+    /// a few dear entries asks more than the next block, which has room for
+    /// them all. Above the cap, no automatic rate is offered.
+    #[test]
+    fn the_automatic_rate_is_never_below_the_entry_price() {
+        let mut probe = Mempool::new();
+        let one = probe.insert_unchecked(0, None, 1_000, 7_300);
+        let size = probe.entries[&one].size;
+        let mut m = Mempool::with_capacity(3 * size);
+        for k in 0..3u64 {
+            m.insert_unchecked(k, None, 4_000 + k, 7_300);
+        }
+        let price = m.entry_fee_rate(TYPICAL_TX_WEIGHT as usize).unwrap();
+        assert!(price > MIN_FEE_RATE);
+        assert_eq!(m.next_block_fee_rate(TYPICAL_TX_WEIGHT), MIN_FEE_RATE);
+        assert!(
+            m.automatic_fee_rate() >= price,
+            "{} < {price}",
+            m.automatic_fee_rate()
+        );
+        for p in Priority::ALL {
+            assert!(m.priority_fee_rate(p, size).unwrap() >= m.entry_fee_rate(size).unwrap());
+        }
+
+        // Entries paying far above the cap: the price is above it too.
+        let mut dear = Mempool::with_capacity(3 * size);
+        for k in 0..3u64 {
+            dear.insert_unchecked(k, None, 50_000_000, 7_300);
+        }
+        let entry = dear.entry_fee_rate(size).unwrap();
+        assert!(entry > MAX_AUTOMATIC_FEE_RATE);
+        for p in Priority::ALL {
+            assert_eq!(
+                dear.priority_fee_rate(p, size),
+                Err(NoAutomaticRate::AboveCap { entry })
+            );
+        }
+        assert_eq!(dear.automatic_fee_rate(), MAX_AUTOMATIC_FEE_RATE);
+    }
+
+    /// Three priorities, three increasing rates on a busy pool that is not
+    /// full; the normal one is the rate of before, the next block's.
+    #[test]
+    fn three_priorities_give_increasing_rates() {
+        let mut m = Mempool::new();
+        assert_eq!(
+            m.priority_fee_rate(Priority::Economy, 20_000),
+            Ok(MIN_FEE_RATE)
+        );
+        assert_eq!(
+            m.priority_fee_rate(Priority::Normal, 20_000),
+            Ok(MIN_FEE_RATE)
+        );
+        assert_eq!(
+            m.priority_fee_rate(Priority::Fast, 20_000),
+            Ok(MIN_FEE_RATE + INCREMENTAL_FEE_RATE)
+        );
+        // More than a block's weight, far from 64 MiB.
+        for k in 0..400u64 {
+            m.insert_unchecked(k, None, 1_000 + 10 * k, 7_300);
+        }
+        let next = m
+            .next_block_fee_rate(TYPICAL_TX_WEIGHT)
+            .clamp(MIN_FEE_RATE, MAX_AUTOMATIC_FEE_RATE);
+        assert!(next > MIN_FEE_RATE);
+        let rates: Vec<u64> = Priority::ALL
+            .iter()
+            .map(|p| m.priority_fee_rate(*p, 20_000).unwrap())
+            .collect();
+        assert_eq!(rates[0], MIN_FEE_RATE);
+        assert_eq!(rates[1], next);
+        assert_eq!(m.automatic_fee_rate(), next, "the default is unchanged");
+        assert!(rates[0] < rates[1] && rates[1] < rates[2], "{rates:?}");
+        assert!(rates[2] >= next * 5 / 4);
+        assert_eq!(Priority::parse("fast"), Some(Priority::Fast));
+        assert_eq!(Priority::parse("urgent"), None);
     }
 
     /// A parent that comes back after a reorganization finds its child

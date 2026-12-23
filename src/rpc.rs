@@ -291,14 +291,54 @@ struct FeeEstimate {
     rate: u64,
 }
 
+/// Why a send gets no automatic fee: the wallet's reason, or the pool's.
+enum FeeRefusal {
+    Wallet(crate::wallet::WalletError),
+    Pool(crate::mempool::NoAutomaticRate),
+}
+
+impl From<crate::wallet::WalletError> for FeeRefusal {
+    fn from(e: crate::wallet::WalletError) -> Self {
+        FeeRefusal::Wallet(e)
+    }
+}
+
+/// The error a send answers when the pool asks more than the wallet pays
+/// on its own: said before anything is signed (0.6.6).
+fn no_automatic_rate(e: crate::mempool::NoAutomaticRate) -> Json {
+    use crate::mempool::NoAutomaticRate as N;
+    let message = match e {
+        N::AboveCap { entry } => format!(
+            "the mempool is full: getting in now takes {entry} per thousand weight units, \
+             more than the {} the wallet pays on its own. Nothing was signed. Wait for \
+             the next blocks to make room, or give the fee yourself",
+            crate::mempool::MAX_AUTOMATIC_FEE_RATE
+        ),
+        N::NoRoom => "the mempool is full of payments it keeps: nothing can get in now. \
+             Nothing was signed. Wait for the next block"
+            .to_string(),
+    };
+    rpc_error(ERR_WALLET, &message)
+}
+
+fn fee_refusal(e: FeeRefusal) -> Json {
+    match e {
+        FeeRefusal::Wallet(e) => rpc_error(ERR_WALLET, wallet_message(&e)),
+        FeeRefusal::Pool(e) => no_automatic_rate(e),
+    }
+}
+
 /// Fee for paying `total_out` units to `n_destinations` recipients, measured
 /// on the coins the selection really takes.
 ///
-/// The rate is the median of the pending transactions, never below the relay
-/// floor; the fee never goes below [`DEFAULT_FEE`]. A higher fee can require
-/// one more coin, hence a few passes; the last one is checked. Every pass
-/// chooses among `coins`, what [`Wallet::spendable`] returned for the
-/// output set at hand: read once, not once a pass.
+/// The rate is the pool's for `priority` and the size of the transaction
+/// ([`crate::mempool::Mempool::priority_fee_rate`]): never below what the
+/// pool asks to get in, and refused rather than signed when that is above
+/// what the wallet pays on its own. The fee never goes below
+/// [`DEFAULT_FEE`]. A higher fee can require one more coin, hence a few
+/// passes; the last one is checked. Every pass chooses among `coins`, what
+/// [`Wallet::spendable`] returned for the output set at hand: read once, not
+/// once a pass.
 fn automatic_fee(
     g: &Wallet,
     m: &crate::mempool::Mempool,
@@ -306,10 +346,15 @@ fn automatic_fee(
     total_out: u64,
     n_destinations: u64,
     pending: &[(crate::tx::OutPoint, crate::tx::TxOut)],
-) -> Result<FeeEstimate, crate::wallet::WalletError> {
+    priority: crate::mempool::Priority,
+) -> Result<FeeEstimate, FeeRefusal> {
     let scheme = g.scheme();
-    let rate = m.automatic_fee_rate();
+    let rate_for = |size: u64| {
+        m.priority_fee_rate(priority, usize::try_from(size).unwrap_or(usize::MAX))
+            .map_err(FeeRefusal::Pool)
+    };
     let mut fee = DEFAULT_FEE;
+    let mut rate = rate_for(crate::mempool::TYPICAL_TX_WEIGHT)?;
     for _ in 0..4 {
         let needed = total_out
             .checked_add(fee)
@@ -324,6 +369,8 @@ fn automatic_fee(
         let base_size = 8 + n * 48 + n_outputs * 41;
         let witness = n * (scheme.pubkey_len() as u64 + scheme.sig_len() as u64);
         let weight = base_size * WITNESS_DISCOUNT + witness + n_outputs * WEIGHT_PER_OUTPUT;
+        // A large transaction pushes more out of a full pool: its own size.
+        rate = rate_for(base_size + witness)?;
         // Rounded up: below the floor, the transaction is not relayed at all.
         let computed = weight.saturating_mul(rate).div_ceil(1000).max(DEFAULT_FEE);
         if computed <= fee {
@@ -3032,6 +3079,7 @@ impl RpcContext {
                 &[(identity_address, Amount::from_units(lack))],
                 None,
                 limit.map(|l| l.saturating_sub(registration_paid)),
+                crate::mempool::Priority::Normal,
             )?;
             funding_paid = paid;
             self.node.announce_tx(ftxid);
@@ -4363,11 +4411,23 @@ impl RpcContext {
         }
     }
 
+    /// The pool's contents, and its entry price for an ordinary transaction
+    /// (`entry_fee_rate`, units per thousand weight units: see
+    /// [`crate::mempool::Mempool::entry_fee_rate`]); `null` when nothing can
+    /// get in.
     fn getmempool(&self) -> Json {
-        let (n, bytes, ids) = self.node.with_mempool(|m| (m.len(), m.bytes(), m.txids()));
+        let (n, bytes, ids, entry) = self.node.with_mempool(|m| {
+            (
+                m.len(),
+                m.bytes(),
+                m.txids(),
+                m.entry_fee_rate(crate::mempool::TYPICAL_TX_WEIGHT as usize),
+            )
+        });
         Json::obj()
             .set("tx_count", Json::u64(n as u64))
             .set("bytes", Json::u64(bytes as u64))
+            .set("entry_fee_rate", entry.map_or(Json::Null, Json::u64))
             .set(
                 "txids",
                 Json::array(
@@ -6291,6 +6351,7 @@ impl RpcContext {
         }
         let dest = Address::parse_on(address, self.network)
             .map_err(|e| rpc_error(ERR_PARAMS, &format!("invalid address: {e:?}")))?;
+        let priority = crate::mempool::Priority::Normal;
 
         let g = w
             .lock()
@@ -6303,7 +6364,7 @@ impl RpcContext {
             let pending = own_pending_coins(&g, c, m);
             let coins = g.spendable(&c.utxo, c.height());
             (
-                automatic_fee(&g, m, &coins, units, 1, &pending),
+                automatic_fee(&g, m, &coins, units, 1, &pending, priority),
                 m.len() as u64,
             )
         });
@@ -6315,7 +6376,7 @@ impl RpcContext {
             change,
             total,
             rate,
-        } = estimate.map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))?;
+        } = estimate.map_err(fee_refusal)?;
         // A change below the dust floor is not an output: the send gives it
         // to the miner. Shown as change, the "exact figures" said a fee of
         // 0.00001 where 0.00006 was paid (campaign 10, `regul`).
@@ -6392,10 +6453,10 @@ impl RpcContext {
         // Each output created weighs extra: it occupies the UTXO set.
         let weight = base_size * WITNESS_DISCOUNT + witness + n_outputs * WEIGHT_PER_OUTPUT;
 
-        let (mempool_rate, pending_count) = self.node.with_mempool(|m| {
+        let (mempool_rate, pending_count, entry) = self.node.with_mempool(|m| {
             let n = m.len() as u64;
             let rate = m.automatic_fee_rate();
-            (rate, n)
+            (rate, n, m.entry_fee_rate(size as usize))
         });
         // The network floor, or the observed rate if it is higher.
         let rate = mempool_rate.max(crate::mempool::MIN_FEE_RATE);
@@ -6409,6 +6470,7 @@ impl RpcContext {
             .set("inputs", Json::u64(n_inputs))
             .set("outputs", Json::u64(n_outputs))
             .set("rate_per_kilo_weight", Json::u64(rate))
+            .set("entry_fee_rate", entry.map_or(Json::Null, Json::u64))
             .set("pending_transactions", Json::u64(pending_count))
             .set("suggested_fee", amount_json(Amount::from_units(suggested)))
             .build())
@@ -6936,7 +6998,14 @@ impl RpcContext {
             .map_err(|e| rpc_error(ERR_PARAMS, &format!("invalid address: {e:?}")))?;
 
         let max_fee = max_fee_param(params)?;
-        let (tx, txid, fee) = self.spend(w, &[(dest, Amount::from_units(units))], fee, max_fee)?;
+        let priority = crate::mempool::Priority::Normal;
+        let (tx, txid, fee) = self.spend(
+            w,
+            &[(dest, Amount::from_units(units))],
+            fee,
+            max_fee,
+            priority,
+        )?;
 
         self.node.announce_tx(txid);
 
@@ -6984,11 +7053,12 @@ impl RpcContext {
         destinations: &[(crate::address::Address, Amount)],
         fee: Option<u64>,
         max_fee: Option<u64>,
+        priority: crate::mempool::Priority,
     ) -> Result<(crate::tx::Transaction, crate::hash::Hash256, u64), Json> {
         let mut g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
-        let prepare = self.prepare_spend(&mut g, destinations, fee)?;
+        let prepare = self.prepare_spend(&mut g, destinations, fee, priority)?;
         // What the spend pays in all: the fee, and change too small to keep,
         // which goes to the fee. Above what the holder confirmed on the
         // preview, it is refused, never paid: nothing is signed yet.
@@ -7024,7 +7094,8 @@ impl RpcContext {
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
         let before = g.next_index();
-        let prepare = self.prepare_spend(&mut g, destinations, None)?;
+        let prepare =
+            self.prepare_spend(&mut g, destinations, None, crate::mempool::Priority::Normal)?;
         let fee = prepare.fee_paid();
         g.cancel_spend(prepare);
         // The change address derived for the preview, and only it, is given
@@ -7044,6 +7115,7 @@ impl RpcContext {
         g: &mut Wallet,
         destinations: &[(crate::address::Address, Amount)],
         fee: Option<u64>,
+        priority: crate::mempool::Priority,
     ) -> Result<crate::wallet::PreparedSpend, Json> {
         // 1. Reservation, under the chain lock - without the mempool, which is
         //    not needed yet.
@@ -7063,10 +7135,12 @@ impl RpcContext {
             if g.scheme().is_one_time() && g.verified_up_to() < c.height() {
                 g.scan_chain(c.height(), |h| c.block_at(h));
                 if g.verified_up_to() < c.height() {
-                    return Err(Some(crate::wallet::WalletError::VerificationBehind {
-                        verified: g.verified_up_to(),
-                        height: c.height(),
-                    }));
+                    return Err(Some(FeeRefusal::Wallet(
+                        crate::wallet::WalletError::VerificationBehind {
+                            verified: g.verified_up_to(),
+                            height: c.height(),
+                        },
+                    )));
                 }
             }
             let pending = own_pending_coins(g, c, m);
@@ -7078,16 +7152,23 @@ impl RpcContext {
             crate::wallet::largest_first(&mut coins);
             let fee = match fee {
                 Some(f) => Ok(f),
-                None => {
-                    let total_out = destinations
-                        .iter()
-                        .try_fold(0u64, |a, (_, v)| a.checked_add(v.units()))
-                        .ok_or(crate::wallet::WalletError::AmountOutOfRange);
-                    total_out.and_then(|t| {
-                        automatic_fee(g, m, &coins, t, destinations.len() as u64, &pending)
-                            .map(|e| e.fee)
-                    })
-                }
+                None => destinations
+                    .iter()
+                    .try_fold(0u64, |a, (_, v)| a.checked_add(v.units()))
+                    .ok_or(FeeRefusal::Wallet(
+                        crate::wallet::WalletError::AmountOutOfRange,
+                    ))
+                    .and_then(|t| {
+                        let n = destinations.len() as u64;
+                        automatic_fee(g, m, &coins, t, n, &pending, priority).map(|e| e.fee)
+                    }),
+            };
+            // The pool refuses what the wallet would pay: said now, nothing
+            // reserved. The wallet's own reasons go on to the checks below.
+            let fee = match fee {
+                Ok(f) => Ok(f),
+                Err(FeeRefusal::Pool(e)) => return Err(Some(FeeRefusal::Pool(e))),
+                Err(FeeRefusal::Wallet(e)) => Err(e),
             };
             let r = fee.and_then(|fee| {
                 g.prepare_spend_among(
@@ -7128,10 +7209,10 @@ impl RpcContext {
                     return Err(None);
                 }
             }
-            r.map_err(Some)
+            r.map_err(|e| Some(FeeRefusal::Wallet(e)))
         });
         let (prepare, _) = prepare.map_err(|e| match e {
-            Some(e) => rpc_error(ERR_WALLET, wallet_message(&e)),
+            Some(e) => fee_refusal(e),
             None => rpc_error(ERR_WALLET, PENDING_FUNDS),
         })?;
         Ok(prepare)
@@ -7320,7 +7401,8 @@ impl RpcContext {
         // already spent by a pending send (refused as a double spend), and
         // sealed the wallet under the chain lock.
         let max_fee = max_fee_param(params)?;
-        let (tx, txid, fee) = self.spend(w, &destinations, fee, max_fee)?;
+        let priority = crate::mempool::Priority::Normal;
+        let (tx, txid, fee) = self.spend(w, &destinations, fee, max_fee, priority)?;
 
         self.node.announce_tx(txid);
 
@@ -10058,6 +10140,73 @@ mod tests {
         if fee > 0 {
             assert_eq!(units(&after, "spendable"), total - 100_000 - fee);
         }
+    }
+
+    /// The node's pool, made full of `count` strangers paying `fee` each:
+    /// room for them alone. Returns the size of one.
+    fn fill_pool(c: &RpcContext, count: u64, fee: u64) -> usize {
+        c.node.with_mempool(|m| {
+            let mut probe = crate::mempool::Mempool::new();
+            let one = probe.insert_unchecked(0, None, fee, 7_300);
+            let size = probe.get(&one).unwrap().encode().len();
+            *m = crate::mempool::Mempool::with_capacity(count as usize * size);
+            for k in 0..count {
+                m.insert_unchecked(k, None, fee, 7_300);
+            }
+            size
+        })
+    }
+
+    /// A full pool asking more than the wallet pays on its own: the send is
+    /// refused before anything is signed, and says why; `getmempool` and
+    /// `estimatefee` state the entry price.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_send_the_pool_would_refuse_is_not_signed() {
+        let c = context_with_funds();
+        let to = c.wallet.as_ref().unwrap().lock().unwrap().new_address();
+        let to = to.to_string_bech32();
+        fill_pool(&c, 8, 50_000_000);
+        let entry = c
+            .node
+            .with_mempool(|m| m.entry_fee_rate(crate::mempool::TYPICAL_TX_WEIGHT as usize))
+            .unwrap();
+        assert!(entry > crate::mempool::MAX_AUTOMATIC_FEE_RATE);
+        let pool = call_ok(&c, "getmempool", "{}");
+        assert_eq!(
+            pool.get("entry_fee_rate").and_then(|v| v.as_u64()),
+            Some(entry)
+        );
+        let estimate = call_ok(&c, "estimatefee", "{}");
+        assert!(
+            estimate
+                .get("entry_fee_rate")
+                .and_then(|v| v.as_u64())
+                .unwrap()
+                >= entry
+        );
+        for (method, params) in [
+            (
+                "sendtoaddress",
+                format!(r#"{{"address":"{to}","units":100000}}"#),
+            ),
+            (
+                "sendmany",
+                format!(r#"{{"destinations":[{{"address":"{to}","units":100000}}]}}"#),
+            ),
+        ] {
+            let r = call(&c, method, &params);
+            let text = error_text(&r);
+            assert!(
+                text.contains("Nothing was signed") && text.contains("full"),
+                "{method}: {}",
+                r.encode()
+            );
+        }
+        assert_eq!(c.node.with_mempool(|m| m.len()), 8, "nothing got in");
+        let g = c.wallet.as_ref().unwrap().lock().unwrap();
+        assert!(g.reserved_indices().is_empty(), "nothing reserved");
+        assert!(g.consumed_indices().is_empty(), "nothing signed");
     }
 
     /// A single send pays several recipients: the transaction does carry all
