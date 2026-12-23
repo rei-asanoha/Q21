@@ -7982,7 +7982,9 @@ impl Node {
                 }
                 // Refused for where we stand, not for what it is: no
                 // penalty, and the slot of a body we asked for is free. See
-                // `refusal_is_contextual`.
+                // `refusal_is_contextual`. A header alone is never refused
+                // for the depth surcharge or the undo window, which need the
+                // block in the index: a kept block is resumed by `integrate`.
                 e if refusal_is_contextual(&e) => {
                     report_beyond_finality(&e);
                     note_future_block(&e, g.peers.get(&id).and_then(|p| clock_sign_source(p, id)));
@@ -8292,11 +8294,12 @@ impl Node {
                 // branch heavier than ours outgrew the side bodies' budget
                 // before its surcharge was paid, at every attempt (campaign
                 // 10, round 4, `arch`). Heavier than the tip, it is no junk.
-                if matches!(
+                let kept = matches!(
                     e,
                     crate::chain::ChainError::InsufficientWorkForDepth { .. }
                         | crate::chain::ChainError::UndoWindowTooShort { .. }
-                ) && g.chain.has_block(&bid)
+                ) && g.chain.has_block(&bid);
+                if kept
                     && (g.chain.side_branch_within(&bid, SIDE_BRANCH_KEPT_BLOCKS)
                         || g.chain.wants_on_disk(&bid))
                 {
@@ -8311,6 +8314,27 @@ impl Node {
                         .get(&source)
                         .and_then(|p| clock_sign_source(p, source)),
                 );
+                // Kept, it is a parent like any other, as a side block is:
+                // its slot is freed, the rest of the batch is still asked
+                // for, and what waited for it goes through.
+                //
+                // # The defect this closes (live campaign of 0.6.6, KO-1)
+                //
+                // The batch was cleared and the compact block parked on it
+                // never resumed. After a branch forking twenty blocks deep
+                // was released to one node, its neighbors fetched the
+                // branch up to the blocks short of the surcharge, then never
+                // took the announced block that paid it: they stayed on the
+                // old chain for one to two minutes, and dropped the honest
+                // relayer as withholding. Nothing is resumed that the chain
+                // did not keep: a block refused outright still frees only its
+                // slot, and each kept block is resumed once (`has_block`
+                // stops a second pass), so no loop and no free work for a
+                // peer feeding refused blocks.
+                if kept {
+                    Self::body_arrived(g, source, outgoing);
+                    return Self::resume_parked(g, stats, bid, source, outgoing);
+                }
                 if let Some(p) = g.peers.get_mut(&source) {
                     if p.requested_bodies.remove(&bid).is_some() {
                         p.bodies_to_request.clear();
