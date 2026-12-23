@@ -6488,17 +6488,23 @@ impl RpcContext {
                 },
             );
         }
-        // The rate of the priority asked for. Past the cap, what it takes to
-        // get in now, said as such: the wallet would not pay it on its own,
-        // the holder may.
+        // The rate of the priority asked for, never above the cap. Past it,
+        // what it takes to get in now is said apart, in `required_fee`: the
+        // wallet would not pay it on its own, the holder may, knowingly.
+        //
+        // # The defect this closes (review of 0.6.6)
+        //
+        // `suggested_fee` was the entry price itself, uncapped, and the
+        // wallet page writes the suggestion in the fee field, which a send
+        // then pays as an explicit fee: whoever kept the pools full set the
+        // fee of every payment made from the page, the very inflation the
+        // cap exists against (campaign 4).
         let (rate, above_cap) = match rates.iter().find(|(p, _)| *p == priority) {
             Some((_, Ok(rate))) => (*rate, false),
-            _ => (
-                entry.unwrap_or(crate::mempool::MAX_AUTOMATIC_FEE_RATE),
-                true,
-            ),
+            _ => (crate::mempool::MAX_AUTOMATIC_FEE_RATE, true),
         };
         let suggested = fee_at(rate);
+        let required = entry.map(fee_at);
 
         Ok(Json::obj()
             .set("estimated_size_bytes", Json::u64(size))
@@ -6507,6 +6513,10 @@ impl RpcContext {
             .set("outputs", Json::u64(n_outputs))
             .set("rate_per_kilo_weight", Json::u64(rate))
             .set("entry_fee_rate", entry.map_or(Json::Null, Json::u64))
+            .set(
+                "required_fee",
+                required.map_or(Json::Null, |f| amount_json(Amount::from_units(f))),
+            )
             .set("priority", Json::str(priority.name()))
             .set("priorities", priorities.build())
             .set("above_automatic_cap", Json::Bool(above_cap))
@@ -10530,6 +10540,25 @@ mod tests {
                 .unwrap()
                 >= entry
         );
+        // The suggestion stays within the cap; what the pool asks is said
+        // apart (review of 0.6.6).
+        assert_eq!(estimate.get("above_automatic_cap"), Some(&Json::Bool(true)));
+        assert_eq!(
+            estimate
+                .get("rate_per_kilo_weight")
+                .and_then(|v| v.as_u64()),
+            Some(crate::mempool::MAX_AUTOMATIC_FEE_RATE)
+        );
+        let weight = estimate
+            .get("estimated_weight")
+            .and_then(|v| v.as_u64())
+            .unwrap();
+        let suggested = units_of(&estimate, "suggested_fee");
+        assert!(
+            suggested <= (weight * crate::mempool::MAX_AUTOMATIC_FEE_RATE).div_ceil(1000),
+            "{suggested}"
+        );
+        assert!(units_of(&estimate, "required_fee") > suggested);
         for (method, params) in [
             (
                 "sendtoaddress",
