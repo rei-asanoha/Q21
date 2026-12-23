@@ -13,7 +13,7 @@
 //! The wallet is written as the node writes it (`write_wallet` of the
 //! binary: sealed with the session key, synced, renamed, the serial, the
 //! address cache), and the wallet's own pending payments as the node writes
-//! them (`own-sends.dat`), in a directory of the scratch disk.
+//! them (`own-sends.log`), in a directory of the scratch disk.
 //!
 //! Run: `cargo run --release --locked --features mldsa --example
 //! explorer_contention -- [coins,coins,...] [seconds] [pending]` (default
@@ -290,15 +290,18 @@ mod bench {
         let sink_times = Arc::new(Mutex::new(Vec::new()));
         {
             let key = q21_core::state::datadir_key(&dir).unwrap();
-            let path = dir.join("own-sends.dat");
+            let mut store = q21_core::own_sends::OwnSends::new(
+                &dir.join("own-sends.dat"),
+                &dir.join("own-sends.log"),
+                key,
+            );
             let times = sink_times.clone();
             node.with_mempool(|m| {
-                m.set_local_sink(Box::new(move |txs| {
+                m.set_local_sink(Box::new(move |all, new| {
                     let t = Instant::now();
-                    q21_core::state::MempoolStore::new(&path, key)
-                        .save(txs)
-                        .unwrap();
+                    let all = store.write(all, new).unwrap();
                     times.lock().unwrap().push(ms(t.elapsed()));
+                    all
                 }))
             });
         }

@@ -73,6 +73,7 @@ pub mod names;
 pub mod nat;
 pub mod net;
 pub mod outbox;
+pub mod own_sends;
 pub mod policy;
 pub mod pow;
 pub mod prompt;

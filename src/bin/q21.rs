@@ -1092,23 +1092,23 @@ fn mempool_path(d: &Path) -> PathBuf {
 
 /// The wallet's own pending payments, written each time one is accepted (see
 /// `Mempool::set_local_sink`): `mempool.dat` is written at a clean shutdown
-/// only.
+/// only. The full list, and the payments accepted since it was written: see
+/// `q21_core::own_sends`.
 fn own_sends_path(d: &Path) -> PathBuf {
     d.join("own-sends.dat")
 }
 
-/// Writes the wallet's own pending payments, or removes the file when there
-/// are none.
-fn write_own_sends(datadir: &Path, txs: &[q21_core::tx::Transaction]) {
-    let Ok(key) = q21_core::state::datadir_key(datadir) else {
-        return;
-    };
-    let store = q21_core::state::MempoolStore::new(own_sends_path(datadir), key);
-    if txs.is_empty() {
-        let _ = store.remove();
-    } else if let Err(e) = store.save(txs) {
-        eprintln!("warning: pending payments of this wallet not written: {e}");
-    }
+fn own_sends_journal_path(d: &Path) -> PathBuf {
+    d.join("own-sends.log")
+}
+
+fn own_sends(datadir: &Path) -> Option<q21_core::own_sends::OwnSends> {
+    let key = q21_core::state::datadir_key(datadir).ok()?;
+    Some(q21_core::own_sends::OwnSends::new(
+        &own_sends_path(datadir),
+        &own_sends_journal_path(datadir),
+        key,
+    ))
 }
 
 /// The tip this node was on when it last wrote it: kept at the next start over
@@ -2007,6 +2007,7 @@ fn set_aside_old_chain(datadir: &Path, seen_genesis: Hash256) -> Result<(), Stri
         peers_path(datadir),
         mempool_path(datadir),
         own_sends_path(datadir),
+        own_sends_journal_path(datadir),
         adoption_path(datadir),
     ];
     let mut moved = 0;
@@ -6030,19 +6031,15 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // from the history, and a second payment could confirm beside the first
     // (challenge after campaign 14, C5-1). Replayed like the rest: one the
     // chain confirmed or made impossible meanwhile is refused.
-    if let Some(store) = q21_core::state::datadir_key(datadir)
-        .ok()
-        .map(|key| q21_core::state::MempoolStore::new(own_sends_path(datadir), key))
-        .filter(|store| store.exists())
-    {
-        match store.load() {
-            Ok(own) => {
-                let known: std::collections::HashSet<q21_core::hash::Hash256> =
-                    saved.iter().map(|t| t.txid()).collect();
-                saved.extend(own.into_iter().filter(|t| !known.contains(&t.txid())));
-            }
-            Err(e) => eprintln!("warning: pending payments of this wallet ignored ({e})"),
+    let own_sends = own_sends(datadir);
+    if let Some(store) = &own_sends {
+        let (own, warnings) = store.load();
+        for w in warnings {
+            eprintln!("warning: {w}");
         }
+        let known: std::collections::HashSet<q21_core::hash::Hash256> =
+            saved.iter().map(|t| t.txid()).collect();
+        saved.extend(own.into_iter().filter(|t| !known.contains(&t.txid())));
     }
     if !abandoned.is_empty() || !saved.is_empty() {
         // The wallet's own payments are its own again: a full pool never
@@ -6098,13 +6095,16 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     write_active_tip(datadir, &node.with_chain(|c| c.tip_id()));
     // From here on, each payment of this wallet is on disk the moment the
     // pool takes it; the file is brought up to date with what was restored.
-    if !wallet_less {
-        let d = datadir.to_path_buf();
-        let own = node.with_chain_and_mempool(|_, m| {
-            m.set_local_sink(Box::new(move |txs| write_own_sends(&d, txs)));
-            m.ordered_local_transactions()
+    if let Some(mut store) = own_sends.filter(|_| !wallet_less) {
+        node.with_mempool(|m| {
+            m.set_local_sink(Box::new(move |all, new| {
+                store.write(all, new).unwrap_or_else(|e| {
+                    eprintln!("warning: pending payments of this wallet not written: {e}");
+                    true
+                })
+            }));
+            m.write_all_local();
         });
-        write_own_sends(datadir, &own);
     }
 
     if !quiet {
@@ -7417,10 +7417,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
         }
     }
     if !wallet_less {
-        write_own_sends(
-            datadir,
-            &node.with_mempool(|m| m.ordered_local_transactions()),
-        );
+        node.with_mempool(|m| m.write_all_local());
     }
     // The tip the pool above was saved against: kept at the next start.
     write_active_tip(datadir, &node.with_chain(|c| c.tip_id()));

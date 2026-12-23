@@ -41,6 +41,7 @@ use crate::utxo::{UtxoEntry, UtxoSet, UtxoView};
 use crate::validate::{self, ValidationError};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Maximum size of the mempool, in serialized bytes.
@@ -403,31 +404,45 @@ impl UtxoView for MempoolView<'_> {
 }
 
 /// Where the wallet's own pending transactions are written each time one is
-/// accepted (see [`Mempool::set_local_sink`]).
-pub type LocalSink = Box<dyn Fn(&[Transaction]) + Send + Sync>;
+/// accepted (see [`Mempool::set_local_sink`]): the full list when it is asked
+/// for, and those accepted since the last call, in the order the pool took
+/// them (some may be in the list too). Returns once they are written, and
+/// says whether it wants the full list next time
+/// (see [`crate::own_sends::OwnSends::write`]).
+pub type LocalSink = Box<dyn FnMut(Option<Vec<Transaction>>, Vec<Transaction>) -> bool + Send>;
 
-/// The sink, and the last state of the wallet's pending transactions it
-/// wrote.
+/// What waits for the sink.
+#[derive(Default)]
+struct LocalQueue {
+    all: Option<Vec<Transaction>>,
+    new: Vec<Transaction>,
+}
+
+/// The sink, and what it has yet to write.
 ///
-/// States are numbered under the node's lock, in the order the pool reached
-/// them, and written outside it: two sends finishing together may reach
-/// the disk in the other order. A state older than the one written is not
-/// written over it: the file would lose the newer payment, though its
-/// sender was told it was safe. The newer state holds the older one's
-/// payments, or they left the pool since.
+/// The pool queues under the node's lock, in its own order; the writes happen
+/// outside it. Whoever holds the sink writes **everything** queued so far: a
+/// child never reaches the disk before its parent, a full list never drops a
+/// payment accepted after it was taken, and sends finishing together share
+/// one write. A sender comes back from [`LocalWriter::write`] only once its
+/// payment is written: taken by another, that one still holds the sink.
 struct LocalWriter {
-    sink: LocalSink,
-    written: Mutex<u64>,
+    sink: Mutex<LocalSink>,
+    queue: Mutex<LocalQueue>,
+    /// The sink wants the full list with the next payment.
+    want_all: AtomicBool,
 }
 
 impl LocalWriter {
-    fn write(&self, state: u64, txs: &[Transaction]) {
-        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
-        if *written >= state {
+    fn write(&self) {
+        let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+        let queued = std::mem::take(&mut *self.queue.lock().unwrap_or_else(|e| e.into_inner()));
+        if queued.all.is_none() && queued.new.is_empty() {
             return;
         }
-        (self.sink)(txs);
-        *written = state;
+        if sink(queued.all, queued.new) {
+            self.want_all.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -461,8 +476,7 @@ fn after_unlock(write: AfterUnlock) {
 ///
 /// # The defect this closes (0.6.3)
 ///
-/// They were written under the lock: the whole file, every pending payment
-/// of the wallet with its signatures, synced to the disk, at each send. The
+/// They were written under the lock, and synced to the disk, at each send. The
 /// explorer of the same node, a block arriving, a peer asking: everything
 /// waited for the disk. A caller still returns only once the file holds its
 /// payment, as before: a send is answered "accepted" when a crash can no
@@ -486,8 +500,8 @@ pub fn writing_after_unlock<R>(locked: impl FnOnce() -> R) -> R {
 
 #[derive(Default)]
 pub struct Mempool {
-    /// Called with the wallet's own pending transactions, parents first,
-    /// each time one more is accepted: the node writes them to disk at once.
+    /// Called with each of the wallet's own transactions the pool accepts:
+    /// the node writes it to disk at once.
     /// The pool is otherwise written at a clean shutdown only, and a crash
     /// after a send forgot a payment already broadcast — the wallet showed
     /// its coins free again, and a second payment could confirm beside the
@@ -496,9 +510,6 @@ pub struct Mempool {
     /// Under the node's lock, the write waits until the lock is let go: see
     /// [`writing_after_unlock`].
     local_sink: Option<Arc<LocalWriter>>,
-    /// States of the wallet's pending transactions handed to the sink so far
-    /// (see [`LocalWriter`]).
-    local_states: u64,
     entries: HashMap<Hash256, MempoolEntry>,
     /// Outputs committed by the mempool: detects double spends.
     committed: HashMap<OutPoint, Hash256>,
@@ -1121,9 +1132,17 @@ impl Mempool {
     /// The order is also deterministic for a given state: two nodes in the same
     /// state write the same file, which makes the pools comparable.
     pub fn ordered_transactions(&self) -> Vec<Transaction> {
+        self.ordered_entries()
+            .into_iter()
+            .map(|e| e.tx.clone())
+            .collect()
+    }
+
+    /// The entries behind [`Mempool::ordered_transactions`], not copied.
+    fn ordered_entries(&self) -> Vec<&MempoolEntry> {
         let mut remaining: Vec<Hash256> = self.txids();
         let mut emitted: HashSet<Hash256> = HashSet::new();
-        let mut out: Vec<Transaction> = Vec::with_capacity(remaining.len());
+        let mut out: Vec<&MempoolEntry> = Vec::with_capacity(remaining.len());
 
         // At most as many passes as transactions: a chain of N transactions
         // needs N of them in the worst case, and the loop stops as soon as a
@@ -1142,7 +1161,7 @@ impl Mempool {
                     .unwrap_or(true);
                 if ready {
                     if let Some(e) = self.entries.get(&id) {
-                        out.push(e.tx.clone());
+                        out.push(e);
                     }
                     emitted.insert(id);
                 } else {
@@ -1194,7 +1213,7 @@ impl Mempool {
     ) -> Result<Hash256, MempoolError> {
         let accepted = self.accept_with(tx, utxo, network, height, true, false);
         if accepted.is_ok() {
-            self.hand_to_sink();
+            self.hand_to_sink(vec![tx.clone()], false);
         }
         accepted
     }
@@ -1203,29 +1222,45 @@ impl Mempool {
     /// time one is accepted.
     pub fn set_local_sink(&mut self, sink: LocalSink) {
         self.local_sink = Some(Arc::new(LocalWriter {
-            sink,
-            written: Mutex::new(0),
+            sink: Mutex::new(sink),
+            queue: Mutex::default(),
+            want_all: AtomicBool::new(false),
         }));
     }
 
-    /// Hands the wallet's own pending transactions, as they stand now, to
-    /// the sink: at once, or, under the node's lock, as soon as the lock is
-    /// let go (see [`writing_after_unlock`]).
-    fn hand_to_sink(&mut self) {
+    /// Hands the full list of the wallet's own pending transactions to the
+    /// sink: at a start and at a stop.
+    pub fn write_all_local(&mut self) {
+        self.hand_to_sink(Vec::new(), true);
+    }
+
+    /// Hands the wallet's own transactions just accepted to the sink, with
+    /// the full list if `all` or if the sink asked for it: at once, or, under
+    /// the node's lock, as soon as the lock is let go (see
+    /// [`writing_after_unlock`]). In the ordinary case nothing but `new` is
+    /// copied under the lock.
+    fn hand_to_sink(&mut self, new: Vec<Transaction>, all: bool) {
         let Some(writer) = self.local_sink.clone() else {
             return;
         };
-        self.local_states += 1;
-        let state = self.local_states;
-        let txs = self.ordered_local_transactions();
-        after_unlock(Box::new(move || writer.write(state, &txs)));
+        let all = writer.want_all.swap(false, Ordering::Relaxed) || all;
+        let list = all.then(|| self.ordered_local_transactions());
+        {
+            let mut q = writer.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if list.is_some() {
+                q.all = list;
+            }
+            q.new.extend(new);
+        }
+        after_unlock(Box::new(move || writer.write()));
     }
 
     /// The wallet's own pending transactions, parents before children.
     pub fn ordered_local_transactions(&self) -> Vec<Transaction> {
-        self.ordered_transactions()
+        self.ordered_entries()
             .into_iter()
-            .filter(|tx| self.entries.get(&tx.txid()).is_some_and(|e| e.local))
+            .filter(|e| e.local)
+            .map(|e| e.tx.clone())
             .collect()
     }
 
@@ -1710,7 +1745,7 @@ impl Mempool {
         height: u64,
     ) -> usize {
         let mut back = 0;
-        let mut own_back = false;
+        let mut own_back = Vec::new();
         for b in blocks {
             // The first transaction of a block is its coinbase: it has no
             // place in a pool.
@@ -1730,14 +1765,18 @@ impl Mempool {
                     .is_ok()
                 {
                     back += 1;
-                    own_back |= local;
+                    if local {
+                        own_back.push(tx.clone());
+                    }
                 }
             }
         }
         // A payment of this wallet that a reorganization put back is pending
-        // again: on disk again, like one just sent (D2-1).
-        if own_back {
-            self.hand_to_sink();
+        // again: on disk again, like one just sent (D2-1). With the full
+        // list: what is on disk may hold a child of it, and must keep the
+        // parent first.
+        if !own_back.is_empty() {
+            self.hand_to_sink(own_back, true);
         }
         back
     }
@@ -4131,8 +4170,10 @@ mod tests_chains {
         // the reorganization does not forget it (D2-1).
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let s = seen.clone();
-        m.set_local_sink(Box::new(move |txs| {
-            *s.lock().unwrap() = txs.iter().map(|t| t.txid()).collect();
+        m.set_local_sink(Box::new(move |all, _| {
+            let all = all.expect("the full list");
+            *s.lock().unwrap() = all.iter().map(|t| t.txid()).collect();
+            false
         }));
         m.return_abandoned(&[b], &c.utxo, NETWORK, c.height());
         assert!(m.entries[&id].local);
@@ -4141,8 +4182,8 @@ mod tests_chains {
     }
 
     /// Challenge after campaign 14, C5-1: each of the wallet's own payments
-    /// reaches the sink — the disk — the moment it is accepted, with the ones
-    /// still pending before it; a stranger's transaction does not.
+    /// reaches the sink — the disk — the moment it is accepted, alone: those
+    /// before it are written already.
     #[test]
     fn a_local_payment_is_handed_to_the_sink_at_once() {
         use std::sync::{Arc, Mutex};
@@ -4150,10 +4191,12 @@ mod tests_chains {
         let mut m = Mempool::new();
         let seen: Arc<Mutex<Vec<Vec<Hash256>>>> = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
-        m.set_local_sink(Box::new(move |txs| {
+        m.set_local_sink(Box::new(move |all, new| {
+            assert!(all.is_none(), "the whole list, for one payment");
             s.lock()
                 .unwrap()
-                .push(txs.iter().map(|t| t.txid()).collect());
+                .push(new.iter().map(|t| t.txid()).collect());
+            false
         }));
         let first = spend_with_pending(&mut single, &c, &m, 1_000);
         let a = m
@@ -4164,9 +4207,7 @@ mod tests_chains {
         let b = m
             .accept_local(&second, &c.utxo, NETWORK, c.height())
             .unwrap();
-        let last = seen.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(last.len(), 2);
-        assert!(last.contains(&a) && last.contains(&b));
+        assert_eq!(*seen.lock().unwrap(), vec![vec![a], vec![b]]);
         // Refused: nothing written. Not the wallet's: nothing written.
         assert!(m
             .accept_local(&second, &c.utxo, NETWORK, c.height())
@@ -4184,8 +4225,9 @@ mod tests_chains {
         let lock = Mutex::new(Mempool::new());
         let seen: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
-        lock.lock().unwrap().set_local_sink(Box::new(move |txs| {
-            s.lock().unwrap().push(txs.len());
+        lock.lock().unwrap().set_local_sink(Box::new(move |_, new| {
+            s.lock().unwrap().push(new.len());
+            false
         }));
         let first = spend_with_pending(&mut single, &c, &lock.lock().unwrap(), 1_000);
         let accepted = writing_after_unlock(|| {
@@ -4198,25 +4240,59 @@ mod tests_chains {
         assert_eq!(*seen.lock().unwrap(), vec![1], "not written once let go");
     }
 
-    /// A state of the wallet's pending payments older than the one written
-    /// is never written over it: two sends finishing together may reach the
-    /// disk in the other order.
+    /// Two sends finishing together may reach the disk in the other order:
+    /// whoever comes first writes both, in the order the pool took them, so
+    /// a child is never on disk without its parent. The sink gets the full
+    /// list when it asked for it, and no payment accepted after that list
+    /// was taken is lost with it.
     #[test]
-    fn an_older_state_of_the_pending_payments_is_not_written_over_a_newer_one() {
+    fn payments_reach_the_sink_in_the_order_the_pool_took_them() {
         use std::sync::{Arc, Mutex};
+        type Seen = (Option<Vec<Hash256>>, Vec<Hash256>);
         let (mut single, _, c) = two_wallets();
-        let tx = spend_with_pending(&mut single, &c, &Mempool::new(), 1_000);
-        let seen: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut m = Mempool::new();
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
-        let writer = LocalWriter {
-            sink: Box::new(move |txs| s.lock().unwrap().push(txs.len())),
-            written: Mutex::new(0),
+        m.set_local_sink(Box::new(move |all, new| {
+            let ids = |v: Vec<Transaction>| v.iter().map(|t| t.txid()).collect::<Vec<_>>();
+            let mut seen = s.lock().unwrap();
+            seen.push((all.map(ids), ids(new)));
+            // The list is asked for after the first write.
+            seen.len() == 1
+        }));
+        let writer = m.local_sink.clone().unwrap();
+        // Accepts `n` chained payments as `n` threads would, none of them
+        // having written yet.
+        let mut send = |m: &mut Mempool, n: usize| -> Vec<Hash256> {
+            let before = AFTER_UNLOCK.with(|q| q.borrow_mut().replace(Vec::new()));
+            let ids = (0..n)
+                .map(|_| {
+                    let tx = spend_with_pending(&mut single, &c, m, 1_000);
+                    m.accept_local(&tx, &c.utxo, NETWORK, c.height()).unwrap()
+                })
+                .collect();
+            AFTER_UNLOCK.with(|q| *q.borrow_mut() = before);
+            ids
         };
-        // The second state holds two payments, the first one only.
-        writer.write(2, &[tx.clone(), tx.clone()]);
-        writer.write(1, std::slice::from_ref(&tx));
-        writer.write(3, &[tx.clone(), tx.clone(), tx]);
-        assert_eq!(*seen.lock().unwrap(), vec![2, 3]);
+        let first = send(&mut m, 2);
+        writer.write();
+        // The other thread comes second: nothing is left for it to write.
+        writer.write();
+        assert_eq!(*seen.lock().unwrap(), vec![(None, first.clone())]);
+        let next = send(&mut m, 2);
+        writer.write();
+        let (all, new) = seen.lock().unwrap().pop().unwrap();
+        // The list was taken with the third payment; the fourth is beside it.
+        let mut listed = all.expect("the full list, asked for");
+        listed.sort_unstable();
+        let mut expected = vec![first[0], first[1], next[0]];
+        expected.sort_unstable();
+        assert_eq!(listed, expected);
+        assert_eq!(new, next);
+        // Asked for once: not again.
+        let last = send(&mut m, 1);
+        writer.write();
+        assert_eq!(seen.lock().unwrap().pop().unwrap(), (None, last));
     }
 
     /// At a full pool, a child never makes room by evicting the very parent it

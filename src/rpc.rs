@@ -10956,7 +10956,10 @@ mod tests {
         let written: Arc<Mutex<Vec<Transaction>>> = Arc::default();
         let sink = written.clone();
         c.node.with_mempool(|m| {
-            m.set_local_sink(Box::new(move |txs| *sink.lock().unwrap() = txs.to_vec()))
+            m.set_local_sink(Box::new(move |_, new| {
+                sink.lock().unwrap().extend(new);
+                false
+            }))
         });
         let mut other = Wallet::from_seed([0x16; 32], NETWORK);
         let to = other.new_address().to_string_bech32();
@@ -11505,13 +11508,14 @@ mod tests {
         let (release, released) = mpsc::channel::<()>();
         let (started, released) = (Mutex::new(started), Mutex::new(released));
         c.node.with_mempool(|m| {
-            m.set_local_sink(Box::new(move |_| {
+            m.set_local_sink(Box::new(move |_, _| {
                 let _ = started.lock().unwrap().send(());
                 // Never longer than this, whatever happens to the test.
                 let _ = released
                     .lock()
                     .unwrap()
                     .recv_timeout(Duration::from_secs(30));
+                false
             }))
         });
         let to = Wallet::from_seed([0x14; 32], NETWORK)

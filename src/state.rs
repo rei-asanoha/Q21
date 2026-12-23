@@ -891,8 +891,9 @@ impl MempoolStore {
         self.path.exists()
     }
 
-    /// Writes the pending transactions, parents before children.
-    pub fn save(&self, transactions: &[crate::tx::Transaction]) -> Result<(), StateError> {
+    /// Writes the pending transactions, parents before children; answers the
+    /// size of the file.
+    pub fn save(&self, transactions: &[crate::tx::Transaction]) -> Result<u64, StateError> {
         let mut w = Writer::with_capacity(64 + transactions.len() * 256);
         w.bytes(MEMPOOL_MAGIC);
         w.u32(VERSION);
@@ -908,15 +909,22 @@ impl MempoolStore {
         // Same discipline as the address cache: pending transactions tell who
         // pays whom, and the file is born restricted.
         let tmp = self.path.with_extension("tmp");
-        {
+        let write = || -> std::io::Result<()> {
             use std::io::Write;
             let mut f = create_private_temp(&tmp)?;
             f.write_all(&data)?;
             f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &self.path)
+        };
+        if let Err(e) = write() {
+            // Left behind on a full disk, it would take the room the next,
+            // smaller write needs.
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
         }
-        std::fs::rename(&tmp, &self.path)?;
         restrict(&self.path);
-        Ok(())
+        Ok(data.len() as u64)
     }
 
     /// Reads back the pending transactions.
