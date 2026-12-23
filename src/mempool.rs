@@ -108,6 +108,12 @@ pub const PACKAGE_CANDIDATES: usize = 256;
 /// pushed out as a package: its leaves still are, one by one.
 pub const PACKAGE_MAX: usize = 64;
 
+/// Ancestors a block template counts at most in one transaction's package
+/// (see `Mempool::block_order`). Far above the chains the wallet builds
+/// ([`crate::rpc::MAX_UNCONFIRMED_CHAIN`]); a deeper transaction is taken on
+/// its own rate once its parents are in.
+pub const BLOCK_PACKAGE_MAX: usize = 64;
+
 /// The node's own confirmed transactions remembered, for a reorganization
 /// that would bring them back. Far beyond what six blocks can hold.
 pub const LOCAL_CONFIRMED_MAX: usize = 4096;
@@ -1561,9 +1567,29 @@ impl Mempool {
     }
 
     /// The order of [`Self::select_for_block`], without copying anything.
+    ///
+    /// # By package (0.6.6)
+    ///
+    /// Each step takes the transaction whose **ancestor package** — itself
+    /// and its in-pool ancestors not taken yet — pays the best rate, and
+    /// takes the whole package, parents first. Ordered by their own rate, a
+    /// child paying well for a cheap parent waited until the parent's own
+    /// rate came up: under congestion it never did, and a wallet could not
+    /// speed up a payment by spending its change at a higher rate (30-hour
+    /// test of 0.6.4). Eviction already reasoned on packages
+    /// ([`Self::room_for`]); the template now does too.
+    ///
+    /// # Bounded
+    ///
+    /// The pool does not bound its chains: 64 MiB hold chains of thousands of
+    /// links. The ancestor walk of a transaction stops past
+    /// [`BLOCK_PACKAGE_MAX`]; a transaction deeper than that is taken on its
+    /// own rate, once its parents are in, as before. Each transaction taken
+    /// updates the packages of its descendants within that bound, so the
+    /// work is at most `n * BLOCK_PACKAGE_MAX` heap operations, `n log n`
+    /// when the pool holds no chains.
     fn block_order(&self, max_weight: u64) -> Vec<&MempoolEntry> {
-        // The identifiers are computed **once**, not on each comparison of the
-        // sort.
+        // The identifiers come from the map's keys, computed **once**.
         //
         // The previous version called `txid()` — a hash over the whole
         // serialized transaction — inside the comparator, hence O(n log n)
@@ -1571,58 +1597,143 @@ impl Mempool {
         // measured **3.96 seconds to pick a single transaction**, and that
         // under the node's global lock: everything stopped during that time,
         // on every block template.
-        let mut v: Vec<(&MempoolEntry, Hash256, u64)> = self
-            .entries
+        let mut nodes: Vec<(&MempoolEntry, Hash256)> =
+            self.entries.iter().map(|(id, e)| (e, *id)).collect();
+        // A fixed numbering, so that two miners with the same pool build the
+        // same block.
+        nodes.sort_unstable_by(|a, b| a.0.arrival.cmp(&b.0.arrival).then(a.1.cmp(&b.1)));
+        let n = nodes.len();
+        let index: HashMap<Hash256, usize> = nodes
             .iter()
-            .map(|(id, e)| (e, *id, e.fee_rate()))
+            .enumerate()
+            .map(|(i, (_, id))| (*id, i))
             .collect();
-        v.sort_by(|(a, ida, rate_a), (b, idb, rate_b)| {
-            rate_b
-                .cmp(rate_a)
-                .then(a.arrival.cmp(&b.arrival))
-                .then(ida.cmp(idb))
-        });
+        let parents: Vec<Vec<usize>> = nodes
+            .iter()
+            .map(|(_, id)| {
+                let mut v: Vec<usize> = self
+                    .parents
+                    .get(id)
+                    .map(|ps| ps.iter().filter_map(|p| index.get(p).copied()).collect())
+                    .unwrap_or_default();
+                v.sort_unstable();
+                v.dedup();
+                v
+            })
+            .collect();
+
+        // --- The ancestors of each transaction, within the bound.
+        //
+        // `None`: deeper than the bound, taken on its own once its parents
+        // are in. An ancestor of a bounded set has a smaller bounded set, so
+        // every member of a package has one.
+        let mut mark: Vec<usize> = vec![usize::MAX; n];
+        let mut ancestors: Vec<Option<Vec<usize>>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut found: Vec<usize> = Vec::new();
+            let mut todo: Vec<usize> = parents[i].clone();
+            let mut bounded = true;
+            while let Some(p) = todo.pop() {
+                if mark[p] == i {
+                    continue;
+                }
+                mark[p] = i;
+                found.push(p);
+                if found.len() > BLOCK_PACKAGE_MAX {
+                    bounded = false;
+                    break;
+                }
+                todo.extend(parents[p].iter().copied());
+            }
+            ancestors.push(bounded.then_some(found));
+        }
+        // Who counts each transaction in its package.
+        let mut counted_by: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut fee: Vec<u64> = Vec::with_capacity(n);
+        let mut weight: Vec<u64> = Vec::with_capacity(n);
+        for (i, (e, _)) in nodes.iter().enumerate() {
+            let (mut f, mut w) = (e.fee.units(), e.weight);
+            if let Some(anc) = &ancestors[i] {
+                for &a in anc {
+                    counted_by[a].push(i);
+                    f = f.saturating_add(nodes[a].0.fee.units());
+                    w = w.saturating_add(nodes[a].0.weight);
+                }
+            }
+            fee.push(f);
+            weight.push(w);
+        }
+        let rate = |f: u64, w: u64| f.saturating_mul(1000) / w.max(1);
+
+        // Best package rate first; then the oldest, then the smallest id. A
+        // package's entry stays in the heap after it changed: it is skipped
+        // when its rate is no longer the current one.
+        type Candidate = (
+            u64,
+            std::cmp::Reverse<u64>,
+            std::cmp::Reverse<Hash256>,
+            usize,
+        );
+        let candidate = |i: usize, f: u64, w: u64| -> Candidate {
+            (
+                rate(f, w),
+                std::cmp::Reverse(nodes[i].0.arrival),
+                std::cmp::Reverse(nodes[i].1),
+                i,
+            )
+        };
+        let mut heap: std::collections::BinaryHeap<Candidate> =
+            (0..n).map(|i| candidate(i, fee[i], weight[i])).collect();
 
         let mut chosen: Vec<&MempoolEntry> = Vec::new();
-        let mut selected: HashSet<Hash256> = HashSet::new();
-        let mut weight = 0u64;
-        // Children met before one of their parents, by the parent they wait
-        // for.
-        let mut waiting: HashMap<Hash256, Vec<usize>> = HashMap::new();
-
-        for start in 0..v.len() {
-            let mut stack = vec![start];
-            while let Some(i) = stack.pop() {
-                let (e, id, _) = v[i];
-                if selected.contains(&id) || weight + e.weight > max_weight {
-                    continue;
+        let mut selected: Vec<bool> = vec![false; n];
+        let mut used = 0u64;
+        // Transactions deeper than the bound, met before one of their
+        // parents, by the parent they wait for.
+        let mut waiting: HashMap<usize, Vec<usize>> = HashMap::new();
+        while let Some((r, _, _, i)) = heap.pop() {
+            if selected[i] || r != rate(fee[i], weight[i]) {
+                continue;
+            }
+            let members: Vec<usize> = match &ancestors[i] {
+                Some(anc) => {
+                    // --- Topological order: a child never goes before its
+                    // parent. A strict ancestor has fewer ancestors, so
+                    // sorting on their number puts parents first.
+                    let mut m: Vec<usize> = anc.iter().copied().filter(|a| !selected[*a]).collect();
+                    m.push(i);
+                    m.sort_unstable_by_key(|a| {
+                        (ancestors[*a].as_ref().map_or(usize::MAX, Vec::len), *a)
+                    });
+                    m
                 }
-                // --- Topological order: a child never goes before its parent.
-                //
-                // Without this check, the miner would produce a block where a
-                // transaction spends an output that does not exist yet —
-                // invalid, and it would only notice after having spent its
-                // electricity.
-                //
-                // A child met first is no longer dropped from the block: it
-                // waits for its parent and goes in right after it. Dropping it
-                // cost a block per link once a wallet spent its own change: a
-                // parent with more inputs pays a lower rate than its child, so
-                // the child always came first, and a chain of ten payments
-                // took ten blocks.
-                let missing = self.parents.get(&id).and_then(|ps| {
-                    ps.iter()
-                        .find(|p| !selected.contains(*p) && self.entries.contains_key(*p))
-                });
-                if let Some(p) = missing {
-                    waiting.entry(*p).or_default().push(i);
-                    continue;
+                None => {
+                    if let Some(p) = parents[i].iter().find(|p| !selected[**p]) {
+                        waiting.entry(*p).or_default().push(i);
+                        continue;
+                    }
+                    vec![i]
                 }
-                weight += e.weight;
-                selected.insert(id);
-                chosen.push(e);
-                if let Some(children) = waiting.remove(&id) {
-                    stack.extend(children.into_iter().rev());
+            };
+            if used.saturating_add(weight[i]) > max_weight {
+                // Does not fit: it comes back only if a package it belongs
+                // to shrinks.
+                continue;
+            }
+            used = used.saturating_add(weight[i]);
+            for m in members {
+                selected[m] = true;
+                chosen.push(nodes[m].0);
+                let (f, w) = (nodes[m].0.fee.units(), nodes[m].0.weight);
+                for &d in &counted_by[m] {
+                    if !selected[d] {
+                        fee[d] = fee[d].saturating_sub(f);
+                        weight[d] = weight[d].saturating_sub(w);
+                        heap.push(candidate(d, fee[d], weight[d]));
+                    }
+                }
+                if let Some(ready) = waiting.remove(&m) {
+                    heap.extend(ready.into_iter().map(|d| candidate(d, fee[d], weight[d])));
                 }
             }
         }
@@ -3122,6 +3233,237 @@ mod tests_chains {
         assert!(!m.contains(&pid) && !m.contains(&cid));
         assert!(m.contains(&nid));
         check_evictable(&m);
+    }
+
+    // --- Templates by package (0.6.6) -------------------------------------
+
+    /// A cheap parent and the dear child that pays for it go into the block
+    /// before a stranger paying more than the parent but less than the two
+    /// together, when the block cannot hold all three. On their own rates the
+    /// child waited for its parent, and the stranger took the room.
+    #[test]
+    fn a_dear_child_pays_for_its_cheap_parent_in_the_template() {
+        let (mut single, mut many, c) = two_wallets();
+        let mut m = Mempool::new();
+        let parent = spend_with_pending(&mut single, &c, &m, 1_000);
+        let pid = m.accept(&parent, &c.utxo, NETWORK, c.height()).unwrap();
+        let child = spend_with_pending(&mut single, &c, &m, 45_000);
+        assert_eq!(child.inputs[0].prev_out.txid, pid);
+        let cid = m.accept(&child, &c.utxo, NETWORK, c.height()).unwrap();
+        let stranger = spend_with_pending(&mut many, &c, &m, 10_000);
+        let sid = m.accept(&stranger, &c.utxo, NETWORK, c.height()).unwrap();
+        let (p, ch, st) = (&m.entries[&pid], &m.entries[&cid], &m.entries[&sid]);
+        let package = (p.fee.units() + ch.fee.units()) * 1000 / (p.weight + ch.weight);
+        assert!(p.fee_rate() < st.fee_rate() && st.fee_rate() < package);
+        // Room for the package, not for the stranger beside it.
+        let room = p.weight + ch.weight;
+        assert!(st.weight <= room, "the stranger alone would fit");
+        let chosen: Vec<Hash256> = m.select_for_block(room).iter().map(|t| t.txid()).collect();
+        assert_eq!(
+            chosen,
+            vec![pid, cid],
+            "the package goes first, parent first"
+        );
+        // With room for everything, the package still comes first.
+        let all: Vec<Hash256> = m
+            .select_for_block(u64::MAX)
+            .iter()
+            .map(|t| t.txid())
+            .collect();
+        assert_eq!(all, vec![pid, cid, sid]);
+        // Without the child, the parent is the cheapest and the stranger goes
+        // first.
+        m.remove(&cid);
+        let alone: Vec<Hash256> = m
+            .select_for_block(u64::MAX)
+            .iter()
+            .map(|t| t.txid())
+            .collect();
+        assert_eq!(alone, vec![sid, pid]);
+    }
+
+    /// A pool entry built without any check, for measuring the template
+    /// on pools no signature could fill in a test's time: `parent`, if
+    /// given, is spent through its first output.
+    fn insert_unchecked(
+        m: &mut Mempool,
+        k: u64,
+        parent: Option<Hash256>,
+        fee: u64,
+        witness: usize,
+    ) -> Hash256 {
+        let mut fake = [0u8; 32];
+        fake[..8].copy_from_slice(&k.to_le_bytes());
+        let prev_out = OutPoint {
+            txid: parent.unwrap_or(Hash256(fake)),
+            index: 0,
+        };
+        let tx = Transaction {
+            version: 1,
+            inputs: vec![crate::tx::TxIn {
+                prev_out,
+                witness: crate::tx::Witness {
+                    pubkey: Vec::new(),
+                    signature: vec![0; witness],
+                },
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOut {
+                value: Amount::from_units(1_000_000),
+                scheme: SchemeId::MlDsa87,
+                pubkey_hash: Hash256(fake),
+            }],
+            lock_time: k,
+        };
+        let txid = tx.txid();
+        let weight = tx.weight(WITNESS_DISCOUNT);
+        let size = tx.encode().len();
+        m.counter += 1;
+        m.bytes += size;
+        m.committed.insert(prev_out, txid);
+        m.created.insert(
+            OutPoint { txid, index: 0 },
+            UtxoEntry {
+                output: tx.outputs[0],
+                height: 1,
+                is_coinbase: false,
+            },
+        );
+        let parents: Vec<Hash256> = parent.into_iter().collect();
+        for p in &parents {
+            m.children.entry(*p).or_default().push(txid);
+        }
+        m.parents.insert(txid, parents);
+        m.entries.insert(
+            txid,
+            MempoolEntry {
+                tx,
+                fee: Amount::from_units(fee),
+                weight,
+                size,
+                arrival: m.counter,
+                local: false,
+                returned: false,
+                policy: false,
+                name: false,
+            },
+        );
+        txid
+    }
+
+    /// The block order of a pool keeps every parent before its children.
+    fn parents_first(m: &Mempool, order: &[Transaction]) {
+        let mut seen: HashSet<Hash256> = HashSet::new();
+        for tx in order {
+            for i in &tx.inputs {
+                assert!(
+                    !m.contains(&i.prev_out.txid) || seen.contains(&i.prev_out.txid),
+                    "a child before its parent"
+                );
+            }
+            seen.insert(tx.txid());
+        }
+    }
+
+    /// A chain far longer than the bound of a package: the links within the
+    /// bound are taken by package, those past it on their own rate once
+    /// their parent is in. The order stays topological and within the
+    /// weight, and the work stays bounded: the 64 MiB of a pool hold chains
+    /// of thousands of links.
+    #[test]
+    fn a_long_chain_stays_bounded_in_the_template() {
+        let mut m = Mempool::new();
+        let mut last = None;
+        let mut chain = Vec::new();
+        let links = 2_000u64;
+        for k in 0..links {
+            // Cheap links, and a dear one at the end.
+            let fee = if k + 1 == links { 50_000_000 } else { 100 };
+            let id = insert_unchecked(&mut m, k, last, fee, 4_000);
+            chain.push(id);
+            last = Some(id);
+        }
+        // Strangers of a middle rate.
+        let mut strangers = HashSet::new();
+        for k in 0..20 {
+            strangers.insert(insert_unchecked(&mut m, 1_000_000 + k, None, 2_000, 4_000));
+        }
+        let t0 = std::time::Instant::now();
+        let order = m.select_for_block(u64::MAX);
+        let d = t0.elapsed();
+        println!("template of a chain of {links} links: {d:?}");
+        assert!(d < std::time::Duration::from_secs(1), "{d:?}");
+        assert_eq!(order.len(), m.len(), "everything fits");
+        parents_first(&m, &order);
+        // The last link lies far past the bound: it does not drag two
+        // thousand cheap links ahead of the strangers.
+        let head: HashSet<Hash256> = order[..20].iter().map(|t| t.txid()).collect();
+        assert_eq!(head, strangers);
+        // Within a budget, never more than the budget.
+        let one = m.entries[&chain[0]].weight;
+        for budget in [one - 1, one, 7 * one + one / 2, 50 * one] {
+            let order = m.select_for_block(budget);
+            let used: u64 = order.iter().map(|t| m.entries[&t.txid()].weight).sum();
+            assert!(used <= budget, "{used} over {budget}");
+            parents_first(&m, &order);
+        }
+    }
+
+    /// A short chain whose last link pays for all the others goes in as one
+    /// package, ahead of the strangers.
+    #[test]
+    fn a_chain_within_the_bound_goes_in_as_one_package() {
+        let mut m = Mempool::new();
+        let mut last = None;
+        let mut chain = Vec::new();
+        for k in 0..20u64 {
+            let fee = if k == 19 { 5_000_000 } else { 100 };
+            let id = insert_unchecked(&mut m, k, last, fee, 4_000);
+            chain.push(id);
+            last = Some(id);
+        }
+        for k in 0..20 {
+            insert_unchecked(&mut m, 1_000_000 + k, None, 2_000, 4_000);
+        }
+        let order: Vec<Hash256> = m
+            .select_for_block(u64::MAX)
+            .iter()
+            .map(|t| t.txid())
+            .collect();
+        assert_eq!(order[..20], chain[..]);
+    }
+
+    /// A full pool of large transactions, some of them chained, is ordered
+    /// well within a second under the node's lock.
+    #[test]
+    fn a_full_pool_of_large_transactions_is_ordered_quickly() {
+        let mut m = Mempool::new();
+        let mut k = 0u64;
+        // ML-DSA-87 sized witnesses, about 7.4 KB a transaction; every tenth
+        // starts a chain of five.
+        while m.bytes() < MEMPOOL_MAX_BYTES - 64 * 1024 {
+            let mut last = insert_unchecked(&mut m, k, None, 1_000 + k % 997, 7_300);
+            k += 1;
+            if k % 10 == 0 {
+                for _ in 0..5 {
+                    last = insert_unchecked(&mut m, k, Some(last), 500 + (k * 7) % 3_000, 7_300);
+                    k += 1;
+                }
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let block = m.select_for_block(MAX_USABLE_WEIGHT);
+        let whole = m.select_for_block(u64::MAX);
+        let d = t0.elapsed();
+        println!(
+            "two templates of a pool of {} transactions, {} bytes: {d:?}",
+            m.len(),
+            m.bytes()
+        );
+        assert_eq!(whole.len(), m.len());
+        assert!(!block.is_empty());
+        parents_first(&m, &whole);
+        assert!(d < std::time::Duration::from_secs(1), "{d:?}");
     }
 
     /// A parent that comes back after a reorganization finds its child
