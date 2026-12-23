@@ -761,6 +761,34 @@ impl Mempool {
         seen.len()
     }
 
+    /// The fee and weight of `txid` with all its pending ancestors, and how
+    /// many transactions that is: the package a block template weighs it by
+    /// (see `Mempool::block_order`). `None` if it is not pending, or if its
+    /// ancestors pass [`BLOCK_PACKAGE_MAX`]: a template then takes it on its
+    /// own rate, and paying for the package would buy nothing.
+    pub fn ancestor_package(&self, txid: &Hash256) -> Option<(u64, u64, usize)> {
+        let e = self.entries.get(txid)?;
+        let (mut fee, mut weight) = (e.fee.units(), e.weight);
+        let mut seen: HashSet<Hash256> = HashSet::new();
+        let mut todo: Vec<Hash256> = vec![*txid];
+        while let Some(id) = todo.pop() {
+            for p in self.parents.get(&id).map(|v| v.as_slice()).unwrap_or(&[]) {
+                let Some(pe) = self.entries.get(p) else {
+                    continue;
+                };
+                if seen.insert(*p) {
+                    if seen.len() > BLOCK_PACKAGE_MAX {
+                        return None;
+                    }
+                    fee = fee.saturating_add(pe.fee.units());
+                    weight = weight.saturating_add(pe.weight);
+                    todo.push(*p);
+                }
+            }
+        }
+        Some((fee, weight, seen.len() + 1))
+    }
+
     /// The confirmed outputs as this pool sees them: plus those its
     /// transactions create, minus those they already spend.
     pub fn view<'a>(&'a self, confirmed: &'a UtxoSet) -> MempoolView<'a> {

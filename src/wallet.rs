@@ -1962,6 +1962,82 @@ impl Wallet {
         self.finish_prepare(chosen, outputs, height)
     }
 
+    /// Prepares a child of a pending transaction, to speed it up (0.6.6,
+    /// `bumpfee`): it spends `anchor`, an output of that transaction paying
+    /// this wallet, plus other coins of the wallet if the anchor cannot pay
+    /// `fee` and leave an output above the dust floor, and pays everything
+    /// less `fee` to a fresh address of the wallet. A block template weighs
+    /// the pending transaction with this child as one package, so the fee
+    /// the child pays carries its parent. `avoid` and `pending` as for
+    /// [`Self::select_coins_avoiding`]; the anchor is never chosen twice.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_child(
+        &mut self,
+        spendable: &[(OutPoint, TxOut, u32)],
+        height: u64,
+        anchor: (OutPoint, TxOut),
+        fee: Amount,
+        avoid: &dyn Fn(&OutPoint) -> bool,
+        pending: &[(OutPoint, TxOut)],
+    ) -> Result<PreparedSpend, WalletError> {
+        if !self.scheme.is_available() {
+            return Err(WalletError::UnsupportedScheme(self.scheme));
+        }
+        if fee.units() > crate::consensus::MAX_SUPPLY {
+            return Err(WalletError::AmountOutOfRange);
+        }
+        let (anchor_point, anchor_out) = anchor;
+        if !self.owns_output(&anchor_out) || self.locked.contains(&anchor_point) {
+            return Err(WalletError::UnknownKey);
+        }
+        let index = *self
+            .known
+            .get(&anchor_out.pubkey_hash)
+            .ok_or(WalletError::UnknownKey)?;
+        if self.scheme.is_one_time()
+            && (self.consumed.contains(&index) || self.reserved.contains_key(&index))
+        {
+            return Err(WalletError::KeyAlreadyUsed(index));
+        }
+        let needed = fee
+            .units()
+            .checked_add(crate::consensus::MIN_OUTPUT_VALUE)
+            .filter(|t| *t <= crate::consensus::MAX_SUPPLY)
+            .ok_or(WalletError::AmountOutOfRange)?;
+        let mut chosen = vec![(anchor_point, anchor_out, index)];
+        let mut total = anchor_out.value.units();
+        if total < needed {
+            let others: Vec<(OutPoint, TxOut, u32)> = spendable
+                .iter()
+                .filter(|e| e.0 != anchor_point && !(self.scheme.is_one_time() && e.2 == index))
+                .copied()
+                .collect();
+            let pending: Vec<(OutPoint, TxOut)> = pending
+                .iter()
+                .filter(|e| e.0 != anchor_point)
+                .copied()
+                .collect();
+            let (more, more_total) =
+                self.select_coins_among(&others, needed - total, avoid, &pending)?;
+            if more.len() + 1 > self.max_inputs() {
+                return Err(WalletError::TooManyCoins {
+                    max_inputs: self.max_inputs(),
+                });
+            }
+            total = total
+                .checked_add(more_total)
+                .ok_or(WalletError::AmountOutOfRange)?;
+            chosen.extend(more);
+        }
+        let to = self.new_address();
+        let outputs = vec![TxOut {
+            value: Amount::from_units(total - fee.units()),
+            scheme: to.scheme,
+            pubkey_hash: to.hash,
+        }];
+        self.finish_prepare(chosen, outputs, height)
+    }
+
     /// Builds and reserves an unsigned transaction funding a payment channel:
     /// it pays `funding_output` (a 2-of-2 policy output) and returns the change
     /// to a fresh address, selecting coins to cover the capacity plus `fee`.

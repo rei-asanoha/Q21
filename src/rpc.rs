@@ -2051,6 +2051,10 @@ impl RpcContext {
                 "[wallet] Send to several recipients in one transaction (destinations, [fee], [priority], [max_fee])",
             ),
             (
+                "bumpfee",
+                "[wallet] Speed up a pending payment that pays this wallet back, by a child paying for both (txid, [priority, fast by default] or [fee_rate], [max_fee], [preview])",
+            ),
+            (
                 "consolidate",
                 "[wallet] Gather the smallest coins into one (max_inputs, optional)",
             ),
@@ -3774,6 +3778,7 @@ impl RpcContext {
             method,
             "sendtoaddress"
                 | "sendmany"
+                | "bumpfee"
                 | "consolidate"
                 | "channelopen"
                 | "channelpay"
@@ -3842,6 +3847,7 @@ impl RpcContext {
             "getnewaddress" => self.getnewaddress(),
             "sendtoaddress" => self.sendtoaddress(params),
             "sendmany" => self.sendmany(params),
+            "bumpfee" => self.bumpfee(params),
             "consolidate" => self.consolidate(params),
             "getwalletinfo" => self.getwalletinfo(),
             "checkbackup" => self.checkbackup(params, std::time::Instant::now()),
@@ -7452,6 +7458,272 @@ impl RpcContext {
             .set("transaction", tx_json(&tx, self.network))
             .build())
     }
+
+    /// Speeds up a pending payment by child-pays-for-parent (0.6.6): a new
+    /// transaction spends an output of the pending one that pays this
+    /// wallet (its change, or a payment to itself), back to the wallet, with
+    /// a fee such that the two together, and any pending ancestor, pay
+    /// `fee_rate` or the rate of `priority` (`fast` by default). A block
+    /// template weighs them as one package (see
+    /// [`crate::mempool::Mempool::ancestor_package`]). `preview` gives the
+    /// extra fee and signs nothing; `max_fee` refuses an extra fee above it.
+    ///
+    /// Nothing is replaced: the pending transaction stays as it is, and a
+    /// double spend is still refused by the pool. The child takes the same
+    /// path as a send: reserved, written ahead, signed, accepted as the
+    /// wallet's own, hence written with its parent among the pending
+    /// payments that a restart puts back (C5-1).
+    fn bumpfee(&self, params: &Json) -> Result<Json, Json> {
+        let w = self.require_wallet()?;
+        let txid = params
+            .get("txid")
+            .and_then(|v| v.as_str())
+            .and_then(Hash256::from_hex)
+            .ok_or_else(|| {
+                rpc_error(
+                    ERR_PARAMS,
+                    "parameter 'txid' expected: the identifier of a pending payment",
+                )
+            })?;
+        let fee_rate = opt_u64_param(
+            params,
+            "fee_rate",
+            "an integer, units per thousand weight units",
+        )?;
+        if fee_rate.is_some_and(|r| r < crate::mempool::MIN_FEE_RATE) {
+            return Err(rpc_error(
+                ERR_PARAMS,
+                &format!(
+                    "parameter 'fee_rate': at least {} units per thousand weight units",
+                    crate::mempool::MIN_FEE_RATE
+                ),
+            ));
+        }
+        let priority = match params.get("priority") {
+            None | Some(Json::Null) => crate::mempool::Priority::Fast,
+            Some(_) => read_priority(params)?,
+        };
+        let preview = matches!(params.get("preview"), Some(Json::Bool(true)));
+        let max_fee = max_fee_param(params)?;
+
+        let mut g = w
+            .lock()
+            .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
+        let before = g.next_index();
+        let scheme = g.scheme();
+        let confirmed_at = self.locate_transaction(&txid).map(|(h, _)| h);
+        let prepared = self.node.with_chain_and_mempool(|c, m| {
+            if g.scheme().is_one_time() && g.verified_up_to() < c.height() {
+                g.scan_chain(c.height(), |h| c.block_at(h));
+                if g.verified_up_to() < c.height() {
+                    return Err(rpc_error(
+                        ERR_WALLET,
+                        wallet_message(&crate::wallet::WalletError::VerificationBehind {
+                            verified: g.verified_up_to(),
+                            height: c.height(),
+                        }),
+                    ));
+                }
+            }
+            let Some(parent) = m.get(&txid).cloned() else {
+                let recent = (c.height().saturating_sub(BUMP_SCANNED_BLOCKS)..=c.height())
+                    .rev()
+                    .find(|h| {
+                        c.block_at(*h)
+                            .is_some_and(|b| b.transactions.iter().any(|t| t.txid() == txid))
+                    });
+                return Err(rpc_error(
+                    ERR_WALLET,
+                    &match confirmed_at.or(recent) {
+                        Some(h) => format!(
+                            "this transaction is already confirmed, in block {h}: \
+                             nothing to accelerate"
+                        ),
+                        None => "this transaction is not pending in this node's pool: \
+                                 unknown, already confirmed, or dropped. Nothing to accelerate"
+                            .to_string(),
+                    },
+                ));
+            };
+            // An output of it that pays this wallet and nothing spends yet.
+            let anchor = parent
+                .outputs
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    (
+                        crate::tx::OutPoint {
+                            txid,
+                            index: i as u32,
+                        },
+                        *o,
+                    )
+                })
+                .filter(|(p, o)| g.owns_output(o) && !m.spends(p) && !g.is_locked(p))
+                .max_by_key(|(p, o)| (o.value.units(), std::cmp::Reverse(p.index)));
+            let Some(anchor) = anchor else {
+                return Err(rpc_error(ERR_WALLET, NOTHING_TO_ACCELERATE));
+            };
+            if m.ancestors_up_to(&txid, MAX_UNCONFIRMED_CHAIN) + 2 > MAX_UNCONFIRMED_CHAIN {
+                return Err(rpc_error(
+                    ERR_WALLET,
+                    "this payment ends a chain of pending payments already too long: \
+                     wait for the next block",
+                ));
+            }
+            let (package_fee, package_weight, package_count) =
+                m.ancestor_package(&txid).ok_or_else(|| {
+                    rpc_error(
+                        ERR_WALLET,
+                        "this payment waits behind too many pending transactions to be \
+                         accelerated: wait for the next block",
+                    )
+                })?;
+            let before_rate = package_fee.saturating_mul(1000) / package_weight.max(1);
+            let pending: Vec<(crate::tx::OutPoint, crate::tx::TxOut)> = own_pending_coins(&g, c, m)
+                .into_iter()
+                .filter(|(p, _)| p.txid != txid)
+                .collect();
+            let mut coins = g.spendable(&c.utxo, c.height());
+            crate::wallet::largest_first(&mut coins);
+            // The child's weight depends on the coins it takes, and those on
+            // its fee: a few passes, as for a send.
+            let mut inputs = 1u64;
+            let mut last = None;
+            for _ in 0..4 {
+                let base_size = 8 + inputs * 48 + 41;
+                let witness = inputs * (scheme.pubkey_len() as u64 + scheme.sig_len() as u64);
+                let weight = base_size * WITNESS_DISCOUNT + witness + WEIGHT_PER_OUTPUT;
+                let size = usize::try_from(base_size + witness).unwrap_or(usize::MAX);
+                let target = match fee_rate {
+                    Some(r) => r,
+                    None => m
+                        .priority_fee_rate(priority, size)
+                        .map_err(no_automatic_rate)?,
+                };
+                if before_rate >= target {
+                    return Err(rpc_error(
+                        ERR_WALLET,
+                        &format!(
+                            "this payment already pays {before_rate} per thousand weight \
+                             units, as much as the {target} asked: nothing to add"
+                        ),
+                    ));
+                }
+                // The package at the target, less what it already pays; and
+                // the child must get into the pool on its own rate too.
+                let for_package = target
+                    .saturating_mul(package_weight.saturating_add(weight))
+                    .div_ceil(1000)
+                    .saturating_sub(package_fee);
+                let entry = m
+                    .entry_fee_rate(size)
+                    .ok_or_else(|| no_automatic_rate(crate::mempool::NoAutomaticRate::NoRoom))?;
+                let alone = weight.saturating_mul(entry).div_ceil(1000);
+                let fee = for_package.max(alone).max(DEFAULT_FEE);
+                let p = g
+                    .prepare_child(
+                        &coins,
+                        c.height(),
+                        anchor,
+                        Amount::from_units(fee),
+                        &|o| m.spends(o),
+                        &pending,
+                    )
+                    .map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))?;
+                let n = p.indices().len() as u64;
+                if n <= inputs {
+                    last = Some((p, fee, target, weight));
+                    break;
+                }
+                g.cancel_spend(p);
+                g.rewind_addresses(before);
+                inputs = n;
+            }
+            let (p, fee, target, weight) = last.ok_or_else(|| {
+                rpc_error(
+                    ERR_WALLET,
+                    "the fee of the acceleration could not be settled: try again",
+                )
+            })?;
+            Ok(BumpPlan {
+                prepare: p,
+                fee,
+                target,
+                weight,
+                before_rate,
+                package_fee,
+                package_weight,
+                count: package_count,
+            })
+        });
+        let BumpPlan {
+            prepare,
+            fee,
+            target,
+            weight,
+            before_rate,
+            package_fee,
+            package_weight,
+            count,
+        } = prepared?;
+        let after_rate = package_fee.saturating_add(fee).saturating_mul(1000)
+            / package_weight.saturating_add(weight).max(1);
+        let figures = |j: crate::json::JsonObj| {
+            j.set("parent", Json::str(txid.to_hex()))
+                .set("fee", amount_json(Amount::from_units(fee)))
+                .set("rate_before", Json::u64(before_rate))
+                .set("rate_after", Json::u64(after_rate))
+                .set("target_rate", Json::u64(target))
+                .set("package_transactions", Json::u64(count as u64 + 1))
+        };
+        if preview {
+            g.cancel_spend(prepare);
+            if g.next_index() == before.saturating_add(1) {
+                g.rewind_addresses(before);
+            }
+            return Ok(figures(Json::obj().set("preview", Json::Bool(true))).build());
+        }
+        if let Some(limit) = max_fee.filter(|l| fee > *l) {
+            g.cancel_spend(prepare);
+            return Err(fee_rose(fee, limit));
+        }
+        if self.save_wallet(&g).is_err() {
+            g.cancel_spend(prepare);
+            return Err(rpc_error(
+                ERR_WALLET,
+                wallet_message(&crate::wallet::WalletError::SaveFailed),
+            ));
+        }
+        let (tx, child, _) = self.sign_and_accept(&mut g, prepare, fee)?;
+        drop(g);
+        self.node.announce_tx(child);
+        Ok(figures(Json::obj().set("txid", Json::str(child.to_hex())))
+            .set("transaction", tx_json(&tx, self.network))
+            .build())
+    }
+}
+
+/// Blocks searched back by `bumpfee`, without an index, to tell a payment
+/// already confirmed from one this node does not know: two hours of chain.
+pub const BUMP_SCANNED_BLOCKS: u64 = 60;
+
+/// The refusal of `bumpfee` when the payment gives the wallet nothing to
+/// spend: only the one who receives an output can speed it up that way.
+pub const NOTHING_TO_ACCELERATE: &str = "nothing to accelerate: no output of this payment \
+     comes back to this wallet. Ask the receiver to spend it, or wait";
+
+/// What `bumpfee` settles under the node's lock: the child prepared, its fee
+/// and weight, the rate asked, and the package it completes.
+struct BumpPlan {
+    prepare: crate::wallet::PreparedSpend,
+    fee: u64,
+    target: u64,
+    weight: u64,
+    before_rate: u64,
+    package_fee: u64,
+    package_weight: u64,
+    count: usize,
 }
 
 /// The `fee` parameter of a send: `None` when absent (computed then), an
@@ -10424,6 +10696,165 @@ mod tests {
                 .and_then(|v| v.as_u64()),
             Some(crate::mempool::MIN_FEE_RATE)
         );
+    }
+
+    /// A cheap payment with change, stuck behind a busy pool, is sped up by
+    /// `bumpfee`: the preview signs nothing; the child is accepted as the
+    /// wallet's own, written with its parent among the pending payments a
+    /// restart puts back, the package pays at least the rate asked, and the
+    /// next template carries both.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_speeds_up_a_pending_payment_through_its_change() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let written: Arc<Mutex<Vec<Transaction>>> = Arc::default();
+        let sink = written.clone();
+        c.node.with_mempool(|m| {
+            m.set_local_sink(Box::new(move |txs| *sink.lock().unwrap() = txs.to_vec()))
+        });
+        let mut other = Wallet::from_seed([0x16; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        busy_pool(&c);
+        let sent = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000,"priority":"economy"}}"#),
+        );
+        let parent = Hash256::from_hex(sent.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap();
+        let in_template = |id: &Hash256| {
+            c.node.with_mempool(|m| {
+                m.select_for_block(crate::mempool::MAX_USABLE_WEIGHT)
+                    .iter()
+                    .any(|t| t.txid() == *id)
+            })
+        };
+        assert!(!in_template(&parent), "the economy payment waits");
+
+        // The preview: figures, nothing signed, nothing reserved.
+        let (len, next) = (
+            c.node.with_mempool(|m| m.len()),
+            c.wallet.as_ref().unwrap().lock().unwrap().next_index(),
+        );
+        let params = format!(r#"{{"txid":"{}","preview":true}}"#, parent.to_hex());
+        let p = call_ok(&c, "bumpfee", &params);
+        assert_eq!(p.get("preview"), Some(&Json::Bool(true)));
+        let extra = units_of(&p, "fee");
+        assert!(extra > 0);
+        assert_eq!(c.node.with_mempool(|m| m.len()), len);
+        {
+            let g = c.wallet.as_ref().unwrap().lock().unwrap();
+            assert_eq!(g.next_index(), next, "no address kept for a preview");
+            assert!(g.reserved_indices().is_empty());
+        }
+
+        // Held to the fee shown.
+        let params = format!(
+            r#"{{"txid":"{}","max_fee":{}}}"#,
+            parent.to_hex(),
+            extra - 1
+        );
+        let r = call(&c, "bumpfee", &params);
+        assert!(r.get("error").is_some(), "{}", r.encode());
+        assert_eq!(c.node.with_mempool(|m| m.len()), len);
+
+        let params = format!(r#"{{"txid":"{}","max_fee":{extra}}}"#, parent.to_hex());
+        let r = call_ok(&c, "bumpfee", &params);
+        let child = Hash256::from_hex(r.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap();
+        let target = r.get("target_rate").and_then(|v| v.as_u64()).unwrap();
+        assert_eq!(units_of(&r, "fee"), extra);
+        let (fee, weight, count) = c
+            .node
+            .with_mempool(|m| m.ancestor_package(&child))
+            .expect("pending");
+        assert_eq!(count, 2);
+        assert!(
+            fee * 1000 / weight >= target,
+            "the package pays the rate asked"
+        );
+        assert!(r.get("rate_after").and_then(|v| v.as_u64()).unwrap() >= target);
+        assert!(
+            in_template(&parent) && in_template(&child),
+            "both in the next block"
+        );
+        let spent = c.node.with_mempool(|m| m.get(&child).cloned()).unwrap();
+        assert!(spent.inputs.iter().any(|i| i.prev_out.txid == parent));
+
+        // Written with its parent, parent first; a restart puts both back.
+        let saved = written.lock().unwrap().clone();
+        let ids: Vec<Hash256> = saved.iter().map(|t| t.txid()).collect();
+        assert_eq!(ids, vec![parent, child]);
+        let restored = c.node.with_chain(|ch| {
+            let mut fresh = crate::mempool::Mempool::new();
+            fresh.restore_saved(&saved, &|_| true, &ch.utxo, NETWORK, ch.height());
+            fresh.contains(&parent) && fresh.contains(&child)
+        });
+        assert!(restored);
+
+        // Once accelerated, its change is spent: nothing more to take from.
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{}"}}"#, parent.to_hex()),
+        );
+        assert!(
+            error_text(&r).starts_with("nothing to accelerate"),
+            "{}",
+            r.encode()
+        );
+    }
+
+    /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
+    /// with no output to this wallet, a bad rate.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_refuses_what_it_cannot_speed_up() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let mut other = Wallet::from_seed([0x17; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let unknown = Hash256([0x42; 32]).to_hex();
+        let r = call(&c, "bumpfee", &format!(r#"{{"txid":"{unknown}"}}"#));
+        assert!(error_text(&r).contains("not pending"), "{}", r.encode());
+        let r = call(&c, "bumpfee", r#"{"txid":"zz"}"#);
+        assert!(error_text(&r).contains("'txid'"), "{}", r.encode());
+
+        let sent = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000}}"#),
+        );
+        let id = sent
+            .get("txid")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+        let r = call(&c, "bumpfee", &format!(r#"{{"txid":"{id}","fee_rate":3}}"#));
+        assert!(error_text(&r).contains("'fee_rate'"), "{}", r.encode());
+        // Already paying more than asked.
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{id}","fee_rate":10}}"#),
+        );
+        assert!(error_text(&r).contains("nothing to add"), "{}", r.encode());
+        mine_pool(&c);
+        let r = call(&c, "bumpfee", &format!(r#"{{"txid":"{id}"}}"#));
+        assert!(
+            error_text(&r).contains("already confirmed"),
+            "{}",
+            r.encode()
+        );
+
+        // A stranger's payment, nothing of it for this wallet.
+        let foreign = c
+            .node
+            .with_mempool(|m| m.insert_unchecked(77, None, 5_000, 7_300));
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{}"}}"#, foreign.to_hex()),
+        );
+        assert_eq!(error_text(&r), NOTHING_TO_ACCELERATE);
+        assert_eq!(c.node.with_mempool(|m| m.len()), 1, "nothing signed");
     }
 
     /// A single send pays several recipients: the transaction does carry all
