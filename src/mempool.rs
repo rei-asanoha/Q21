@@ -531,14 +531,21 @@ pub struct Mempool {
     /// The last entry price computed, for one size, and the state of the
     /// pool it was computed on (see [`Mempool::entry_fee_rate`]).
     entry_cache: std::cell::Cell<Option<EntryPrice>>,
+    /// Protections of returned entries ended so far: each one can change
+    /// the entry price without changing anything else counted.
+    protection_ends: u64,
 }
 
 /// An entry price, the size it was asked for, and what identifies the state
 /// of the pool it was read from: every accept moves `counter`, every removal
-/// lowers `entries` and `bytes`, an end of protection grows `evictable`.
+/// lowers `entries` and `bytes`, every end of protection moves `blocks`
+/// (the protection of a returned entry that is no leaf ends without
+/// touching `evictable`, and its package becomes one a newcomer may push
+/// out).
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct EntryPrice {
     counter: u64,
+    blocks: u64,
     entries: usize,
     bytes: usize,
     evictable: usize,
@@ -690,6 +697,7 @@ impl Mempool {
         // time (review of 0.6.6).
         let key = EntryPrice {
             counter: self.counter,
+            blocks: self.protection_ends,
             entries: self.entries.len(),
             bytes: self.bytes,
             evictable: self.evictable.len(),
@@ -1834,6 +1842,7 @@ impl Mempool {
                 continue;
             }
             e.returned = false;
+            self.protection_ends += 1;
             let leaf = self.children.get(&txid).map_or(true, |v| v.is_empty());
             if !e.local && leaf {
                 let key = Self::eviction_key(&txid, e);
@@ -3858,6 +3867,42 @@ mod tests_chains {
         // A chain: C under B under A, A at 300: only B and C count.
         let c = m.insert_unchecked(3, Some(b), 10 * w / 1000 + 1, 7_300);
         assert_eq!(m.package_below(&c, 100).map(|p| p.2), Some(2));
+    }
+
+    /// The end of protection of a returned entry that is no leaf changes the
+    /// entry price, though nothing else counted changes: the price is read
+    /// again (review of 0.6.6).
+    #[test]
+    fn the_end_of_a_protection_moves_the_entry_price() {
+        let mut probe = Mempool::new();
+        let one = probe.insert_unchecked(0, None, 100, 7_300);
+        let size = probe.entries[&one].size;
+        let mut m = Mempool::with_capacity(5 * size);
+        // A cheap chain P -> C -> D, P put back by a reorganization; two
+        // dear leaves.
+        let p = m.insert_unchecked(1, None, 200, 7_300);
+        let c = m.insert_unchecked(2, Some(p), 200, 7_300);
+        let _d = m.insert_unchecked(3, Some(c), 200, 7_300);
+        m.insert_unchecked(4, None, 4_000, 7_300);
+        m.insert_unchecked(5, None, 4_000, 7_300);
+        m.entries.get_mut(&p).unwrap().returned = true;
+        m.returned_since.push_back((m.blocks_seen, p));
+        m.returned_at.insert(p, m.blocks_seen);
+        // Three entries' worth: the cheap ones free two, a dear one is needed.
+        let before = m.entry_fee_rate(3 * size).unwrap();
+        assert!(before > 400, "{before}");
+        let empty = crate::block::Block {
+            header: genesis_block(NETWORK).header,
+            transactions: Vec::new(),
+            uncles: Vec::new(),
+        };
+        for _ in 0..RETURNED_PROTECTION_BLOCKS {
+            m.on_block_connected(&empty);
+        }
+        assert!(!m.entries[&p].returned);
+        let after = m.entry_fee_rate(3 * size).unwrap();
+        assert_eq!(Some(after), m.entry_fee_rate_uncached(3 * size));
+        assert!(after < before, "{after} not below {before}");
     }
 
     // --- The entry price and the priorities (0.6.6) -------------------------
