@@ -2042,10 +2042,13 @@ impl RpcContext {
             ("listmethods", "This list"),
             ("getbalance", "[wallet] What a send can spend now (the change of pending sends included), what pending sends and channels hold (committed), what awaits maturity"),
             ("getnewaddress", "[wallet] New receiving address"),
-            ("sendtoaddress", "[wallet] Send funds"),
+            (
+                "sendtoaddress",
+                "[wallet] Send funds (address, units, [fee], [priority: economy, normal or fast], [max_fee])",
+            ),
             (
                 "sendmany",
-                "[wallet] Send to several recipients in one transaction",
+                "[wallet] Send to several recipients in one transaction (destinations, [fee], [priority], [max_fee])",
             ),
             (
                 "consolidate",
@@ -2083,11 +2086,11 @@ impl RpcContext {
             ("listtransactions", "[wallet] History of movements"),
             (
                 "estimatefee",
-                "[wallet] Suggested fee, for an assumed number of inputs",
+                "[wallet] Suggested fee, for an assumed number of inputs ([inputs], [outputs], [priority]); the pool's entry price and the three priorities",
             ),
             (
                 "preparesend",
-                "[wallet] Exact figures for a send, with the coins actually selected",
+                "[wallet] Exact figures for a send, with the coins actually selected (address, units, [priority])",
             ),
             (
                 "getmining",
@@ -6351,7 +6354,7 @@ impl RpcContext {
         }
         let dest = Address::parse_on(address, self.network)
             .map_err(|e| rpc_error(ERR_PARAMS, &format!("invalid address: {e:?}")))?;
-        let priority = crate::mempool::Priority::Normal;
+        let priority = read_priority(params)?;
 
         let g = w
             .lock()
@@ -6400,6 +6403,7 @@ impl RpcContext {
             .set("size_bytes", Json::u64(size))
             .set("weight", Json::u64(weight))
             .set("rate_per_kilo_weight", Json::u64(rate))
+            .set("priority", Json::str(priority.name()))
             .set("pending_transactions", Json::u64(pending_count))
             .set(
                 "note",
@@ -6453,16 +6457,42 @@ impl RpcContext {
         // Each output created weighs extra: it occupies the UTXO set.
         let weight = base_size * WITNESS_DISCOUNT + witness + n_outputs * WEIGHT_PER_OUTPUT;
 
-        let (mempool_rate, pending_count, entry) = self.node.with_mempool(|m| {
-            let n = m.len() as u64;
-            let rate = m.automatic_fee_rate();
-            (rate, n, m.entry_fee_rate(size as usize))
+        let priority = read_priority(params)?;
+        let size_bytes = usize::try_from(size).unwrap_or(usize::MAX);
+        let (rates, pending_count, entry) = self.node.with_mempool(|m| {
+            let rates =
+                crate::mempool::Priority::ALL.map(|p| (p, m.priority_fee_rate(p, size_bytes)));
+            (rates, m.len() as u64, m.entry_fee_rate(size_bytes))
         });
-        // The network floor, or the observed rate if it is higher.
-        let rate = mempool_rate.max(crate::mempool::MIN_FEE_RATE);
         // Rounded up: a transaction below the floor is not relayed at all, and
         // rounding down would make it land there.
-        let suggested = weight.saturating_mul(rate).div_ceil(1000).max(1);
+        let fee_at = |rate: u64| weight.saturating_mul(rate).div_ceil(1000).max(1);
+        // The three priorities; `null` when the pool asks more than the
+        // wallet pays on its own.
+        let mut priorities = Json::obj();
+        for (p, r) in &rates {
+            priorities = priorities.set(
+                p.name(),
+                match r {
+                    Ok(rate) => Json::obj()
+                        .set("rate_per_kilo_weight", Json::u64(*rate))
+                        .set("fee", amount_json(Amount::from_units(fee_at(*rate))))
+                        .build(),
+                    Err(_) => Json::Null,
+                },
+            );
+        }
+        // The rate of the priority asked for. Past the cap, what it takes to
+        // get in now, said as such: the wallet would not pay it on its own,
+        // the holder may.
+        let (rate, above_cap) = match rates.iter().find(|(p, _)| *p == priority) {
+            Some((_, Ok(rate))) => (*rate, false),
+            _ => (
+                entry.unwrap_or(crate::mempool::MAX_AUTOMATIC_FEE_RATE),
+                true,
+            ),
+        };
+        let suggested = fee_at(rate);
 
         Ok(Json::obj()
             .set("estimated_size_bytes", Json::u64(size))
@@ -6471,6 +6501,9 @@ impl RpcContext {
             .set("outputs", Json::u64(n_outputs))
             .set("rate_per_kilo_weight", Json::u64(rate))
             .set("entry_fee_rate", entry.map_or(Json::Null, Json::u64))
+            .set("priority", Json::str(priority.name()))
+            .set("priorities", priorities.build())
+            .set("above_automatic_cap", Json::Bool(above_cap))
             .set("pending_transactions", Json::u64(pending_count))
             .set("suggested_fee", amount_json(Amount::from_units(suggested)))
             .build())
@@ -6998,7 +7031,8 @@ impl RpcContext {
             .map_err(|e| rpc_error(ERR_PARAMS, &format!("invalid address: {e:?}")))?;
 
         let max_fee = max_fee_param(params)?;
-        let priority = crate::mempool::Priority::Normal;
+        let priority = read_priority(params)?;
+        let explicit = fee.is_some();
         let (tx, txid, fee) = self.spend(
             w,
             &[(dest, Amount::from_units(units))],
@@ -7012,6 +7046,8 @@ impl RpcContext {
         Ok(Json::obj()
             .set("txid", Json::str(txid.to_hex()))
             .set("fee", amount_json(Amount::from_units(fee)))
+            .set("rate_per_kilo_weight", Json::u64(paid_rate(&tx, fee)))
+            .set("priority", priority_json(priority, explicit))
             .set("transaction", tx_json(&tx, self.network))
             .build())
     }
@@ -7401,7 +7437,8 @@ impl RpcContext {
         // already spent by a pending send (refused as a double spend), and
         // sealed the wallet under the chain lock.
         let max_fee = max_fee_param(params)?;
-        let priority = crate::mempool::Priority::Normal;
+        let priority = read_priority(params)?;
+        let explicit = fee.is_some();
         let (tx, txid, fee) = self.spend(w, &destinations, fee, max_fee, priority)?;
 
         self.node.announce_tx(txid);
@@ -7409,6 +7446,8 @@ impl RpcContext {
         Ok(Json::obj()
             .set("txid", Json::str(txid.to_hex()))
             .set("fee", amount_json(Amount::from_units(fee)))
+            .set("rate_per_kilo_weight", Json::u64(paid_rate(&tx, fee)))
+            .set("priority", priority_json(priority, explicit))
             .set("recipients", Json::u64(destinations.len() as u64))
             .set("transaction", tx_json(&tx, self.network))
             .build())
@@ -7432,6 +7471,39 @@ fn read_fee(params: &Json) -> Result<Option<u64>, Json> {
             )
         }),
     }
+}
+
+/// The `priority` parameter of a send or an estimate (0.6.6): `normal` when
+/// absent, an error when present but not one of the three.
+fn read_priority(params: &Json) -> Result<crate::mempool::Priority, Json> {
+    match params.get("priority") {
+        None | Some(Json::Null) => Ok(crate::mempool::Priority::Normal),
+        Some(v) => v
+            .as_str()
+            .and_then(crate::mempool::Priority::parse)
+            .ok_or_else(|| {
+                rpc_error(
+                    ERR_PARAMS,
+                    "parameter 'priority': economy, normal or fast is expected",
+                )
+            }),
+    }
+}
+
+/// The priority a send answers: `null` when the holder gave the fee, which
+/// then wins over any priority.
+fn priority_json(priority: crate::mempool::Priority, explicit_fee: bool) -> Json {
+    if explicit_fee {
+        Json::Null
+    } else {
+        Json::str(priority.name())
+    }
+}
+
+/// The rate a signed transaction pays, units per thousand weight units, as
+/// the pool computes it.
+fn paid_rate(tx: &Transaction, fee: u64) -> u64 {
+    fee.saturating_mul(1000) / tx.weight(WITNESS_DISCOUNT).max(1)
 }
 
 /// Coins gathered by one `consolidate` call when the caller does not say:
@@ -10207,6 +10279,151 @@ mod tests {
         let g = c.wallet.as_ref().unwrap().lock().unwrap();
         assert!(g.reserved_indices().is_empty(), "nothing reserved");
         assert!(g.consumed_indices().is_empty(), "nothing signed");
+    }
+
+    /// The node's pool, made busy but far from full: more than a block's
+    /// weight of strangers, so that the next block asks more than the floor.
+    fn busy_pool(c: &RpcContext) -> u64 {
+        c.node.with_mempool(|m| {
+            for k in 0..400u64 {
+                m.insert_unchecked(5_000_000 + k, None, 1_000 + 10 * k, 7_300);
+            }
+            m.next_block_fee_rate(crate::mempool::TYPICAL_TX_WEIGHT)
+                .clamp(
+                    crate::mempool::MIN_FEE_RATE,
+                    crate::mempool::MAX_AUTOMATIC_FEE_RATE,
+                )
+        })
+    }
+
+    fn units_of(r: &Json, field: &str) -> u64 {
+        r.get(field)
+            .and_then(|f| f.get("units"))
+            .and_then(|u| u.as_u64())
+            .unwrap_or_else(|| panic!("{field} missing: {}", r.encode()))
+    }
+
+    /// On a busy pool, the three priorities pay increasing fees, each saying
+    /// its rate; the default is the normal one, the next block's rate as
+    /// before; an explicit fee wins over any priority; an unknown priority
+    /// is refused. `estimatefee` gives the three.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn three_priorities_pay_increasing_fees_and_an_explicit_fee_wins() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 6);
+        let mut other = Wallet::from_seed([0x15; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let next = busy_pool(&c);
+        assert!(next > crate::mempool::MIN_FEE_RATE);
+
+        let estimate = call_ok(&c, "estimatefee", r#"{"inputs":1,"outputs":2}"#);
+        let p = estimate.get("priorities").expect("priorities");
+        let rate = |name: &str| {
+            p.get(name)
+                .and_then(|x| x.get("rate_per_kilo_weight"))
+                .and_then(|v| v.as_u64())
+                .unwrap()
+        };
+        assert!(rate("economy") < rate("normal") && rate("normal") < rate("fast"));
+        assert_eq!(rate("normal"), next);
+        assert_eq!(
+            estimate.get("entry_fee_rate").and_then(|v| v.as_u64()),
+            Some(crate::mempool::MIN_FEE_RATE)
+        );
+
+        let mut fees = Vec::new();
+        for priority in ["economy", "normal", "fast"] {
+            let r = call_ok(
+                &c,
+                "sendtoaddress",
+                &format!(r#"{{"address":"{to}","units":100000,"priority":"{priority}"}}"#),
+            );
+            assert_eq!(r.get("priority").and_then(|v| v.as_str()), Some(priority));
+            let paid = r
+                .get("rate_per_kilo_weight")
+                .and_then(|v| v.as_u64())
+                .unwrap();
+            fees.push((units_of(&r, "fee"), paid));
+        }
+        assert!(fees[0].0 < fees[1].0 && fees[1].0 < fees[2].0, "{fees:?}");
+        assert!(
+            fees[1].1 + 1 >= next && fees[1].1 <= next + next / 50,
+            "{fees:?}"
+        );
+
+        // No priority: the normal one, the next block's rate.
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000}}"#),
+        );
+        assert_eq!(r.get("priority").and_then(|v| v.as_str()), Some("normal"));
+        let paid = r
+            .get("rate_per_kilo_weight")
+            .and_then(|v| v.as_u64())
+            .unwrap();
+        assert!(
+            paid + 1 >= next && paid <= next + next / 50,
+            "{paid} for {next}"
+        );
+
+        // An explicit fee wins, whatever the priority.
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000,"fee":7777,"priority":"fast"}}"#),
+        );
+        assert_eq!(units_of(&r, "fee"), 7_777);
+        assert_eq!(r.get("priority"), Some(&Json::Null));
+
+        let r = call(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000,"priority":"urgent"}}"#),
+        );
+        assert!(
+            error_text(&r).contains("economy, normal or fast"),
+            "{}",
+            r.encode()
+        );
+        let r = call(&c, "estimatefee", r#"{"priority":3}"#);
+        assert!(
+            error_text(&r).contains("economy, normal or fast"),
+            "{}",
+            r.encode()
+        );
+    }
+
+    /// While the pool is quiet, the priorities change nothing but the fast
+    /// one: the default send pays what it paid before.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_quiet_pool_keeps_the_fee_of_before() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let estimate = call_ok(&c, "estimatefee", "{}");
+        let p = estimate.get("priorities").expect("priorities");
+        for (name, rate) in [
+            ("economy", crate::mempool::MIN_FEE_RATE),
+            ("normal", crate::mempool::MIN_FEE_RATE),
+            (
+                "fast",
+                crate::mempool::MIN_FEE_RATE + crate::mempool::INCREMENTAL_FEE_RATE,
+            ),
+        ] {
+            assert_eq!(
+                p.get(name)
+                    .and_then(|x| x.get("rate_per_kilo_weight"))
+                    .and_then(|v| v.as_u64()),
+                Some(rate),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            estimate
+                .get("rate_per_kilo_weight")
+                .and_then(|v| v.as_u64()),
+            Some(crate::mempool::MIN_FEE_RATE)
+        );
     }
 
     /// A single send pays several recipients: the transaction does carry all
