@@ -9054,6 +9054,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// The address cache is written once for a set of addresses: a send saves
+    /// the wallet twice. A new address, or a cache that is gone, writes it.
+    #[test]
+    fn an_unchanged_address_cache_is_not_written_again() {
+        use q21_core::wallet::Wallet;
+
+        remember_passphrase(None);
+        let d = std::env::temp_dir().join(format!("q21_test_cache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut w = Wallet::from_seed([0x5c; 32], Network::Regtest);
+        let cache = addresses_path(&d);
+        // Another test may write a wallet of its own in between: again then.
+        let skipped = (0..50).any(|_| {
+            write_wallet(&d, &w).unwrap();
+            std::fs::write(&cache, b"untouched").unwrap();
+            write_wallet(&d, &w).unwrap();
+            std::fs::read(&cache).unwrap() == b"untouched"
+        });
+        assert!(skipped, "written again at every save");
+        w.new_address();
+        write_wallet(&d, &w).unwrap();
+        assert_ne!(std::fs::read(&cache).unwrap(), b"untouched");
+        std::fs::remove_file(&cache).unwrap();
+        write_wallet(&d, &w).unwrap();
+        assert!(cache.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A chain set aside takes the wallet's pending payments with it, both
+    /// files: replayed on the new chain, they mean nothing.
+    #[test]
+    fn an_old_chain_takes_both_files_of_pending_payments() {
+        let d = std::env::temp_dir().join(format!("q21_test_aside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for f in [own_sends_path(&d), own_sends_journal_path(&d)] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        set_aside_old_chain(&d, q21_core::hash::Hash256([0xab; 32])).unwrap();
+        assert!(!own_sends_path(&d).exists() && !own_sends_journal_path(&d).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A wallet file naming the policy value (5) as its scheme is refused as
     /// an unknown scheme, like an address naming it: it designates no key.
     /// Before, it was read, then refused further on with a message blaming a
