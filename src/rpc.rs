@@ -7131,6 +7131,7 @@ impl RpcContext {
             .set("txid", Json::str(txid.to_hex()))
             .set("fee", amount_json(Amount::from_units(fee)))
             .set("rate_per_kilo_weight", Json::u64(paid_rate(&tx, fee)))
+            .set("may_wait", Json::Bool(self.may_wait(explicit)))
             .set("priority", priority_json(priority, explicit))
             .set("transaction", tx_json(&tx, self.network))
             .build())
@@ -7531,6 +7532,7 @@ impl RpcContext {
             .set("txid", Json::str(txid.to_hex()))
             .set("fee", amount_json(Amount::from_units(fee)))
             .set("rate_per_kilo_weight", Json::u64(paid_rate(&tx, fee)))
+            .set("may_wait", Json::Bool(self.may_wait(explicit)))
             .set("priority", priority_json(priority, explicit))
             .set("recipients", Json::u64(destinations.len() as u64))
             .set("transaction", tx_json(&tx, self.network))
@@ -7942,6 +7944,20 @@ fn priority_json(priority: crate::mempool::Priority, explicit_fee: bool) -> Json
         Json::Null
     } else {
         Json::str(priority.name())
+    }
+}
+
+impl RpcContext {
+    /// Whether a send just made without a fee of its own may wait: the next
+    /// block asks more than the automatic cap, so it was signed at the cap
+    /// behind more than a block of dearer payments (live campaign of 0.6.6:
+    /// the reply did not say so). A fee given by hand is the holder's choice.
+    fn may_wait(&self, explicit_fee: bool) -> bool {
+        !explicit_fee
+            && self.node.with_mempool(|m| {
+                m.next_block_fee_rate(crate::mempool::TYPICAL_TX_WEIGHT)
+                    > crate::mempool::MAX_AUTOMATIC_FEE_RATE
+            })
     }
 }
 
@@ -11306,6 +11322,41 @@ mod tests {
         );
         assert!(error_text(&r).contains("nothing to add"), "{}", r.encode());
         assert_eq!(c.node.with_mempool(|m| m.len()), len, "nothing signed");
+    }
+
+    /// More than a block waits above the cap: a send without a fee is
+    /// signed at the cap and its reply says it may wait; with room in the
+    /// next block, or a fee given by hand, it does not (live campaign of
+    /// 0.6.6).
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_send_at_the_cap_behind_a_block_says_it_may_wait() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let mut other = Wallet::from_seed([0x20; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let send = |extra: &str| {
+            call_ok(
+                &c,
+                "sendtoaddress",
+                &format!(r#"{{"address":"{to}","units":100000{extra}}}"#),
+            )
+        };
+        assert_eq!(send("").get("may_wait"), Some(&Json::Bool(false)));
+        c.node.with_mempool(|m| {
+            for k in 0..300u64 {
+                m.insert_unchecked(6_000 + k, None, 15_400, 7_300);
+            }
+        });
+        let r = send("");
+        assert_eq!(
+            r.get("rate_per_kilo_weight").and_then(|v| v.as_u64()),
+            Some(crate::mempool::MAX_AUTOMATIC_FEE_RATE)
+        );
+        assert_eq!(r.get("may_wait"), Some(&Json::Bool(true)), "{}", r.encode());
+        assert_eq!(
+            send(r#","fee":9000"#).get("may_wait"),
+            Some(&Json::Bool(false))
+        );
     }
 
     /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
