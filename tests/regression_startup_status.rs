@@ -125,6 +125,7 @@ fn the_rpc_listener_survives_running_out_of_file_descriptors() {
     let again = wait_until_ready(addr, Duration::from_secs(30));
     let again = again.expect("the RPC answers again once descriptors are free");
     assert!(again.0.starts_with("HTTP/1.1 200"), "{again:?}");
+    drop(_node);
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -153,17 +154,21 @@ fn a_starting_node_says_so_then_answers() {
             "--seconds",
             "120",
         ])
-        .env("Q21_AUDIT_START_PAUSE_MS", "5000")
+        .env("Q21_AUDIT_START_PAUSE_MS", "20000")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("launch");
     let _node = Running(child);
 
+    // Well within the pause of twenty seconds. On Windows a connection to a
+    // port nobody listens on yet fails only after about two seconds, and a
+    // fresh executable may be scanned before it runs: the margin is wide,
+    // and an answer naming the first phase proves it came during the pause.
     let (head, body) =
-        wait_for_answer(addr, Duration::from_secs(2)).expect("an answer within two seconds");
+        wait_for_answer(addr, Duration::from_secs(15)).expect("an answer during the pause");
     assert!(
-        launched.elapsed() < Duration::from_secs(4),
+        launched.elapsed() < Duration::from_secs(18),
         "{:?}",
         launched.elapsed()
     );
@@ -186,7 +191,11 @@ fn a_starting_node_says_so_then_answers() {
     // After the pause: the node itself answers.
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let (head, body) = call(addr, "getinfo").expect("an answer");
+        let Some((head, body)) = call(addr, "getinfo") else {
+            assert!(Instant::now() < deadline, "never ready");
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        };
         if head.starts_with("HTTP/1.1 200") {
             let j = parse(&body).expect("JSON");
             assert!(
@@ -202,5 +211,6 @@ fn a_starting_node_says_so_then_answers() {
         assert!(Instant::now() < deadline, "never ready");
         std::thread::sleep(Duration::from_millis(200));
     }
+    drop(_node);
     let _ = std::fs::remove_dir_all(&d);
 }

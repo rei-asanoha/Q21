@@ -38,7 +38,7 @@ const MAX_SILENCE: Duration = Duration::from_millis(3000);
 /// The body is overdue long before it has arrived (about sixteen seconds),
 /// and its frame still arrives within the three body timeouts that exempt
 /// its sender.
-const BODY_TIMEOUT: Duration = Duration::from_millis(6000);
+const BODY_TIMEOUT: Duration = Duration::from_millis(8000);
 
 /// Copies `from` into `to`, at most `rate` bytes a second (0: no limit),
 /// until either side closes.

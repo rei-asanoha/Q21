@@ -29,7 +29,7 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// Runs `node --rpc-public` for a few seconds at most; its exit status and
+/// Runs `node --rpc-public` for fifteen seconds at most; its exit status and
 /// what it wrote on stderr, or `None` if it was still running (accepted).
 fn run_public(d: &Path) -> Option<(bool, String)> {
     let port = free_port();
@@ -46,14 +46,16 @@ fn run_public(d: &Path) -> Option<(bool, String)> {
             "--rpc-public",
             "explorer.example",
             "--seconds",
-            "4",
+            "30",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .expect("launch");
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    // A refusal comes at once; a cold start on Windows or macOS can still
+    // take seconds before it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         if child.try_wait().expect("wait").is_some() {
             let out = child.wait_with_output().expect("output");

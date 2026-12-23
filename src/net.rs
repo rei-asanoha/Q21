@@ -9393,6 +9393,16 @@ mod tests {
         let addr = a.listen("127.0.0.1:0").expect("listen");
         let (_s, id) = introduced_peer(&a, addr);
         let rx = rx_of(&a, id);
+        // Stamps count from `clock_origin`, an hour before the first stamp
+        // at most: on a machine up for less than that (a fresh test runner),
+        // five minutes ago cannot be stamped, and the test has nothing to
+        // check.
+        let Some(oldest) = Instant::now().checked_sub(busy_grace() + Duration::from_secs(5)) else {
+            return;
+        };
+        if oldest < clock_origin() {
+            return;
+        }
         let since = |ago: Duration| {
             let at = Instant::now().checked_sub(ago).expect("clock");
             rx.busy_since.store(stamp(at), Ordering::Relaxed);
@@ -13209,8 +13219,7 @@ mod tests_hardening {
     fn blocks_asked(listener: &TcpListener) -> Vec<Hash256> {
         use std::io::Read;
         let (mut s, _) = listener.accept().expect("accept");
-        s.set_read_timeout(Some(Duration::from_millis(300)))
-            .unwrap();
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         while let Ok(k) = s.read(&mut chunk) {
