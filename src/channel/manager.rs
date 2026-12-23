@@ -616,6 +616,12 @@ const SPLICING: &str = "coins are being added to this channel: payments and clos
 pub const CLOSE_DUST: &str = "your share of this channel, once the closing fee is paid, would be \
      below the smallest amount the chain keeps, and would be lost: let the other side close it";
 
+/// Why a cooperative close is not proposed by a side whose share cannot pay
+/// the close fee. It was refused as "BadParameters", which told nobody what
+/// to do (load tests of 0.6.6).
+pub const CLOSE_UNPAID: &str = "your share of this channel cannot pay the closing fee: let the \
+     other side close it, or close it alone (force)";
+
 /// Why a payment or a cooperative close waits for good: a coin the splice
 /// in progress adds was spent by another transaction, so the splice can
 /// never confirm, and it was the only way out of the wait.
@@ -2209,6 +2215,9 @@ impl ChannelManager {
         if chan.machine.phase() == Phase::Open {
             let bal = chan.machine.current_balances();
             let us = chan.machine.our_index();
+            if bal[us] < CLOSE_FEE {
+                return Err(CLOSE_UNPAID.into());
+            }
             let dust_after = |b: u64| {
                 b >= CLOSE_FEE
                     && b - CLOSE_FEE > 0

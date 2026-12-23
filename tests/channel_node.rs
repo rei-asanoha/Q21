@@ -4956,3 +4956,42 @@ fn a_session_lost_at_every_point_of_a_payment_reconciles_both_sides() {
     p.pump();
     assert_converged(&mut p, cid, capacity, to_acceptor + 1_000, "after");
 }
+
+/// A side whose share cannot pay the close fee, the one that did not fund a
+/// new channel, is told so and what to do. It was told "BadParameters" (load
+/// tests of 0.6.6). The other side closes as before.
+#[test]
+fn a_share_that_cannot_pay_the_close_fee_is_said_so() {
+    let (funder_seed, acceptor_seed) = ([0x7bu8; 32], [0x7cu8; 32]);
+    let (wallet, chain) = setup(funder_seed);
+    let dir = tmpdir("unpaid-close");
+    let mut p = managers(
+        funder_seed,
+        acceptor_seed,
+        wallet.clone(),
+        chain.clone(),
+        Hash256([0x5e; 32]),
+        &dir,
+    );
+    let capacity = {
+        let w = wallet.lock().unwrap();
+        let c = chain.lock().unwrap();
+        (w.balance(&c.chain.utxo, c.chain.height()).units() / 4).max(2 * MIN_OUTPUT_VALUE)
+    };
+    let hello = p.funder.open(A_PEER, capacity, None, None).unwrap();
+    p.queue.push_back((1, hello));
+    p.pump();
+    let cid = p.funder.list()[0].channel_id;
+    for _ in 0..DEPTH {
+        chain.lock().unwrap().mine(&[]);
+    }
+    let rf = p.funder.funding_confirmed(cid).unwrap();
+    let ra = p.acceptor.funding_confirmed(cid).unwrap();
+    p.queue.push_back((1, rf));
+    p.queue.push_back((0, ra));
+    p.pump();
+    let err = p.acceptor.close(cid).unwrap_err();
+    assert_eq!(err, q21_core::channel::manager::CLOSE_UNPAID);
+    assert!(err.contains("cannot pay the closing fee"), "{err}");
+    assert!(p.funder.close(cid).unwrap().is_some());
+}
