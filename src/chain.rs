@@ -1845,6 +1845,30 @@ impl Chain {
         self.wanted.contains(id)
     }
 
+    /// Forgets every block of the index above the tip, with what is built
+    /// on them: the start-up replay cut the block file below them, so none
+    /// has a body any more. Returns how many were forgotten.
+    ///
+    /// # The defect this closes (live campaign of 0.6.6, KO-2)
+    ///
+    /// A restart on a block file with a damaged body cut the replay there,
+    /// but kept the headers above the cut. [`Chain::has_block`] reads the
+    /// index: the peer's headers looked known, no body was asked for, and
+    /// the node said it was up to date hundreds of blocks behind, until the
+    /// next block announced.
+    pub fn forget_above_tip(&mut self) -> usize {
+        let tip = self.height();
+        let above: Vec<Hash256> = self
+            .index
+            .iter()
+            .filter(|(_, b)| b.header.height > tip)
+            .map(|(id, _)| *id)
+            .collect();
+        let before = self.index.len();
+        self.forget_side(&above);
+        before.saturating_sub(self.index.len())
+    }
+
     /// Removes side blocks from the index and memory, with every known
     /// block built on them. Never touches the active chain.
     fn forget_side(&mut self, ids: &[Hash256]) {

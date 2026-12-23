@@ -491,6 +491,10 @@ pub fn resume_chain_reporting(
             }
             let Some(b) = archive.read(id) else {
                 truncate_archive_at(archive, c.height() + 1, "body missing on replay")?;
+                // The headers above the cut go too: kept, they passed for
+                // blocks held, and the network was never asked for them
+                // (KO-2, see `Chain::forget_above_tip`).
+                c.forget_above_tip();
                 break;
             };
             let now = b.header.time.saturating_add(MAX_FUTURE_TIME);
@@ -501,6 +505,7 @@ pub fn resume_chain_reporting(
                     b.header.height,
                     &format!("block {} refused on replay: {e:?}", b.header.height),
                 )?;
+                c.forget_above_tip();
                 break;
             }
         }
@@ -753,6 +758,64 @@ mod tests {
             .save(&c.snapshot_at_depth(5).expect("snapshot"))
             .expect("snapshot written");
         run(5);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A restart on a block file with one damaged body, above the snapshot:
+    /// the replay is cut there, and the headers above the cut are forgotten,
+    /// so that a peer ahead is asked for the bodies and the node reaches its
+    /// tip without waiting for a new block (live campaign of 0.6.6, KO-2).
+    #[test]
+    fn a_damaged_body_above_the_snapshot_is_downloaded_again() {
+        let d = test_dir("damaged-body");
+        let (archive, _, _) = BlockArchive::open(d.join("blocks.dat"), NETWORK).unwrap();
+        let archive = Arc::new(archive);
+        archive.append(&genesis_block(NETWORK)).unwrap();
+        let mut c = Chain::new(NETWORK, genesis_block(NETWORK));
+        mine(&mut c, &archive, 12);
+        drop(archive);
+        let state_store = state_store_in(&d);
+        state_store
+            .save(&c.snapshot_at_depth(5).expect("snapshot"))
+            .expect("snapshot written");
+        // One byte flipped at the end of the body of block 9: its header
+        // still reads, its body no longer does.
+        let damaged = c.block_at(9).unwrap();
+        let bytes = damaged.encode();
+        let mut file = std::fs::read(d.join("blocks.dat")).unwrap();
+        let at = file
+            .windows(bytes.len())
+            .position(|w| w == bytes.as_slice())
+            .expect("block 9 in the file");
+        file[at + bytes.len() - 1] ^= 0x01;
+        std::fs::write(d.join("blocks.dat"), &file).unwrap();
+
+        let (archive, headers, _) = BlockArchive::open(d.join("blocks.dat"), NETWORK).unwrap();
+        let archive = Arc::new(archive);
+        let store = HeaderStore::new(d.join("headers.dat"));
+        let r = resume_chain(NETWORK, &archive, headers, &store, &state_store).expect("starts");
+        assert_eq!(r.height(), 8, "cut below the damaged body");
+        for h in 9..=12 {
+            let id = c.block_at(h).unwrap().header.block_id();
+            assert!(!r.has_block(&id), "block {h} still passes for held");
+        }
+
+        // A peer at the real tip: the node asks it for the bodies and
+        // reaches it, without a new block to wake it up.
+        let peer = crate::net::Node::new(NETWORK, c);
+        let addr = peer.listen("127.0.0.1:0").expect("listen");
+        let node = crate::net::Node::new(NETWORK, r);
+        node.connect(addr).expect("connect");
+        let start = std::time::Instant::now();
+        while node.height() < 12 {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(20),
+                "stuck at {} while the peer is at 12",
+                node.height()
+            );
+            node.maintain_peers();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
