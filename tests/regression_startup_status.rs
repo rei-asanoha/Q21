@@ -63,7 +63,9 @@ fn call(addr: SocketAddr, method: &str) -> Option<(String, String)> {
     Some((head.to_string(), body.to_string()))
 }
 
-/// The first answer with HTTP 200, a node ready to serve.
+/// The first answer with HTTP 200, a node ready to serve. Only the Linux
+/// test below waits for it: elsewhere it would be dead code.
+#[cfg(target_os = "linux")]
 fn wait_until_ready(addr: SocketAddr, within: Duration) -> Option<(String, String)> {
     let deadline = Instant::now() + within;
     while Instant::now() < deadline {
