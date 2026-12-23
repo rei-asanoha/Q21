@@ -349,21 +349,30 @@ RPC: `addressbooklist`, `addressbookadd` (`name`, `address`, `note`),
 ## Speed, and speeding up a payment (0.6.6)
 
 The Send page has a **Speed** under the fee. **Normal**, the default, pays
-what the next block asks, as before. **Fast** pays a quarter more, to go
-first when the network is busy. **Economy** pays the least the network takes
-now, and may wait several blocks. Whatever the speed, the wallet never pays on
-its own less than a full network asks to let a payment in, nor more than
-1,000 units per thousand weight units (about 0.0001 Q21 for an ordinary
-payment): above that, it refuses before signing and says the network is
-full. A fee typed by hand always wins.
+what it paid before: what the next block asks, and 1,000 units at least.
+**Fast** always pays more than Normal, enough to pass in front of every
+payment waiting. **Economy** pays the least the network takes now, on a
+quiet network less than 1,000 units, and may wait several blocks. Whatever
+the speed, the wallet never pays on its own less than a full network asks to
+let a payment in, nor more than 1,000 units per thousand weight units (about
+0.0001 Q21 for an ordinary payment): above that, it refuses before signing
+and says the network is full, and the page leaves the fee empty rather than
+filling in what the network asks. A fee typed by hand always wins.
 
 A payment still pending shows **Accelerate** in Activity. The wallet then
 sends itself a small transaction that spends the payment's change and pays
 for both: miners take the two together. The extra fee is shown first; nothing
 is signed until you confirm. It needs change, or another output paid back to
 this wallet: a payment that sends everything to someone else can only be
-accelerated by its receiver. Nothing is replaced or cancelled: the payment
-stays the one you sent.
+accelerated by its receiver. If the change cannot pay, confirmed coins of the
+wallet are added, never another pending payment. Accelerating the same
+payment again accelerates the small transaction of the first time. Nothing is
+replaced or cancelled: the payment stays the one you sent.
+
+A wallet of one-time keys (Lamport) spends a whole key at once: if someone
+paid twice to the address of the change, accelerating spends that key, and
+the other coin on it can no longer be spent safely. Never reuse a Lamport
+address.
 
 RPC: `priority` (`economy`, `normal`, `fast`) on `sendtoaddress`,
 `sendmany`, `preparesend` and `estimatefee`; `bumpfee` (`txid`, `priority`
