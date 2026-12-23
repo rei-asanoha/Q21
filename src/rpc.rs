@@ -6026,8 +6026,12 @@ impl RpcContext {
         // Only the wallet's own transactions are copied out: up to v0.4.8 the
         // whole mempool was, 64 MiB at its cap, under the node's lock, at
         // every refresh of the Activity tab.
-        let pending_txs: Vec<Transaction> = self.node.with_mempool(|m| {
-            m.txids()
+        let (pending_txs, pool_spent): (
+            Vec<Transaction>,
+            std::collections::HashMap<crate::tx::OutPoint, u64>,
+        ) = self.node.with_mempool(|m| {
+            let txs: Vec<Transaction> = m
+                .txids()
                 .iter()
                 .filter_map(|id| m.get(id))
                 .filter(|tx| {
@@ -6038,7 +6042,21 @@ impl RpcContext {
                         })
                 })
                 .cloned()
-                .collect()
+                .collect();
+            // The pending outputs these spend: a payment spending the
+            // change of another pending one (an acceleration, a chained
+            // send) read "≥ 0" sent, its coin being in no block yet
+            // (review of 0.6.6).
+            let spent = txs
+                .iter()
+                .flat_map(|tx| tx.inputs.iter().map(|e| e.prev_out))
+                .filter_map(|o| {
+                    m.get(&o.txid)
+                        .and_then(|t| t.outputs.get(o.index as usize))
+                        .map(|out| (o, out.value.units()))
+                })
+                .collect();
+            (txs, spent)
         });
 
         let (movements, since, height, all_resolved, missing_bodies) = self.node.with_chain(|c| {
@@ -6090,8 +6108,13 @@ impl RpcContext {
                     // A coin consumed by a mempool transaction is still in the
                     // UTXO set: the mempool does not touch it, only a block
                     // does. That is therefore where its amount is read.
-                    match c.utxo.get(&e.prev_out) {
-                        Some(entry) => committed += entry.output.value.units(),
+                    match c
+                        .utxo
+                        .get(&e.prev_out)
+                        .map(|entry| entry.output.value.units())
+                        .or_else(|| pool_spent.get(&e.prev_out).copied())
+                    {
+                        Some(value) => committed += value,
                         None => committed_complete = false,
                     }
                 }
@@ -7556,23 +7579,51 @@ impl RpcContext {
                 ));
             };
             // An output of it that pays this wallet and nothing spends yet.
-            let anchor = parent
-                .outputs
-                .iter()
-                .enumerate()
-                .map(|(i, o)| {
-                    (
-                        crate::tx::OutPoint {
-                            txid,
-                            index: i as u32,
-                        },
-                        *o,
-                    )
-                })
-                .filter(|(p, o)| g.owns_output(o) && !m.spends(p) && !g.is_locked(p))
-                .max_by_key(|(p, o)| (o.value.units(), std::cmp::Reverse(p.index)));
-            let Some(anchor) = anchor else {
-                return Err(rpc_error(ERR_WALLET, NOTHING_TO_ACCELERATE));
+            //
+            // Its output to the wallet already spent by a pending payment of
+            // the wallet, a child of an earlier acceleration for instance,
+            // that payment is accelerated instead: its package carries this
+            // one. A second Accelerate answered "ask the receiver" (review of
+            // 0.6.6).
+            let mine = |o: &crate::tx::TxOut| g.owns_output(o);
+            let mut parent = parent;
+            let mut txid = txid;
+            let mut steps = 0;
+            let anchor = loop {
+                let outputs: Vec<(crate::tx::OutPoint, crate::tx::TxOut)> = parent
+                    .outputs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| {
+                        (
+                            crate::tx::OutPoint {
+                                txid,
+                                index: i as u32,
+                            },
+                            *o,
+                        )
+                    })
+                    .filter(|(_, o)| mine(o))
+                    .collect();
+                let free = outputs
+                    .iter()
+                    .filter(|(p, _)| !m.spends(p) && !g.is_locked(p))
+                    .max_by_key(|(p, o)| (o.value.units(), std::cmp::Reverse(p.index)));
+                if let Some(a) = free {
+                    break *a;
+                }
+                let next = outputs
+                    .iter()
+                    .filter_map(|(p, _)| m.spender(p))
+                    .find(|s| m.spends_only(s, &c.utxo, &mine));
+                match (next, m.get(&next.unwrap_or_default())) {
+                    (Some(s), Some(t)) if steps < MAX_UNCONFIRMED_CHAIN => {
+                        parent = t.clone();
+                        txid = s;
+                        steps += 1;
+                    }
+                    _ => return Err(rpc_error(ERR_WALLET, NOTHING_TO_ACCELERATE)),
+                }
             };
             if m.ancestors_up_to(&txid, MAX_UNCONFIRMED_CHAIN) + 2 > MAX_UNCONFIRMED_CHAIN {
                 return Err(rpc_error(
@@ -7679,27 +7730,31 @@ impl RpcContext {
                 g.rewind_addresses(before);
                 inputs = n;
             }
-            last.ok_or_else(|| {
+            last.map(|plan| (plan, txid)).ok_or_else(|| {
                 rpc_error(
                     ERR_WALLET,
                     "the fee of the acceleration could not be settled: try again",
                 )
             })
         });
-        let BumpPlan {
-            prepare,
-            fee,
-            target,
-            weight,
-            before_rate,
-            package_fee,
-            package_weight,
-            count,
-        } = prepared?;
+        let (
+            BumpPlan {
+                prepare,
+                fee,
+                target,
+                weight,
+                before_rate,
+                package_fee,
+                package_weight,
+                count,
+            },
+            through,
+        ) = prepared?;
         let after_rate = package_fee.saturating_add(fee).saturating_mul(1000)
             / package_weight.saturating_add(weight).max(1);
         let figures = |j: crate::json::JsonObj| {
-            j.set("parent", Json::str(txid.to_hex()))
+            j.set("parent", Json::str(through.to_hex()))
+                .set("requested", Json::str(txid.to_hex()))
                 .set("fee", amount_json(Amount::from_units(fee)))
                 .set("rate_before", Json::u64(before_rate))
                 .set("rate_after", Json::u64(after_rate))
@@ -10847,17 +10902,32 @@ mod tests {
         });
         assert!(restored);
 
-        // Once accelerated, its change is spent: nothing more to take from.
+        // Accelerated again, its change being spent by the child: the child
+        // is accelerated, its package carrying the payment (review of 0.6.6).
         let r = call(
             &c,
             "bumpfee",
             &format!(r#"{{"txid":"{}"}}"#, parent.to_hex()),
         );
-        assert!(
-            error_text(&r).starts_with("nothing to accelerate"),
-            "{}",
-            r.encode()
+        assert!(r.get("error").is_none(), "{}", r.encode());
+        let r = r.get("result").unwrap();
+        assert_eq!(
+            r.get("parent").and_then(|v| v.as_str()),
+            Some(child.to_hex().as_str())
         );
+        assert_eq!(
+            r.get("requested").and_then(|v| v.as_str()),
+            Some(parent.to_hex().as_str())
+        );
+        // The child's row says what left the wallet: its fee, not "≥ 0".
+        let h = call_ok(&c, "listtransactions", "{}");
+        let rows = h.get("movements").and_then(|v| v.as_array()).unwrap();
+        let row = rows
+            .iter()
+            .find(|m| m.get("txid").and_then(|v| v.as_str()) == Some(child.to_hex().as_str()))
+            .expect("the child's row");
+        assert_eq!(row.get("amount_out_known"), Some(&Json::Bool(true)));
+        assert_eq!(units_of(row, "net_out"), extra);
     }
 
     /// A dear payment under a cheap one goes into a block on its own: the

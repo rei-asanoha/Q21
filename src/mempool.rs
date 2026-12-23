@@ -702,6 +702,11 @@ impl Mempool {
         self.committed.contains_key(o)
     }
 
+    /// The pending transaction that spends `o`, if one does.
+    pub fn spender(&self, o: &OutPoint) -> Option<Hash256> {
+        self.committed.get(o).copied()
+    }
+
     /// Outputs created by pending transactions and not yet spent by another
     /// one, for which `mine` answers yes; sorted, so that two runs choose
     /// the same coins.
