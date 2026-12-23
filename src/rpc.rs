@@ -7629,6 +7629,18 @@ impl RpcContext {
                 let entry = m
                     .entry_fee_rate(size)
                     .ok_or_else(|| no_automatic_rate(crate::mempool::NoAutomaticRate::NoRoom))?;
+                // A pool asking far more than the rate given, and than the
+                // cap: said, never paid in silence (review of 0.6.6).
+                if entry > target.max(crate::mempool::MAX_AUTOMATIC_FEE_RATE) {
+                    return Err(rpc_error(
+                        ERR_WALLET,
+                        &format!(
+                            "the mempool is full: it asks {entry} per thousand weight units \
+                             to let the child in, more than the {target} asked. Nothing was \
+                             signed. Give a fee_rate of at least {entry}, or wait"
+                        ),
+                    ));
+                }
                 let alone = weight.saturating_mul(entry).div_ceil(1000);
                 let fee = for_package.max(alone).max(DEFAULT_FEE);
                 let p = g
@@ -10933,6 +10945,59 @@ mod tests {
         );
         assert_eq!(error_text(&r), BUMP_SHORT_OF_COINS, "{}", r.encode());
         assert_eq!(c.node.with_mempool(|m| m.len()), 2, "nothing signed");
+    }
+
+    /// The node's pool made full of `count` strangers paying `fee` each,
+    /// keeping the wallet's own pending payments.
+    #[cfg(feature = "mldsa")]
+    fn fill_pool_keeping_own(c: &RpcContext, count: u64, fee: u64) {
+        c.node.with_chain_and_mempool(|ch, m| {
+            let own = m.ordered_local_transactions();
+            let mut probe = crate::mempool::Mempool::new();
+            let one = probe.insert_unchecked(0, None, fee, 7_300);
+            let size = probe.get(&one).unwrap().encode().len();
+            let kept: usize = own.iter().map(|t| t.encode().len()).sum();
+            *m = crate::mempool::Mempool::with_capacity(kept + count as usize * size);
+            for tx in &own {
+                m.accept_local(tx, &ch.utxo, NETWORK, ch.height())
+                    .expect("own payment");
+            }
+            for k in 0..count {
+                m.insert_unchecked(9_000 + k, None, fee, 7_300);
+            }
+        });
+    }
+
+    /// A rate given by hand far below what a full pool asks to let the
+    /// child in: refused, naming the entry price, rather than paid in
+    /// silence at the entry price (review of 0.6.6).
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_names_an_entry_price_above_the_rate_given() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let mut other = Wallet::from_seed([0x1a; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000}}"#),
+        );
+        let id = r.get("txid").and_then(|v| v.as_str()).unwrap().to_string();
+        fill_pool_keeping_own(&c, 8, 23_000);
+        let entry = c.node.with_mempool(|m| m.entry_fee_rate(20_000)).unwrap();
+        assert!(entry > crate::mempool::MAX_AUTOMATIC_FEE_RATE, "{entry}");
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{id}","fee_rate":500}}"#),
+        );
+        let text = error_text(&r);
+        assert!(
+            text.contains("asks") && text.contains("Nothing was signed"),
+            "{}",
+            r.encode()
+        );
+        assert_eq!(c.node.with_mempool(|m| m.len()), 9, "nothing signed");
     }
 
     /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
