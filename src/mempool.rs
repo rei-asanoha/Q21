@@ -789,6 +789,84 @@ impl Mempool {
         Some((fee, weight, seen.len() + 1))
     }
 
+    /// The part of [`Mempool::ancestor_package`] a child of `txid` must pay
+    /// for to bring it to `target`: `txid` and those of its pending
+    /// ancestors that a template would not take first without the child.
+    /// The ancestor package paying best, if it pays `target`, goes in on its
+    /// own; leaving it in made the child pay less than the target, or not at
+    /// all (review of 0.6.6: a parent at 300 under a payment at 10 read as a
+    /// package above 100). Taken off until the best left pays less than
+    /// `target`, as the template takes them. `None` as for
+    /// `ancestor_package`.
+    pub fn package_below(&self, txid: &Hash256, target: u64) -> Option<(u64, u64, usize)> {
+        let e = self.entries.get(txid)?;
+        let mut ancestors: Vec<Hash256> = Vec::new();
+        let mut seen: HashSet<Hash256> = HashSet::new();
+        let mut todo: Vec<Hash256> = vec![*txid];
+        while let Some(id) = todo.pop() {
+            for p in self.parents.get(&id).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if self.entries.contains_key(p) && seen.insert(*p) {
+                    if seen.len() > BLOCK_PACKAGE_MAX {
+                        return None;
+                    }
+                    ancestors.push(*p);
+                    todo.push(*p);
+                }
+            }
+        }
+        ancestors.sort_unstable();
+        let mut left: HashSet<Hash256> = ancestors.iter().copied().collect();
+        // `a` with its ancestors still in `left`.
+        let within = |a: &Hash256, left: &HashSet<Hash256>| -> Vec<Hash256> {
+            let mut out = vec![*a];
+            let mut todo = vec![*a];
+            while let Some(id) = todo.pop() {
+                for p in self.parents.get(&id).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    if left.contains(p) && !out.contains(p) {
+                        out.push(*p);
+                        todo.push(*p);
+                    }
+                }
+            }
+            out
+        };
+        let sum = |ids: &mut dyn Iterator<Item = &Hash256>| {
+            ids.fold((0u64, 0u64), |(f, w), id| {
+                let e = &self.entries[id];
+                (f.saturating_add(e.fee.units()), w.saturating_add(e.weight))
+            })
+        };
+        // As the template does: the best package first. A package lifted
+        // above the target only by a dearer ancestor in it is not taken:
+        // that ancestor goes first, alone, and what is left is weighed again.
+        loop {
+            let best = ancestors
+                .iter()
+                .filter(|a| left.contains(*a))
+                .map(|a| {
+                    let pkg = within(a, &left);
+                    let (f, w) = sum(&mut pkg.iter());
+                    (f.saturating_mul(1000) / w.max(1), pkg)
+                })
+                .max_by_key(|(rate, _)| *rate);
+            let Some((rate, pkg)) = best else {
+                break;
+            };
+            if rate < target {
+                break;
+            }
+            for id in pkg {
+                left.remove(&id);
+            }
+        }
+        let (f, w) = sum(&mut left.iter());
+        Some((
+            f.saturating_add(e.fee.units()),
+            w.saturating_add(e.weight),
+            left.len() + 1,
+        ))
+    }
+
     /// The confirmed outputs as this pool sees them: plus those its
     /// transactions create, minus those they already spend.
     pub fn view<'a>(&'a self, confirmed: &'a UtxoSet) -> MempoolView<'a> {
@@ -3620,6 +3698,37 @@ mod tests_chains {
         assert!(!block.is_empty());
         parents_first(&m, &whole);
         assert!(d < std::time::Duration::from_secs(1), "{d:?}");
+    }
+
+    /// A dear parent goes into a block on its own: a child of the cheap
+    /// payment under it pays for that payment alone (review of 0.6.6: A at
+    /// 300, B at 10, target 100).
+    #[test]
+    fn a_child_does_not_count_an_ancestor_mined_without_it() {
+        let mut probe = Mempool::new();
+        let one = probe.insert_unchecked(0, None, 1, 7_300);
+        let w = probe.entries[&one].weight;
+        let mut m = Mempool::new();
+        let a = m.insert_unchecked(1, None, 300 * w / 1000 + 1, 7_300);
+        let b = m.insert_unchecked(2, Some(a), 10 * w / 1000 + 1, 7_300);
+        let (ea, eb) = (&m.entries[&a], &m.entries[&b]);
+        assert!(ea.fee_rate() >= 300 && eb.fee_rate() < 20);
+        let (f, wt, n) = m.ancestor_package(&b).unwrap();
+        assert!(
+            f * 1000 / wt >= 100,
+            "the whole package reads above the target"
+        );
+        assert_eq!(n, 2);
+        assert_eq!(
+            m.package_below(&b, 100),
+            Some((eb.fee.units(), eb.weight, 1)),
+            "A goes in without the child"
+        );
+        // At a target above A's own rate, A is part of what to pay for.
+        assert_eq!(m.package_below(&b, 400).map(|p| p.2), Some(2));
+        // A chain: C under B under A, A at 300: only B and C count.
+        let c = m.insert_unchecked(3, Some(b), 10 * w / 1000 + 1, 7_300);
+        assert_eq!(m.package_below(&c, 100).map(|p| p.2), Some(2));
     }
 
     // --- The entry price and the priorities (0.6.6) -------------------------

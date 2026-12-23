@@ -7581,15 +7581,14 @@ impl RpcContext {
                      wait for the next block",
                 ));
             }
-            let (package_fee, package_weight, package_count) =
-                m.ancestor_package(&txid).ok_or_else(|| {
-                    rpc_error(
-                        ERR_WALLET,
-                        "this payment waits behind too many pending transactions to be \
-                         accelerated: wait for the next block",
-                    )
-                })?;
-            let before_rate = package_fee.saturating_mul(1000) / package_weight.max(1);
+            let too_deep = || {
+                rpc_error(
+                    ERR_WALLET,
+                    "this payment waits behind too many pending transactions to be \
+                     accelerated: wait for the next block",
+                )
+            };
+            m.ancestor_package(&txid).ok_or_else(too_deep)?;
             let pending: Vec<(crate::tx::OutPoint, crate::tx::TxOut)> = own_pending_coins(&g, c, m)
                 .into_iter()
                 .filter(|(p, _)| p.txid != txid)
@@ -7611,6 +7610,11 @@ impl RpcContext {
                         .priority_fee_rate(priority, size)
                         .map_err(no_automatic_rate)?,
                 };
+                // What the child pays for: not the ancestors a block takes
+                // first on their own (see `Mempool::package_below`).
+                let (package_fee, package_weight, package_count) =
+                    m.package_below(&txid, target).ok_or_else(too_deep)?;
+                let before_rate = package_fee.saturating_mul(1000) / package_weight.max(1);
                 if before_rate >= target {
                     return Err(rpc_error(
                         ERR_WALLET,
@@ -7643,28 +7647,27 @@ impl RpcContext {
                     .map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))?;
                 let n = p.indices().len() as u64;
                 if n <= inputs {
-                    last = Some((p, fee, target, weight));
+                    last = Some(BumpPlan {
+                        prepare: p,
+                        fee,
+                        target,
+                        weight,
+                        before_rate,
+                        package_fee,
+                        package_weight,
+                        count: package_count,
+                    });
                     break;
                 }
                 g.cancel_spend(p);
                 g.rewind_addresses(before);
                 inputs = n;
             }
-            let (p, fee, target, weight) = last.ok_or_else(|| {
+            last.ok_or_else(|| {
                 rpc_error(
                     ERR_WALLET,
                     "the fee of the acceleration could not be settled: try again",
                 )
-            })?;
-            Ok(BumpPlan {
-                prepare: p,
-                fee,
-                target,
-                weight,
-                before_rate,
-                package_fee,
-                package_weight,
-                count: package_count,
             })
         });
         let BumpPlan {
@@ -10833,6 +10836,53 @@ mod tests {
             "{}",
             r.encode()
         );
+    }
+
+    /// A dear payment under a cheap one goes into a block on its own: the
+    /// child of the cheap one pays for it alone, not for a package the dear
+    /// parent lifts above the target (review of 0.6.6: A at 300, B at 10,
+    /// target 100).
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_does_not_count_a_dear_ancestor() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 1);
+        let mut other = Wallet::from_seed([0x18; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let send = |fee: u64| {
+            let r = call_ok(
+                &c,
+                "sendtoaddress",
+                &format!(r#"{{"address":"{to}","units":100000,"fee":{fee}}}"#),
+            );
+            let rate = r
+                .get("rate_per_kilo_weight")
+                .and_then(|v| v.as_u64())
+                .unwrap();
+            let id = r.get("txid").and_then(|v| v.as_str()).unwrap().to_string();
+            (id, rate)
+        };
+        let (_, a_rate) = send(2_700);
+        let (b, b_rate) = send(110);
+        assert!(a_rate >= 300 && b_rate < 20, "{a_rate} {b_rate}");
+        let r = call_ok(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{b}","fee_rate":100}}"#),
+        );
+        let before = r.get("rate_before").and_then(|v| v.as_u64()).unwrap();
+        assert!(before < 20, "A was counted: {before}");
+        assert_eq!(
+            r.get("package_transactions").and_then(|v| v.as_u64()),
+            Some(2)
+        );
+        let child = Hash256::from_hex(r.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap();
+        // A goes in on its own; B and its child together reach the target.
+        let (fee, weight, n) = c
+            .node
+            .with_mempool(|m| m.package_below(&child, 100))
+            .unwrap();
+        assert_eq!(n, 2);
+        assert!(fee * 1000 / weight >= 100);
     }
 
     /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
