@@ -3104,7 +3104,7 @@ impl RpcContext {
             registration_fee + leftover
         };
         let fees = funding_fee + registration_paid;
-        if matches!(params.get("preview"), Some(Json::Bool(true))) {
+        if read_preview(params)? {
             return Ok(Json::obj()
                 .set("preview", Json::Bool(true))
                 .set("name", Json::str(name))
@@ -3292,7 +3292,7 @@ impl RpcContext {
                 "what sits on the identity address is smaller than the fee to bring it back",
             ));
         }
-        if matches!(params.get("preview"), Some(Json::Bool(true))) {
+        if read_preview(params)? {
             return Ok(Json::obj()
                 .set("preview", Json::Bool(true))
                 .set("amount", amount_json(Amount::from_units(back)))
@@ -7382,7 +7382,7 @@ impl RpcContext {
                 )
             })? as usize,
         };
-        let preview = matches!(params.get("preview"), Some(Json::Bool(true)));
+        let preview = read_preview(params)?;
         let max_fee = max_fee_param(params)?;
         let mut g = w
             .lock()
@@ -7581,7 +7581,7 @@ impl RpcContext {
             None | Some(Json::Null) => crate::mempool::Priority::Fast,
             Some(_) => read_priority(params)?,
         };
-        let preview = matches!(params.get("preview"), Some(Json::Bool(true)));
+        let preview = read_preview(params)?;
         let max_fee = max_fee_param(params)?;
 
         let mut g = w
@@ -7877,6 +7877,24 @@ fn read_fee(params: &Json) -> Result<Option<u64>, Json> {
                 "parameter 'fee' present but unreadable: an integer number of units is expected",
             )
         }),
+    }
+}
+
+/// The `preview` parameter of a call that spends: `false` when absent, an
+/// error when present and not a boolean.
+///
+/// # The defect this closes (review of 0.6.6)
+///
+/// Only `true` itself asked for a preview: `"preview":"true"` or
+/// `"preview":1`, meant as a preview, signed and paid at once.
+fn read_preview(params: &Json) -> Result<bool, Json> {
+    match params.get("preview") {
+        None | Some(Json::Null) => Ok(false),
+        Some(Json::Bool(b)) => Ok(*b),
+        Some(_) => Err(rpc_error(
+            ERR_PARAMS,
+            "parameter 'preview': true or false is expected; nothing was signed",
+        )),
     }
 }
 
@@ -11148,6 +11166,40 @@ mod tests {
             r.encode()
         );
         assert_eq!(c.node.with_mempool(|m| m.len()), 9, "nothing signed");
+    }
+
+    /// A preview asked with something else than a boolean is a parameter
+    /// error, and nothing is signed: `"preview":"true"` signed and paid
+    /// (review of 0.6.6).
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_preview_that_is_not_a_boolean_signs_nothing() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 4);
+        let mut other = Wallet::from_seed([0x1d; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000}}"#),
+        );
+        let id = r.get("txid").and_then(|v| v.as_str()).unwrap().to_string();
+        for bad in [r#""true""#, "1", "[]"] {
+            let r = call(&c, "consolidate", &format!(r#"{{"preview":{bad}}}"#));
+            assert!(error_text(&r).contains("'preview'"), "{}", r.encode());
+            let r = call(
+                &c,
+                "bumpfee",
+                &format!(r#"{{"txid":"{id}","preview":{bad}}}"#),
+            );
+            assert!(error_text(&r).contains("'preview'"), "{}", r.encode());
+            let r = call(
+                &c,
+                "nameregister",
+                &format!(r#"{{"name":"apercu","preview":{bad}}}"#),
+            );
+            assert!(error_text(&r).contains("'preview'"), "{}", r.encode());
+        }
+        assert_eq!(c.node.with_mempool(|m| m.len()), 1, "nothing signed");
     }
 
     /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
