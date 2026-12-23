@@ -10890,6 +10890,320 @@ mod tests {
         assert_eq!(first, Some(id), "in front of every pending payment");
     }
 
+    /// A cheap payment with change, stuck behind a busy pool, is sped up by
+    /// `bumpfee`: the preview signs nothing; the child is accepted as the
+    /// wallet's own, written with its parent among the pending payments a
+    /// restart puts back, the package pays at least the rate asked, and the
+    /// next template carries both.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_speeds_up_a_pending_payment_through_its_change() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let written: Arc<Mutex<Vec<Transaction>>> = Arc::default();
+        let sink = written.clone();
+        c.node.with_mempool(|m| {
+            m.set_local_sink(Box::new(move |txs| *sink.lock().unwrap() = txs.to_vec()))
+        });
+        let mut other = Wallet::from_seed([0x16; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        busy_pool(&c);
+        let sent = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000,"priority":"economy"}}"#),
+        );
+        let parent = Hash256::from_hex(sent.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap();
+        let in_template = |id: &Hash256| {
+            c.node.with_mempool(|m| {
+                m.select_for_block(crate::mempool::MAX_USABLE_WEIGHT)
+                    .iter()
+                    .any(|t| t.txid() == *id)
+            })
+        };
+        assert!(!in_template(&parent), "the economy payment waits");
+
+        // The preview: figures, nothing signed, nothing reserved.
+        let (len, next) = (
+            c.node.with_mempool(|m| m.len()),
+            c.wallet.as_ref().unwrap().lock().unwrap().next_index(),
+        );
+        let params = format!(r#"{{"txid":"{}","preview":true}}"#, parent.to_hex());
+        let p = call_ok(&c, "bumpfee", &params);
+        assert_eq!(p.get("preview"), Some(&Json::Bool(true)));
+        let extra = units_of(&p, "fee");
+        assert!(extra > 0);
+        assert_eq!(c.node.with_mempool(|m| m.len()), len);
+        {
+            let g = c.wallet.as_ref().unwrap().lock().unwrap();
+            assert_eq!(g.next_index(), next, "no address kept for a preview");
+            assert!(g.reserved_indices().is_empty());
+        }
+
+        // Held to the fee shown.
+        let params = format!(
+            r#"{{"txid":"{}","max_fee":{}}}"#,
+            parent.to_hex(),
+            extra - 1
+        );
+        let r = call(&c, "bumpfee", &params);
+        assert!(r.get("error").is_some(), "{}", r.encode());
+        assert_eq!(c.node.with_mempool(|m| m.len()), len);
+
+        let params = format!(r#"{{"txid":"{}","max_fee":{extra}}}"#, parent.to_hex());
+        let r = call_ok(&c, "bumpfee", &params);
+        let child = Hash256::from_hex(r.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap();
+        let target = r.get("target_rate").and_then(|v| v.as_u64()).unwrap();
+        assert_eq!(units_of(&r, "fee"), extra);
+        let (fee, weight, count) = c
+            .node
+            .with_mempool(|m| m.ancestor_package(&child))
+            .expect("pending");
+        assert_eq!(count, 2);
+        assert!(
+            fee * 1000 / weight >= target,
+            "the package pays the rate asked"
+        );
+        assert!(r.get("rate_after").and_then(|v| v.as_u64()).unwrap() >= target);
+        assert!(
+            in_template(&parent) && in_template(&child),
+            "both in the next block"
+        );
+        let spent = c.node.with_mempool(|m| m.get(&child).cloned()).unwrap();
+        assert!(spent.inputs.iter().any(|i| i.prev_out.txid == parent));
+
+        // Written with its parent, parent first; a restart puts both back.
+        let saved = written.lock().unwrap().clone();
+        let ids: Vec<Hash256> = saved.iter().map(|t| t.txid()).collect();
+        assert_eq!(ids, vec![parent, child]);
+        let restored = c.node.with_chain(|ch| {
+            let mut fresh = crate::mempool::Mempool::new();
+            fresh.restore_saved(&saved, &|_| true, &ch.utxo, NETWORK, ch.height());
+            fresh.contains(&parent) && fresh.contains(&child)
+        });
+        assert!(restored);
+
+        // Accelerated again, its change being spent by the child: the child
+        // is accelerated, its package carrying the payment (review of 0.6.6).
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{}"}}"#, parent.to_hex()),
+        );
+        assert!(r.get("error").is_none(), "{}", r.encode());
+        let r = r.get("result").unwrap();
+        assert_eq!(
+            r.get("parent").and_then(|v| v.as_str()),
+            Some(child.to_hex().as_str())
+        );
+        assert_eq!(
+            r.get("requested").and_then(|v| v.as_str()),
+            Some(parent.to_hex().as_str())
+        );
+        // The child's row says what left the wallet: its fee, not "≥ 0".
+        let h = call_ok(&c, "listtransactions", "{}");
+        let rows = h.get("movements").and_then(|v| v.as_array()).unwrap();
+        let row = rows
+            .iter()
+            .find(|m| m.get("txid").and_then(|v| v.as_str()) == Some(child.to_hex().as_str()))
+            .expect("the child's row");
+        assert_eq!(row.get("amount_out_known"), Some(&Json::Bool(true)));
+        assert_eq!(units_of(row, "net_out"), extra);
+    }
+
+    /// A dear payment under a cheap one goes into a block on its own: the
+    /// child of the cheap one pays for it alone, not for a package the dear
+    /// parent lifts above the target (review of 0.6.6: A at 300, B at 10,
+    /// target 100).
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_does_not_count_a_dear_ancestor() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 1);
+        let mut other = Wallet::from_seed([0x18; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let send = |fee: u64| {
+            let r = call_ok(
+                &c,
+                "sendtoaddress",
+                &format!(r#"{{"address":"{to}","units":100000,"fee":{fee}}}"#),
+            );
+            let rate = r
+                .get("rate_per_kilo_weight")
+                .and_then(|v| v.as_u64())
+                .unwrap();
+            let id = r.get("txid").and_then(|v| v.as_str()).unwrap().to_string();
+            (id, rate)
+        };
+        let (_, a_rate) = send(2_700);
+        let (b, b_rate) = send(110);
+        assert!(a_rate >= 300 && b_rate < 20, "{a_rate} {b_rate}");
+        let r = call_ok(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{b}","fee_rate":100}}"#),
+        );
+        let before = r.get("rate_before").and_then(|v| v.as_u64()).unwrap();
+        assert!(before < 20, "A was counted: {before}");
+        assert_eq!(
+            r.get("package_transactions").and_then(|v| v.as_u64()),
+            Some(2)
+        );
+        let child = Hash256::from_hex(r.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap();
+        // A goes in on its own; B and its child together reach the target.
+        let (fee, weight, n) = c
+            .node
+            .with_mempool(|m| m.package_below(&child, 100))
+            .unwrap();
+        assert_eq!(n, 2);
+        assert!(fee * 1000 / weight >= 100);
+    }
+
+    /// The coins a child adds to its anchor are confirmed ones only: another
+    /// pending output would tie it to a package its fee does not count
+    /// (review of 0.6.6). Without enough of them, a clear refusal.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_adds_no_other_pending_output() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let mut other = Wallet::from_seed([0x19; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let r = call_ok(
+                &c,
+                "sendtoaddress",
+                &format!(r#"{{"address":"{to}","units":100000}}"#),
+            );
+            ids.push(Hash256::from_hex(r.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap());
+        }
+        // Both confirmed coins are spent; each payment has its change.
+        let anchor = c.node.with_mempool(|m| {
+            let tx = m.get(&ids[0]).unwrap();
+            let g = c.wallet.as_ref().unwrap().lock().unwrap();
+            tx.outputs
+                .iter()
+                .filter(|o| g.owns_output(o))
+                .map(|o| o.value.units())
+                .max()
+                .unwrap()
+        });
+        // A rate whose fee takes more than the change, less than both.
+        let rate = anchor * 3 / 2 * 1000 / 24_500;
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{}","fee_rate":{rate}}}"#, ids[0].to_hex()),
+        );
+        assert_eq!(error_text(&r), BUMP_SHORT_OF_COINS, "{}", r.encode());
+        assert_eq!(c.node.with_mempool(|m| m.len()), 2, "nothing signed");
+    }
+
+    /// The node's pool made full of `count` strangers paying `fee` each,
+    /// keeping the wallet's own pending payments.
+    #[cfg(feature = "mldsa")]
+    fn fill_pool_keeping_own(c: &RpcContext, count: u64, fee: u64) {
+        c.node.with_chain_and_mempool(|ch, m| {
+            let own = m.ordered_local_transactions();
+            let mut probe = crate::mempool::Mempool::new();
+            let one = probe.insert_unchecked(0, None, fee, 7_300);
+            let size = probe.get(&one).unwrap().encode().len();
+            let kept: usize = own.iter().map(|t| t.encode().len()).sum();
+            *m = crate::mempool::Mempool::with_capacity(kept + count as usize * size);
+            for tx in &own {
+                m.accept_local(tx, &ch.utxo, NETWORK, ch.height())
+                    .expect("own payment");
+            }
+            for k in 0..count {
+                m.insert_unchecked(9_000 + k, None, fee, 7_300);
+            }
+        });
+    }
+
+    /// A rate given by hand far below what a full pool asks to let the
+    /// child in: refused, naming the entry price, rather than paid in
+    /// silence at the entry price (review of 0.6.6).
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_names_an_entry_price_above_the_rate_given() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let mut other = Wallet::from_seed([0x1a; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000}}"#),
+        );
+        let id = r.get("txid").and_then(|v| v.as_str()).unwrap().to_string();
+        fill_pool_keeping_own(&c, 8, 23_000);
+        let entry = c.node.with_mempool(|m| m.entry_fee_rate(20_000)).unwrap();
+        assert!(entry > crate::mempool::MAX_AUTOMATIC_FEE_RATE, "{entry}");
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{id}","fee_rate":500}}"#),
+        );
+        let text = error_text(&r);
+        assert!(
+            text.contains("asks") && text.contains("Nothing was signed"),
+            "{}",
+            r.encode()
+        );
+        assert_eq!(c.node.with_mempool(|m| m.len()), 9, "nothing signed");
+    }
+
+    /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
+    /// with no output to this wallet, a bad rate.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn bumpfee_refuses_what_it_cannot_speed_up() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 2);
+        let mut other = Wallet::from_seed([0x17; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        let unknown = Hash256([0x42; 32]).to_hex();
+        let r = call(&c, "bumpfee", &format!(r#"{{"txid":"{unknown}"}}"#));
+        assert!(error_text(&r).contains("not pending"), "{}", r.encode());
+        let r = call(&c, "bumpfee", r#"{"txid":"zz"}"#);
+        assert!(error_text(&r).contains("'txid'"), "{}", r.encode());
+
+        let sent = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":100000}}"#),
+        );
+        let id = sent
+            .get("txid")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+        let r = call(&c, "bumpfee", &format!(r#"{{"txid":"{id}","fee_rate":3}}"#));
+        assert!(error_text(&r).contains("'fee_rate'"), "{}", r.encode());
+        // Already paying more than asked.
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{id}","fee_rate":10}}"#),
+        );
+        assert!(error_text(&r).contains("nothing to add"), "{}", r.encode());
+        mine_pool(&c);
+        let r = call(&c, "bumpfee", &format!(r#"{{"txid":"{id}"}}"#));
+        assert!(
+            error_text(&r).contains("already confirmed"),
+            "{}",
+            r.encode()
+        );
+
+        // A stranger's payment, nothing of it for this wallet.
+        let foreign = c
+            .node
+            .with_mempool(|m| m.insert_unchecked(77, None, 5_000, 7_300));
+        let r = call(
+            &c,
+            "bumpfee",
+            &format!(r#"{{"txid":"{}"}}"#, foreign.to_hex()),
+        );
+        assert_eq!(error_text(&r), NOTHING_TO_ACCELERATE);
+        assert_eq!(c.node.with_mempool(|m| m.len()), 1, "nothing signed");
+    }
+
     /// A single send pays several recipients: the transaction does carry all
     /// their outputs, and the change comes back to the wallet.
     #[test]
