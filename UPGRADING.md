@@ -94,6 +94,7 @@ block 5,950, and the one-day maturity from block 7,000.
 | For test scripts: replies | `sendtoaddress` and `sendmany`: `txid`, `fee` | Also `rate_per_kilo_weight` (the rate paid) and `priority` (`null` when the fee was given). `getmempool` adds `entry_fee_rate` (`null` when nothing can get in); `estimatefee` adds `entry_fee_rate`, `required_fee` (what getting in costs now), `priority`, `priorities` (`economy`, `normal`, `fast`, each with the fee a send then really pays and its rate, or `null` above 1,000) and `above_automatic_cap`; its `suggested_fee` never goes above the cap (the wallet page then leaves the fee empty and says what the network asks). `bumpfee` answers `parent` (the payment accelerated) and `requested`; a payment already in front of every other one answers "nothing to add". `sendtoaddress` and `sendmany` also answer `may_wait` (`true` when signed at the cap behind more than a block of dearer payments). An unknown `priority`, or a `preview` that is not `true` or `false` (on `consolidate`, `bumpfee`, `nameregister`, `identitysweep`), is refused with -32602 |
 | For every node: after a deep reorganization | Neighbors of the node that reorganized onto a branch forking deep below the tip stopped short of the block that paid the depth surcharge, stayed on the old chain for one to two minutes and dropped the relayer as withholding | They follow at once: a block refused for the surcharge but kept is a parent like any other |
 | For a wallet: many payments pending | Each send wrote every pending payment to the disk again: 34 MB and a fifth of a second with 4,500 pending, and as many copies in memory as calls at once | Each send writes its own payment, about 7 KB, still before it is answered: 40 sends a second instead of 5 with 4,500 pending, 0.2 MB a send in all, and no growth of the memory with the number of calls |
+| For a wallet: many addresses | Each send wrote the whole address cache again, and the wallet file twice: 2.2 MB and 40 ms with 50,000 addresses | The cache is written once the wallet has grown by a sixteenth (256 addresses at least) and at a clean stop, the wallet file once, before signing: 0.3 MB and 13 ms. After a crash, the addresses the cache lacks are derived again from the seed at the next start: 2.5 s more at worst with 50,000 |
 | For a wallet: closing a channel from the side that has nothing in it | `channelclose` answered "BadParameters" | It says that this share cannot pay the closing fee, and to let the other side close, or to close alone |
 | For every node: after a burst of payments mined at once | Neighbors kept asking for the burst's announcements in order, sixteen a second, and a payment announced next reached them after up to five minutes | The transactions of the last blocks (up to 32,768) are remembered and their announcements skipped: the next payment is asked for at the next refill of the peer's budget, within a minute at worst |
 | For every node: a restart on a damaged block file | The replay was cut at the damaged body but the headers above stayed known: the node asked for no body and said it was up to date, hundreds of blocks behind, until the next block | The headers above the cut are forgotten, and the bodies asked for again from the peers |
@@ -120,12 +121,17 @@ payments accepted since the full list was written are appended to it; it is
 folded into `own-sends.dat` when it grows past it, at each start and at a
 clean stop, and then removed. It is as private as the others (`0600`). Copy
 both or neither if you copy a folder by hand, node stopped. An accelerating
-child is one of those payments, and put back after a restart.
+child is one of those payments, and put back after a restart. A file that
+could not be read whole is never replaced: it is kept as
+`own-sends.log.unread-1` (or `own-sends.dat.unread-1`, up to eight of each),
+and the node says so when it does it.
 
 Going back to 0.6.5 is possible, **after a clean stop only**: everything is
-then in `own-sends.dat`, which has not changed. After a crash or a power
-cut, start 0.6.6 once and stop it cleanly first: 0.6.5 does not know
-`own-sends.log`, and would forget the payments still in it.
+then in `own-sends.dat`, whose format has not changed. **Check that
+`own-sends.log` is gone** before you start 0.6.5: it does not know that file,
+and would forget the payments in it. If it is still there, after a crash, a
+power cut or a list that could not be written, start 0.6.6 once more and stop
+it cleanly.
 
 ---
 

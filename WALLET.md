@@ -149,8 +149,18 @@ wallet's own pending payments are in two files: `own-sends.dat`, the full
 list, and `own-sends.log`, the payments accepted since, each appended with a
 seal of its own and synced to the disk. The second is folded into the first
 when it outgrows it, at a start and at a clean stop. Both are read at a
-start, and every payment is checked against the chain again; a damaged one
-is reported and costs itself alone.
+start, and every payment is checked against the chain again. Damage in the
+second costs the records it touches, whatever it did to their lengths, and
+none of those around them; damage in the first costs that list, which is
+sealed as a whole, and none of the second. A file not read whole is kept
+aside (`.unread-1`) rather than replaced. A payment the disk refused is said
+in the log and written before the next one.
+
+`addresses.dat` is a cache: it spares deriving every address again at a
+start. It is written once the wallet has grown by a sixteenth, and at a clean
+stop. After a crash it may lack the last addresses: they are derived again
+from the seed, up to the number `wallet.dat` holds, which is written before
+every signature.
 
 ### One-time keys: reserved is not revealed
 
