@@ -946,7 +946,16 @@ impl Wallet {
     /// will be confirmed or lifted by [`Wallet::recheck_reservations`]. An
     /// index that the file gives as consumed without giving it as reserved
     /// stays consumed: we never release on a doubt.
+    ///
+    /// Only for one-time keys: another scheme signs again with the same key,
+    /// and neither state keeps a coin from being spent. Its file keeps the
+    /// reservations of its last payment (it is not written again after the
+    /// signature); taken up here, they would have the blocks since read again
+    /// for nothing.
     pub fn load_reservations(&mut self, reservations: &[(u32, u64)]) {
+        if !self.scheme.is_one_time() {
+            return;
+        }
         for (i, h) in reservations {
             if !self.reserved.contains_key(i) {
                 self.consumed.retain(|c| c != i);

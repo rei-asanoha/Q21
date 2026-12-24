@@ -4783,6 +4783,23 @@ impl RpcContext {
         }
     }
 
+    /// Saves the wallet again once a spend is signed, or given up at that
+    /// point: the reserved indices are on disk since before the signature,
+    /// and are now consumed, or free again.
+    ///
+    /// For one-time keys only: nothing else moved in between, and these two
+    /// states mean something for them alone. For ML-DSA the file would say
+    /// the same twice, a quarter of a megabyte each time on a wallet of
+    /// forty thousand payments (load tests of 0.6.6).
+    fn save_after_signing(&self, w: &Wallet) {
+        if !w.scheme().is_one_time() {
+            return;
+        }
+        if let Err(e) = self.save_wallet(w) {
+            eprintln!("WARNING: wallet not saved after the send: {e}");
+        }
+    }
+
     fn require_wallet(&self) -> Result<&Arc<Mutex<Wallet>>, Json> {
         self.wallet.as_ref().ok_or_else(|| {
             rpc_error(
@@ -7357,12 +7374,7 @@ impl RpcContext {
             let r = m.accept_local(&tx, &c.utxo, self.network, c.height());
             Ok((tx, r))
         });
-        // The reserved indices are on disk; we save again for what has moved
-        // since - indices gone from reserved to consumed, or given back if the
-        // coins had disappeared.
-        if let Err(e) = self.save_wallet(g) {
-            eprintln!("WARNING: wallet not saved after the send: {e}");
-        }
+        self.save_after_signing(g);
         let (tx, accepted) = result.map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))?;
         let txid = accepted.map_err(|e| rpc_error(ERR_WALLET, &mempool_message(&e)))?;
         Ok((tx, txid, fee))
@@ -7454,9 +7466,7 @@ impl RpcContext {
             let r = m.accept_local(&tx, &c.utxo, self.network, c.height());
             Ok((tx, r))
         });
-        if let Err(e) = self.save_wallet(&g) {
-            eprintln!("WARNING: wallet not saved after the consolidation: {e}");
-        }
+        self.save_after_signing(&g);
         drop(g);
         let (tx, accepted) = result.map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))?;
         let txid = accepted.map_err(|e| rpc_error(ERR_WALLET, &mempool_message(&e)))?;
@@ -11360,6 +11370,62 @@ mod tests {
             send(r#","fee":9000"#).get("may_wait"),
             Some(&Json::Bool(false))
         );
+    }
+
+    /// A send writes the wallet once, before it signs; a wallet read back
+    /// from that write holds the same coins as the one that sent. With
+    /// one-time keys, it is written again once the key is consumed.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_send_saves_the_wallet_before_signing_and_once() {
+        type Saved = (usize, u32, Vec<(u32, u64)>, Vec<u32>);
+        for (scheme, saves) in [
+            (crate::sig::SchemeId::MlDsa87, 1),
+            (crate::sig::SchemeId::LamportOts, 2),
+        ] {
+            let mut c = context_with_coins(scheme, 3);
+            let saved: Arc<Mutex<Vec<Saved>>> = Arc::default();
+            let (s, node) = (saved.clone(), c.node.clone());
+            c.on_change = Some(Arc::new(move |w: &Wallet| {
+                s.lock().unwrap().push((
+                    node.with_mempool(|m| m.len()),
+                    w.next_index(),
+                    w.reserved_indices(),
+                    w.consumed_indices_for_file(),
+                ));
+                Ok(())
+            }));
+            let to = c.wallet.as_ref().unwrap().lock().unwrap().new_address();
+            call_ok(
+                &c,
+                "sendtoaddress",
+                &format!(
+                    r#"{{"address":"{}","units":100000}}"#,
+                    to.to_string_bech32()
+                ),
+            );
+            let saved = saved.lock().unwrap();
+            assert_eq!(saved.len(), saves, "{scheme:?}");
+            let (pending, next, reserved, consumed) = &saved[0];
+            assert_eq!(*pending, 0, "saved once the payment was out");
+            assert_eq!(reserved.len(), 1);
+            let w = c.wallet.as_ref().unwrap().lock().unwrap();
+            assert_eq!(*next, w.next_index(), "an address was derived after");
+            if saves == 1 {
+                let mut again = Wallet::from_seed_scheme([0x6b; 32], NETWORK, scheme).unwrap();
+                again.rescan(*next);
+                again.mark_consumed(consumed);
+                again.load_reservations(reserved);
+                assert!(again.reserved_indices().is_empty());
+                c.node.with_chain(|ch| {
+                    let coins = |w: &Wallet| w.spendable(&ch.utxo, ch.height());
+                    assert_eq!(coins(&again), coins(&w));
+                    assert!(!coins(&w).is_empty());
+                });
+                assert_eq!(again.known_hashes(), w.known_hashes());
+                assert_eq!(again.consumed_indices(), w.consumed_indices());
+            }
+        }
     }
 
     /// `bumpfee` refuses clearly: an unknown payment, a confirmed one, one
