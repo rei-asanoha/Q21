@@ -8098,10 +8098,9 @@ impl Node {
     /// height. (Only the last [`crate::chain::RETURNED_BLOCKS`] abandoned
     /// bodies are kept; the fork comes from the reorganization's depth, not
     /// from them.)
-    fn queue_reorg_for_channels(g: &mut Shared, fork_height: u64) {
+    fn queue_reorg_for_channels(g: &mut Shared, fork_height: u64, gone: Vec<Hash256>) {
         // Every transaction of the abandoned branch, not only those of the
         // newest blocks offered back to the mempool.
-        let gone = g.chain.take_disconnected_txids();
         g.channel_unscan.extend(gone);
         let tip = g.chain.height();
         for h in fork_height.saturating_add(1)..=tip {
@@ -8190,6 +8189,11 @@ impl Node {
                         }
                     }
                 }
+                // No longer confirmed, whatever the depth of the block that
+                // carried them; before the new tip is noted, which may carry
+                // some of them again.
+                let gone = g.chain.take_disconnected_txids();
+                g.mempool.forget_confirmed(&gone);
                 g.mempool.on_block_connected(b);
                 // A connected block: hand its transactions to the channel
                 // watcher, which scans them for a spend of a funding output
@@ -8199,7 +8203,7 @@ impl Node {
                 if g.channels_active {
                     match accepted {
                         Accept::Reorganized { depth } => {
-                            Self::queue_reorg_for_channels(g, before.saturating_sub(depth))
+                            Self::queue_reorg_for_channels(g, before.saturating_sub(depth), gone)
                         }
                         _ => g.channel_scan.push((height, b.transactions.clone())),
                     }
@@ -12233,6 +12237,48 @@ mod tests_hardening {
         // An announcement of a mined one is not asked for at all.
         let g = b.shared.lock().unwrap();
         assert!(!Node::should_request_tx(&g, &block.transactions[0].txid()));
+    }
+
+    /// Every transaction a reorganization erases may be asked for again,
+    /// those of the deepest abandoned block too: only the last
+    /// [`crate::chain::RETURNED_BLOCKS`] were forgotten, and a node that had
+    /// seen a payment confirmed below them ignored every new offer of it
+    /// until its restart. No channel is active here.
+    #[test]
+    fn a_payment_erased_by_a_deep_reorganization_is_asked_for_again() {
+        let (a, b) = node_pair();
+        let (x, _) = node_pair();
+        let _e = established_peer(&b, 7);
+        let mine_on = |n: &Node, who: u8| {
+            let blk = n
+                .with_chain(|c| {
+                    let t = c.tip().time + TARGET_BLOCK_SECS;
+                    c.mine_block(Hash256([who; 32]), SchemeId::LamportOts, &[], t, 5_000_000)
+                })
+                .expect("regtest mining");
+            n.with_chain(|c| c.connect(&blk, blk.header.time + 1).expect("connect"));
+            blk
+        };
+        let deep = crate::chain::RETURNED_BLOCKS as u64 + 3;
+        let mut erased = Vec::new();
+        for _ in 0..deep {
+            let blk = mine_on(&a, 2);
+            erased.extend(blk.transactions.iter().map(|t| t.txid()));
+            assert!(b.handle(7, Message::Block(Box::new(blk))));
+        }
+        let asked = |t: &Hash256| Node::should_request_tx(&b.shared.lock().unwrap(), t);
+        assert!(!erased.iter().any(asked), "confirmed: not worth asking");
+        let mut tip = None;
+        for _ in 0..(2 * deep) {
+            let blk = mine_on(&x, 3);
+            tip = Some(blk.transactions[0].txid());
+            assert!(b.handle(7, Message::Block(Box::new(blk))));
+        }
+        assert_eq!(b.height(), 2 * deep, "the heavier branch won");
+        for (i, t) in erased.iter().enumerate() {
+            assert!(asked(t), "erased with block {}, still ignored", i + 1);
+        }
+        assert!(!asked(&tip.unwrap()), "the new tip's are confirmed");
     }
 
     /// What a peer announces is requested only within its budget: the

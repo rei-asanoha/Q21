@@ -852,6 +852,18 @@ impl Mempool {
         self.recent_confirmed.contains(txid)
     }
 
+    /// Forgets that these transactions were confirmed: the block that carried
+    /// them was abandoned. Announced again, they are worth asking for. For
+    /// every abandoned block, not only the last ones, whose transactions
+    /// [`Mempool::return_abandoned`] puts back: a payment erased by a deeper
+    /// reorganization was never asked for again by a node that had seen it
+    /// confirmed.
+    pub fn forget_confirmed(&mut self, txids: &[Hash256]) {
+        for txid in txids {
+            self.recent_confirmed.remove(txid);
+        }
+    }
+
     /// The pending transaction that spends `o`, if one does.
     pub fn spender(&self, o: &OutPoint) -> Option<Hash256> {
         self.committed.get(o).copied()
