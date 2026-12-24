@@ -1437,32 +1437,53 @@ fn write_wallet(d: &Path, w: &Wallet) -> Result<(), String> {
         write_anchor(d, &anchor);
     }
 
-    // The address cache follows the wallet. Its failure is not fatal: it
-    // costs startup time, never funds.
-    //
-    // A send saves the wallet twice, before and after it signs, and derives
-    // its change address once: the second write of the same cache, hundreds
-    // of kilobytes on a wallet of ten thousand addresses, is skipped.
-    let cache = AddressCache::new(addresses_path(d));
-    let hashes = w.known_hashes();
-    let mut bytes = vec![w.scheme().as_u8()];
-    bytes.extend(hashes.iter().flat_map(|h| h.0));
-    let print = q21_core::kdf::hmac_sha256(&w.cache_key(), &bytes);
-    let mut written = CACHE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    let same = matches!(&*written, Some((path, p)) if path == d && *p == print);
-    if !same || !cache.exists() {
-        *written = None;
-        match cache.save(w.scheme(), &hashes, &w.cache_key()) {
-            Ok(()) => *written = Some((d.to_path_buf(), print)),
-            Err(e) => eprintln!("warning: address cache not written: {e}"),
-        }
-    }
+    // The address cache follows the wallet, from afar (see
+    // `address_cache_due`). Its failure is not fatal: it costs startup time,
+    // never funds.
+    write_address_cache(d, w, false);
     Ok(())
 }
 
-/// The address cache this process last wrote: its folder, and a print of
-/// what it holds. See `write_wallet`.
-static CACHE_WRITTEN: std::sync::Mutex<Option<(PathBuf, [u8; 32])>> = std::sync::Mutex::new(None);
+/// Is the address cache worth writing again, for `known` addresses, when the
+/// last one written held `written`?
+///
+/// # The defect this closes (load tests of 0.6.6)
+///
+/// Each payment derives an address for its change, and each wrote the whole
+/// cache again: 1.9 MB a payment, and most of its time, with 43,000
+/// addresses. What the cache lacks is derived again from the seed at the next
+/// start, up to the index `wallet.dat` holds, which is written before every
+/// signature: no address can be missed, and the cost is that of the missing
+/// ones, a sixteenth of the wallet at most. Only a crash leaves any: a clean
+/// stop writes it whole.
+fn address_cache_due(known: usize, written: usize) -> bool {
+    known.saturating_sub(written) >= (written / 16).max(256)
+}
+
+/// How many addresses the cache this process last wrote or read holds, and
+/// of which wallet: its folder and its fingerprint.
+static CACHE_WRITTEN: std::sync::Mutex<Option<(PathBuf, [u8; 32], usize)>> =
+    std::sync::Mutex::new(None);
+
+/// Writes the address cache if it is due, or, `now`, if it lacks anything.
+fn write_address_cache(d: &Path, w: &Wallet, now: bool) {
+    let cache = AddressCache::new(addresses_path(d));
+    let whose = dir_fingerprint(w);
+    let mut written = CACHE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let held = match &*written {
+        Some((path, of, n)) if path == d && *of == whose && cache.exists() => Some(*n),
+        _ => None,
+    };
+    let known = w.known_count();
+    if held.is_some_and(|n| known <= n || !(now || address_cache_due(known, n))) {
+        return;
+    }
+    *written = None;
+    match cache.save(w.scheme(), &w.known_hashes(), &w.cache_key()) {
+        Ok(()) => *written = Some((d.to_path_buf(), whose, known)),
+        Err(e) => eprintln!("warning: address cache not written: {e}"),
+    }
+}
 
 /// Passphrase kept for the lifetime of the process.
 ///
@@ -1893,17 +1914,27 @@ fn read_wallet(d: &Path) -> Result<Wallet, String> {
     // and any anomaly falls back to the full derivation.
     // A cache written by 0.3.x is authenticated under the legacy key; it is
     // rewritten under the current one at the next wallet write.
-    let adopted = match cache
+    //
+    // It may hold fewer addresses than the wallet has: it is not written at
+    // every payment (see `address_cache_due`). Those it holds are adopted,
+    // the others derived.
+    let held = match cache
         .load(scheme, &w.cache_key())
         .or_else(|e| cache.load(scheme, &w.legacy_cache_key()).map_err(|_| e))
     {
-        Ok(h) if h.len() as u32 >= next_index => w.adopt_hashes(&h[..next_index as usize]),
-        Ok(_) => false,
+        Ok(h) => {
+            let held = h.len().min(next_index as usize);
+            if w.adopt_hashes(&h[..held]) {
+                held as u32
+            } else {
+                0
+            }
+        }
         Err(e) => {
             if cache.exists() {
                 eprintln!("warning: address cache ignored ({e})");
             }
-            false
+            0
         }
     };
     w.mark_consumed(&consumed);
@@ -1921,11 +1952,9 @@ fn read_wallet(d: &Path) -> Result<Wallet, String> {
     w.load_name_txs(&name_txs);
     w.load_requested(&requested);
     w.record_verification(verified_up_to);
-    if !adopted {
-        w.rescan(next_index);
-        if next_index > 0 {
-            let _ = cache.save(scheme, &w.known_hashes(), &w.cache_key());
-        }
+    if held < next_index {
+        w.derive_range(held, next_index);
+        write_address_cache(d, &w, true);
     }
     // A file sealed by the old derivation (PBKDF2), or by Argon2id below the
     // default cost, is resealed right away at the default, with the passphrase
@@ -7436,6 +7465,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     if !wallet_less {
         if let Ok(w) = wallet.lock() {
             let _ = write_wallet(datadir, &w);
+            write_address_cache(datadir, &w, true);
         }
     }
     // The address book survives shutdown: without it, every restart would
@@ -9049,32 +9079,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// The address cache is written once for a set of addresses: a send saves
-    /// the wallet twice. A new address, or a cache that is gone, writes it.
+    /// The address cache is written every so many new addresses, not at each
+    /// payment, and whole when asked for. A start with one that lacks the
+    /// last addresses gives the same wallet as one without any.
     #[test]
-    fn an_unchanged_address_cache_is_not_written_again() {
+    fn the_address_cache_follows_from_afar_and_no_address_is_missed() {
         use q21_core::wallet::Wallet;
 
+        assert!(!address_cache_due(255, 0) && address_cache_due(256, 0));
+        assert!(!address_cache_due(43_000 + 2_686, 43_000));
+        assert!(address_cache_due(43_000 + 2_687, 43_000));
         remember_passphrase(None);
         let d = std::env::temp_dir().join(format!("q21_test_cache_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let mut w = Wallet::from_seed([0x5c; 32], Network::Regtest);
         let cache = addresses_path(&d);
+        for _ in 0..5 {
+            w.new_address();
+        }
+        write_wallet(&d, &w).unwrap();
         // Another test may write a wallet of its own in between: again then.
         let skipped = (0..50).any(|_| {
             write_wallet(&d, &w).unwrap();
-            std::fs::write(&cache, b"untouched").unwrap();
+            let before = std::fs::metadata(&cache).unwrap().len();
+            w.new_address();
             write_wallet(&d, &w).unwrap();
-            std::fs::read(&cache).unwrap() == b"untouched"
+            std::fs::metadata(&cache).unwrap().len() == before
         });
-        assert!(skipped, "written again at every save");
-        w.new_address();
+        assert!(skipped, "written again at every address");
+        // Killed here: `wallet.dat` counts addresses the cache lacks.
+        write_address_cache(&d, &w, true);
+        let short = std::fs::read(&cache).unwrap();
+        for _ in 0..7 {
+            w.new_address();
+        }
         write_wallet(&d, &w).unwrap();
-        assert_ne!(std::fs::read(&cache).unwrap(), b"untouched");
+        std::fs::write(&cache, &short).unwrap();
+        let again = read_wallet(&d).unwrap();
+        assert_eq!(again.next_index(), w.next_index());
+        assert_eq!(again.known_hashes(), w.known_hashes());
+        assert!(std::fs::metadata(&cache).unwrap().len() > short.len() as u64);
+        // Gone, or not ours: derived whole.
+        std::fs::write(&cache, b"nothing of ours").unwrap();
+        assert_eq!(read_wallet(&d).unwrap().known_hashes(), w.known_hashes());
         std::fs::remove_file(&cache).unwrap();
-        write_wallet(&d, &w).unwrap();
-        assert!(cache.exists());
+        assert_eq!(read_wallet(&d).unwrap().known_hashes(), w.known_hashes());
         let _ = std::fs::remove_dir_all(&d);
     }
 

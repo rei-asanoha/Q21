@@ -651,7 +651,13 @@ impl Wallet {
 
     /// Replays the derivation to recover the addresses after a restart.
     pub fn rescan(&mut self, up_to: u32) {
-        for index in 0..up_to {
+        self.derive_range(0, up_to);
+    }
+
+    /// The same from index `from` on: the addresses before it are known, from
+    /// a cache that lacks the last ones.
+    pub fn derive_range(&mut self, from: u32, up_to: u32) {
+        for index in from..up_to {
             let h = pubkey_hash(self.scheme, &self.public_key(index));
             self.known.insert(h, index);
         }
@@ -770,6 +776,11 @@ impl Wallet {
             self.next_index = self.next_index.max(d + 1);
         }
         found
+    }
+
+    /// How many addresses are known.
+    pub fn known_count(&self) -> usize {
+        self.known.len()
     }
 
     /// Hashes already derived, in index order.
