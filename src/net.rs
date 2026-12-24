@@ -12505,7 +12505,7 @@ mod tests_hardening {
         let ids: Vec<Hash256> = blocks.iter().map(|b| b.header.block_id()).collect();
         let compact =
             |i: usize| Message::CmpctBlock(Box::new(CompactBlock::from_block(&blocks[i], 1)));
-        let headers = || Message::Headers(blocks.iter().map(|b| b.header.clone()).collect());
+        let headers = || Message::Headers(blocks.iter().map(|b| b.header).collect());
         for late in [false, true] {
             let (_, b) = node_pair();
             let _e = established_peer(&b, 7);
