@@ -6048,8 +6048,8 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // from the history, and a second payment could confirm beside the first
     // (challenge after campaign 14, C5-1). Replayed like the rest: one the
     // chain confirmed or made impossible meanwhile is refused.
-    let own_sends = own_sends(datadir);
-    if let Some(store) = &own_sends {
+    let mut own_sends = own_sends(datadir);
+    if let Some(store) = &mut own_sends {
         let (own, warnings) = store.load();
         for w in warnings {
             eprintln!("warning: {w}");
@@ -6114,12 +6114,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // pool takes it; the file is brought up to date with what was restored.
     if let Some(mut store) = own_sends.filter(|_| !wallet_less) {
         node.with_mempool(|m| {
-            m.set_local_sink(Box::new(move |all, new| {
-                store.write(all, new).unwrap_or_else(|e| {
-                    eprintln!("warning: pending payments of this wallet not written: {e}");
-                    true
-                })
-            }));
+            m.set_local_sink(Box::new(move |all, new| store.write(all, new)));
             m.write_all_local();
         });
     }

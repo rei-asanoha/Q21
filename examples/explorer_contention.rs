@@ -299,7 +299,7 @@ mod bench {
             node.with_mempool(|m| {
                 m.set_local_sink(Box::new(move |all, new| {
                     let t = Instant::now();
-                    let all = store.write(all, new).unwrap();
+                    let all = store.write(all, new);
                     times.lock().unwrap().push(ms(t.elapsed()));
                     all
                 }))
