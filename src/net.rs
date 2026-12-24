@@ -6463,6 +6463,7 @@ impl Node {
                         let Shared {
                             ref chain,
                             ref mut peers,
+                            ref parked,
                             ..
                         } = *g;
                         // A batch that is not full is the end of this
@@ -6499,6 +6500,25 @@ impl Node {
                                     .take(MAX_PENDING_BODIES),
                             );
                             p.more_expected = v.len() >= crate::wire::MAX_HEADERS;
+                            // A body of its that waits here for its parent, and
+                            // is not among the next ones to connect, holds no
+                            // slot any more. Kept, sixteen blocks announced
+                            // far above our tip, by a peer itself catching
+                            // up, held every slot, and none was left for the
+                            // first blocks of this very batch, their
+                            // ancestors: the node stopped at the height its
+                            // only peer had when it connected. Freed here, not
+                            // on arrival: the batch takes the slots at once,
+                            // no later announcement does.
+                            for (_, c) in parked.iter().filter(|(pid, _)| *pid == id) {
+                                let here = c.header.block_id();
+                                let mut next =
+                                    p.bodies_to_request.iter().take(MAX_BODIES_IN_FLIGHT);
+                                if !next.any(|h| *h == here) {
+                                    p.requested_bodies.remove(&here);
+                                    p.late_bodies.retain(|(h, _)| *h != here);
+                                }
+                            }
                             p.continue_sync(id, chain, &mut outgoing, Instant::now(), false);
                         }
                     }
@@ -12466,6 +12486,82 @@ mod tests_hardening {
             (n - 1) as u64
         );
         assert!(b.shared.lock().unwrap().parked.is_empty());
+    }
+
+    /// A peer itself catching up announces blocks far above the height it had
+    /// when it connected: sixteen of them, asked for and waiting here for
+    /// their parent, must leave their slots to the batch of headers that
+    /// brings their ancestors, in flight still or gone late. They held them
+    /// all, the first missing block was never asked for, and a node with no
+    /// other peer stopped there while it said it was synchronized. Those of
+    /// the batch's first blocks keep theirs: they would be asked for twice.
+    #[test]
+    fn blocks_waiting_for_their_parent_leave_their_slots_to_the_headers() {
+        let n = 3 * MAX_BODIES_IN_FLIGHT as u64;
+        let (a, _) = node_pair();
+        crate::net::tests_util::mine_locally(&a, n as usize);
+        let blocks: Vec<Block> =
+            a.with_chain(|c| (1..=n).map(|h| c.block_at(h).unwrap()).collect());
+        let ids: Vec<Hash256> = blocks.iter().map(|b| b.header.block_id()).collect();
+        let compact =
+            |i: usize| Message::CmpctBlock(Box::new(CompactBlock::from_block(&blocks[i], 1)));
+        let headers = || Message::Headers(blocks.iter().map(|b| b.header.clone()).collect());
+        for late in [false, true] {
+            let (_, b) = node_pair();
+            let _e = established_peer(&b, 7);
+            // Announced one by one, far above: asked for, all slots taken.
+            for i in 0..MAX_BODIES_IN_FLIGHT {
+                assert!(b.handle(
+                    7,
+                    Message::Inv(vec![InvItem {
+                        kind: InvKind::CompactBlock,
+                        hash: ids[n as usize - 1 - i],
+                    }])
+                ));
+            }
+            for i in 0..MAX_BODIES_IN_FLIGHT {
+                assert!(b.handle(7, compact(n as usize - 1 - i)));
+            }
+            {
+                let mut g = b.shared.lock().unwrap();
+                assert_eq!(g.parked.len(), MAX_BODIES_IN_FLIGHT);
+                let p = g.peers.get_mut(&7).unwrap();
+                assert_eq!(p.requested_bodies.len(), MAX_BODIES_IN_FLIGHT);
+                assert_eq!(p.expected_headers, 1, "their parent is asked for");
+                if late {
+                    // The answer took longer than BODY_TIMEOUT.
+                    let now = Instant::now();
+                    for (h, _) in std::mem::take(&mut p.requested_bodies) {
+                        p.late_bodies.push_back((h, now));
+                    }
+                }
+            }
+            assert!(b.handle(7, headers()));
+            let in_flight = |i: usize| {
+                b.shared.lock().unwrap().peers[&7]
+                    .requested_bodies
+                    .get(&ids[i])
+                    .copied()
+            };
+            for i in 0..MAX_BODIES_IN_FLIGHT {
+                assert!(in_flight(i).is_some(), "block {} not asked for", i + 1);
+            }
+            // The second arrives before the first: it waits, its slot kept
+            // through one more batch, and is not asked for again.
+            let since = in_flight(1);
+            assert!(b.handle(7, compact(1)));
+            assert!(b.handle(7, headers()));
+            assert_eq!(in_flight(1), since, "asked for twice");
+            // The rest follows to the end.
+            for (i, blk) in blocks.iter().enumerate() {
+                if b.height() < i as u64 + 1 {
+                    assert!(in_flight(i).is_some(), "block {} not asked for", i + 1);
+                    assert!(b.handle(7, Message::Block(Box::new(blk.clone()))));
+                }
+            }
+            assert_eq!(b.height(), n);
+            assert_eq!(b.shared.lock().unwrap().peers[&7].ban_score, 0);
+        }
     }
 
     /// The places are bounded: beyond `MAX_PARKED`, the oldest gives way.
