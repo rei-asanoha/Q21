@@ -39,7 +39,8 @@
 //! A payment that could not be written is written before the next one, so
 //! that no child is on disk without its parent. When the full list cannot be
 //! written, it goes into the journal, begun again; when that fails too, the
-//! journal goes on as it is, and the list is tried again after 30 seconds,
+//! journal goes on as it is. Either way it is said in the log, once a minute
+//! at most and at a clean stop, and the list is tried again after 30 seconds,
 //! then twice as long each time, ten minutes at most. The journal is thus
 //! never longer than twice the full list (or than it and [`JOURNAL_MIN`])
 //! plus the sends of ten minutes, unless neither file can be replaced: it
@@ -75,6 +76,9 @@ const SEAL: usize = 32;
 /// and the longest.
 const RETRY_FIRST: Duration = Duration::from_secs(30);
 const RETRY_LAST: Duration = Duration::from_secs(600);
+
+/// Before a file that could not be read is read again.
+const READ_AGAIN: Duration = Duration::from_millis(100);
 
 /// Between two lines of the log about writes that fail.
 const LOG_EVERY: Duration = Duration::from_secs(60);
@@ -131,6 +135,12 @@ pub struct OwnSends {
     /// Neither file can be replaced, as on a full disk.
     #[cfg(test)]
     full: bool,
+    /// The last step of a journal begun again fails.
+    #[cfg(test)]
+    no_swap: bool,
+    /// Run between two readings, once.
+    #[cfg(test)]
+    repair: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// `txs` as records of the journal.
@@ -250,6 +260,10 @@ impl OwnSends {
             refused: false,
             #[cfg(test)]
             full: false,
+            #[cfg(test)]
+            no_swap: false,
+            #[cfg(test)]
+            repair: None,
         }
     }
 
@@ -263,7 +277,8 @@ impl OwnSends {
         let mut txs = Vec::new();
         self.base_read = Read::Whole;
         if self.base_path.exists() {
-            match self.base.load() {
+            let read = self.read_again(|s| s.base.load(), |e| matches!(e, StateError::Io(_)));
+            match read {
                 Ok(v) => txs = v,
                 Err(e) => {
                     self.base_read = Read::Part;
@@ -274,7 +289,11 @@ impl OwnSends {
                 }
             }
         }
-        let journal = match std::fs::read(&self.journal) {
+        let journal = self.read_again(
+            |s| std::fs::read(&s.journal),
+            |e| e.kind() != std::io::ErrorKind::NotFound,
+        );
+        let journal = match journal {
             Ok(data) => Ok(read_records(&self.key, &data)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Journal::default()),
             Err(e) => Err(e),
@@ -312,6 +331,27 @@ impl OwnSends {
         (parents_first(txs), warnings)
     }
 
+    /// Reads, and again twice a moment later while the disk, not the content,
+    /// is at fault: a file open elsewhere, no descriptor left.
+    fn read_again<T, E>(
+        &mut self,
+        read: impl Fn(&Self) -> Result<T, E>,
+        passing: impl Fn(&E) -> bool,
+    ) -> Result<T, E> {
+        for _ in 0..2 {
+            match read(self) {
+                Err(e) if passing(&e) => {}
+                done => return done,
+            }
+            #[cfg(test)]
+            if let Some(repair) = self.repair.take() {
+                repair();
+            }
+            std::thread::sleep(READ_AGAIN);
+        }
+        read(self)
+    }
+
     /// Writes the payments just accepted, `new`, oldest first, and comes back
     /// once they are on disk. `all` is the full list when the caller has it
     /// at hand: both files are then brought down to it (nothing pending: both
@@ -340,33 +380,28 @@ impl OwnSends {
         if let Some(mut all) = all {
             let listed: HashSet<Hash256> = all.iter().map(|t| t.txid()).collect();
             all.extend(new.iter().filter(|t| !listed.contains(&t.txid())).cloned());
-            match self.rewrite(&all) {
-                Ok(()) => {
-                    self.owed = false;
-                    self.retry_at = None;
-                    self.wait = RETRY_FIRST;
-                }
-                Err(e) => {
-                    self.log(now, "the list of pending payments", &e);
-                    self.owed = true;
-                    self.retry_at = now.checked_add(self.wait);
-                    self.wait = (self.wait * 2).min(RETRY_LAST);
-                    // No room for the whole list, perhaps, but for these.
-                    if let Err(e) = self.append(&new) {
-                        self.log(now, "pending payments", &e);
-                        // Those that left the pool since need no more.
-                        new.retain(|t| listed.contains(&t.txid()));
-                        self.unwritten = new;
-                    }
+            if new.is_empty() {
+                // A start or a stop: a failure is said whatever was before.
+                self.logged_at = None;
+            }
+            if !self.rewrite(&all, now) {
+                // No room for the whole list, perhaps, but for these.
+                if let Err(e) = self.append(&new) {
+                    self.log(now, "pending payments", &e);
+                    // All of them: the list was taken before the last ones
+                    // were accepted. One that left the pool since is refused
+                    // when it is read back.
+                    self.unwritten = new;
                 }
             }
         } else if !new.is_empty() {
             if let Err(e) = self.append(&new) {
-                self.owed = true;
                 if !self.add_to_list(&new, now) {
                     self.log(now, "pending payments", &e);
                     self.unwritten = new;
                 }
+                // Made from the disk alone: the pool's own is better.
+                self.owed = true;
             }
         }
         let since_list = self.len.unwrap_or(0).saturating_sub(self.list_in_journal);
@@ -386,24 +421,16 @@ impl OwnSends {
         }
         let held: HashSet<Hash256> = all.iter().map(|t| t.txid()).collect();
         all.extend(new.iter().filter(|t| !held.contains(&t.txid())).cloned());
-        self.rewrite(&all).is_ok()
+        self.rewrite(&all, now)
     }
 
     /// The full list in one file, and an empty journal; in the journal if
-    /// the other cannot be written.
-    fn rewrite(&mut self, all: &[Transaction]) -> Result<(), StateError> {
-        #[cfg(test)]
-        if self.full {
-            return Err(StateError::Unreadable);
-        }
-        let saved = self.give_way_base().and_then(|()| {
-            if all.is_empty() {
-                self.base.remove().map(|()| 0)
-            } else {
-                self.base.save(all)
-            }
-        });
-        match saved {
+    /// the other cannot be written. Is it on disk?
+    ///
+    /// The file that cannot be written is said, and tried again later, even
+    /// with the list safe in the journal.
+    fn rewrite(&mut self, all: &[Transaction], now: Instant) -> bool {
+        match self.save_list(all) {
             Ok(n) => {
                 self.base_read = Read::Whole;
                 self.list_len = n;
@@ -411,18 +438,39 @@ impl OwnSends {
                 // The list must be there for good before the journal goes.
                 self.sync_folder();
                 self.drop_journal();
-                Ok(())
+                self.owed = false;
+                self.retry_at = None;
+                self.wait = RETRY_FIRST;
+                true
             }
-            Err(e) if all.is_empty() => Err(e),
-            Err(e) => self.restart_journal(all).map_err(|_| e),
+            Err(e) => {
+                self.log(now, "the list of pending payments", &e);
+                self.owed = true;
+                self.retry_at = now.checked_add(self.wait);
+                self.wait = (self.wait * 2).min(RETRY_LAST);
+                !all.is_empty() && self.restart_journal(all).is_ok()
+            }
+        }
+    }
+
+    fn save_list(&mut self, all: &[Transaction]) -> Result<u64, StateError> {
+        #[cfg(test)]
+        if self.full {
+            return Err(StateError::Unreadable);
+        }
+        self.give_way_base()?;
+        if all.is_empty() {
+            self.base.remove().map(|()| 0)
+        } else {
+            self.base.save(all)
         }
     }
 
     /// A file not read whole is renamed, not lost, before another takes its
-    /// place. Said once, with its new name.
-    fn give_way(path: &Path) -> std::io::Result<()> {
+    /// place. Answers its new name, to be said by [`Self::say_kept`].
+    fn give_way(path: &Path) -> std::io::Result<Option<PathBuf>> {
         if !path.exists() {
-            return Ok(());
+            return Ok(None);
         }
         let name = |n: u32| {
             let mut p = path.as_os_str().to_owned();
@@ -442,17 +490,23 @@ impl OwnSends {
             }
         };
         std::fs::rename(path, &to)?;
-        eprintln!(
-            "warning: {} could not be read whole; it is kept as {}",
-            path.display(),
-            to.display()
-        );
-        Ok(())
+        Ok(Some(to))
+    }
+
+    fn say_kept(path: &Path, kept: Option<PathBuf>) {
+        if let Some(to) = kept {
+            eprintln!(
+                "warning: {} could not be read whole; it is kept as {}",
+                path.display(),
+                to.display()
+            );
+        }
     }
 
     fn give_way_base(&mut self) -> Result<(), StateError> {
         if self.base_read != Read::Whole {
-            Self::give_way(&self.base_path)?;
+            let kept = Self::give_way(&self.base_path)?;
+            Self::say_kept(&self.base_path, kept);
             self.base_read = Read::Whole;
         }
         Ok(())
@@ -462,11 +516,12 @@ impl OwnSends {
     /// it was not read whole.
     fn drop_journal(&mut self) {
         if self.journal_read != Read::Whole {
-            if Self::give_way(&self.journal).is_err() {
+            let Ok(kept) = Self::give_way(&self.journal) else {
                 // Left where it is; written after its end, never over it.
                 self.len = None;
                 return;
-            }
+            };
+            Self::say_kept(&self.journal, kept);
             self.journal_read = Read::Whole;
         }
         // Not removed (open elsewhere on Windows): it only repeats the list,
@@ -486,11 +541,29 @@ impl OwnSends {
             f.write_all(&data)?;
             f.sync_all()
         };
+        #[cfg(test)]
+        if self.full {
+            return Err(StateError::Unreadable);
+        }
         let swapped = write().and_then(|()| {
-            if self.journal_read != Read::Whole {
-                Self::give_way(&self.journal)?;
+            let kept = if self.journal_read == Read::Whole {
+                None
+            } else {
+                Self::give_way(&self.journal)?
+            };
+            #[cfg(test)]
+            if self.no_swap {
+                std::fs::remove_file(&tmp)?;
             }
-            std::fs::rename(&tmp, &self.journal)
+            if let Err(e) = std::fs::rename(&tmp, &self.journal) {
+                // Back under its name: what could be read of it still counts.
+                if let Some(kept) = kept {
+                    let _ = std::fs::rename(kept, &self.journal);
+                }
+                return Err(e);
+            }
+            Self::say_kept(&self.journal, kept);
+            Ok(())
         });
         if let Err(e) = swapped {
             let _ = std::fs::remove_file(&tmp);
@@ -866,7 +939,8 @@ mod tests {
             let mut s = d.open();
             s.write(None, all[..1].to_vec());
             (s.refused, s.full) = (true, true);
-            assert!(s.write(None, vec![all[1].clone()]), "the list is wanted");
+            s.write(None, vec![all[1].clone()]);
+            assert!(s.owed && s.retry_at.is_some(), "the list is wanted");
             s.write(list.then(|| all[..3].to_vec()), vec![all[2].clone()]);
             assert_eq!(d.read(), (ids(&all[..1]), 0));
             // Room again for a record, not for the list.
@@ -900,6 +974,17 @@ mod tests {
         assert!(!s.write_at(Some(all[1..4].to_vec()), vec![all[3].clone()], t0));
         assert_eq!(len(&d.log()), three);
         assert_eq!(d.open().load().0, all[1..4]);
+        // Safe there, the list is owed to its own file all the same: said,
+        // and asked for again after a while.
+        assert!(s.owed && s.logged_at == Some(t0));
+        assert!(!s.write_at(None, Vec::new(), t0 + RETRY_FIRST / 2));
+        assert!(s.write_at(None, Vec::new(), t0 + RETRY_FIRST));
+        // Within the minute, a stop says it again; a send does not.
+        let soon = t0 + Duration::from_secs(1);
+        s.write_at(Some(all[1..4].to_vec()), vec![all[3].clone()], soon);
+        assert_eq!(s.logged_at, Some(t0));
+        s.write_at(Some(all[1..4].to_vec()), Vec::new(), soon);
+        assert_eq!(s.logged_at, Some(soon));
         // Nothing can be replaced any more, only appended.
         std::fs::create_dir(d.0.join("own-sends.log.tmp")).unwrap();
         std::fs::write(d.0.join("own-sends.log.tmp/x"), b"x").unwrap();
@@ -908,7 +993,8 @@ mod tests {
         s.wait = RETRY_FIRST;
         let mut now = t0;
         for wait in [30, 60, 120, 240, 480, 600, 600] {
-            assert!(!s.write_at(Some(all[1..5].to_vec()), vec![all[4].clone()], now));
+            let list = Some(all[1..5].to_vec());
+            assert!(!s.write_at(list, vec![all[4].clone()], now));
             let sec = Duration::from_secs(1);
             assert!(!s.write_at(None, vec![all[5].clone()], now + sec));
             assert!(!s.write_at(None, Vec::new(), now + sec * (wait - 1)));
@@ -922,6 +1008,86 @@ mod tests {
         assert!(!s.write_at(None, Vec::new(), now + RETRY_LAST));
         assert_eq!(d.read(), (ids(&all), 0));
         assert!(!d.log().exists());
+    }
+
+    /// A full list taken before the last payments were accepted: they are
+    /// written with it, or kept when nothing can be written, never dropped.
+    #[test]
+    fn a_payment_newer_than_the_list_is_never_dropped() {
+        let d = Folder::new("newer");
+        let all = chain(5, 13);
+        let mut s = d.open();
+        s.write(Some(all[..1].to_vec()), all[..2].to_vec());
+        assert_eq!(d.read(), (ids(&all[..2]), 0), "written with the list");
+        (s.refused, s.full) = (true, true);
+        s.write(Some(all[..3].to_vec()), all[2..4].to_vec());
+        assert_eq!(d.read(), (ids(&all[..2]), 0));
+        s.refused = false;
+        s.write(None, vec![all[4].clone()]);
+        assert_eq!(d.read(), (ids(&all), 0));
+    }
+
+    /// A file that cannot be read for a moment is read again, not set aside;
+    /// one whose content is bad is not read again.
+    #[test]
+    fn a_passing_failure_to_read_is_tried_again() {
+        let all = chain(3, 14);
+        for which in ["dat", "log"] {
+            let d = Folder::new("passing");
+            let mut s = d.open();
+            s.write(Some(all[..2].to_vec()), Vec::new());
+            s.write(None, all[2..].to_vec());
+            let path = d.0.join(format!("own-sends.{which}"));
+            let away = d.0.join("away");
+            std::fs::rename(&path, &away).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let mut s = d.open();
+            s.repair = Some(Box::new(move || {
+                std::fs::remove_dir(&path).unwrap();
+                std::fs::rename(&away, &path).unwrap();
+            }));
+            let (txs, warnings) = s.load();
+            assert_eq!((ids(&txs), warnings.len()), (ids(&all), 0), "{which}");
+            s.write(Some(txs), Vec::new());
+            assert!(!d.aside(which, 1).exists());
+        }
+        let d = Folder::new("bad-content");
+        std::fs::write(d.base(), b"not a list, at any time").unwrap();
+        let mut s = d.open();
+        s.repair = Some(Box::new(|| ()));
+        assert_eq!(s.load().1.len(), 1);
+        assert!(s.repair.is_some(), "read again");
+    }
+
+    /// A damaged journal set aside for one begun again that then could not
+    /// take its place comes back under its name.
+    #[test]
+    fn a_journal_set_aside_for_nothing_comes_back() {
+        let d = Folder::new("back");
+        let all = chain(4, 15);
+        d.open().write(None, all[..3].to_vec());
+        let mut bytes = std::fs::read(d.log()).unwrap();
+        let end = bytes.len() - 1;
+        bytes[end] ^= 1;
+        std::fs::write(d.log(), &bytes).unwrap();
+        std::fs::create_dir(d.base()).unwrap();
+        std::fs::write(d.base().join("x"), b"x").unwrap();
+        let mut s = d.open();
+        s.load();
+        // The list cannot be written, and its journal cannot be swapped in.
+        s.base_read = Read::Whole;
+        s.no_swap = true;
+        s.write(Some(all.clone()), Vec::new());
+        assert_eq!(std::fs::read(d.log()).unwrap(), bytes);
+        assert!(!d.aside("log", 1).exists());
+        s.write(None, vec![all[3].clone()]);
+        let kept = [ids(&all[..2]), ids(&all[3..])].concat();
+        assert_eq!(d.read().0, kept);
+        // Swapped in at last, the damaged one is aside.
+        s.no_swap = false;
+        s.write(Some(all.clone()), Vec::new());
+        assert_eq!(d.read().0, ids(&all));
+        assert!(d.aside("log", 1).exists());
     }
 
     /// The journal can be read but not written: the payment is on disk all
