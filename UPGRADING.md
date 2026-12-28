@@ -67,6 +67,66 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.6 to 0.6.7
+
+0.6.7 changes no rule of the chain and no peer-to-peer or channel message: a
+0.6.6 node and a 0.6.7 node accept the same blocks, relay the same
+transactions and keep the same channels. Mining does not need to stop, and
+there is no deadline. It brings two things to the wallet. When the network
+is too full to take a payment at the fee the wallet pays on its own, the
+wallet can now **keep the payment** and send it by itself as soon as a pool
+lets it in, after an explicit yes from the holder; before, it only refused,
+and the holder had to try again by hand, for hours. And the wallet page has
+a new look, with a **simple screen** that opens first and a **full screen**
+that keeps everything the page did.
+
+The testnet schedule is unchanged: payment channels open since block 4,980,
+names since block 5,200, block timestamps strictly after their parent's from
+block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.6 | 0.6.7 |
+|---|---|---|
+| For a wallet: a payment the network is too full to take | Refused before anything is signed: "the mempool is full: getting in now takes … Nothing was signed". The holder tries again by hand | The page offers to keep it: **Yes, I accept** or **No, I cancel**, with the recipient, the amount, a maximum fee (the automatic cap, which can be raised by hand) and a time limit of 24 hours. Nothing is signed, written or set aside before the yes; closing the dialog is no. After the yes, the payment waits, and the node sends it by itself once a pool lets it in at a fee within the maximum, then says "Your payment has left". It can be canceled until it leaves. At 24 hours, one that has not left is canceled with a message, never extended: nothing was sent or debited |
+| For a wallet: the money of a kept payment | — | Its amount and its maximum fee are **set aside** until it leaves: the balance shows "including … waiting to leave", **Available** leaves them out, and no other spend of the wallet takes them: sends, names, channel opens and their funding, adding to a channel, gathering coins and accelerating a payment all leave them alone |
+| For a wallet: when a kept payment leaves | — | Only while the node follows the network, after a peer has stayed connected for twelve minutes without a break (the time a full pool takes to reach a new node). It pays the fee of its speed, or, when the network asks more than the automatic cap, just above the lowest fee a full pool takes now, and never more than the maximum accepted; an older payment's money stays aside for it. Refused once, it waits a minute and a new block before trying again. A payment never leaves twice: the node signs it, writes it as leaving with that very transaction, and only then offers it; after a crash or a restart it looks for that same transaction and never builds another. Past its time limit, a payment found nowhere is expired, never offered again |
+| For a wallet: the page | One screen of eight tabs | A **simple screen** opens at every launch: Home (the logo is the mining button, the balance, the last movements), Send (contacts in one click, three speeds, a check of the exact figures before sending), Receive (the address, its QR code drawn in the page, copy, share, new address) and History. **Full** gives back every tab of 0.6.6, in the new look. English, French and Japanese. The choice of screen is not remembered: the page still stores nothing but the session token. Activity shows local times, and the line of the next mining release is translated whole |
+| For test scripts: new methods | — | `holdpayment` (`address` and `units`, or `destinations`; `priority`; `preview: true` checks and answers `max_fee_suggested`, `total`, `deadline_hours` and the recipients as the node reads them, and writes nothing; else `max_fee`, at least 1,000 units, a `request_id` of 16 to 64 hexadecimal characters and `accept: true`: the same `request_id` answers the same payment and holds nothing more), `listheldpayments` (the payments waiting, leaving, sent, canceled or expired in the last 48 hours, what they set aside, and `store_problem` when a list could not be read), `cancelheldpayment` (`id`). `getbalance` adds `held`; its other fields are unchanged, and `spendable` still counts what is set aside. `sendtoaddress` and `sendmany` never hold anything: a program that calls them keeps the answers it had |
+
+At most 20 payments wait or leave at once; finished ones stay listed for 48
+hours, 100 at most.
+
+## Who should upgrade, and when
+
+Every wallet, when its holder wants: the change is in the wallet. A miner or
+an entry point that holds no payment sees no difference. All versions since
+0.6.0 work together.
+
+## The servers
+
+Same steps as for 0.6.6. Nothing changes in the services, their ceilings or
+Caddy.
+
+## The data folder
+
+One file is new: `held-payments.dat`, the payments kept, sealed with the key
+of the folder and rewritten whole at every change. It is as private as the
+others (`0600`). Copy it with the others if you copy a folder by hand, node
+stopped. A file that cannot be read is never written over: it is kept as
+`held-payments.dat.unread-1` (up to eight), the node says so in its log, the
+payments it held do not leave, and the page says "The list of payments kept
+waiting could not be read: none of them will leave. Look at your history
+before sending again" for seven days.
+
+Going back to 0.6.6 is possible, but 0.6.6 does not know that file: it would
+neither send the payments kept nor leave their money aside. **Before you go
+back, let the list "Waiting to leave" empty itself**: wait until every
+payment has left, or cancel those still waiting, then stop the wallet
+cleanly. The other files have not changed.
+
+---
+
 # Upgrading from 0.6.5 to 0.6.6
 
 0.6.6 changes no rule of the chain and no peer-to-peer or channel message: a

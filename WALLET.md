@@ -399,6 +399,66 @@ RPC: `priority` (`economy`, `normal`, `fast`) on `sendtoaddress`,
 `sendmany`, `preparesend` and `estimatefee`; `bumpfee` (`txid`, `priority`
 or `fee_rate`, `max_fee`, `preview`).
 
+## The simple screen and the full screen (0.6.7)
+
+The page opens on a **simple screen** of four tabs. **Home** has the mining
+button, which is the Q21 logo: its ring turns while the computer mines, and
+a press starts or stops it; the balance, with what is still maturing; the
+last three movements; and the reminder to check the backup code once.
+**Send** puts the contacts in one click, takes an address or a `@name`,
+offers three speeds (Economy, Normal, Fast), and shows the exact figures the
+node will use (amount, fee, total) before anything is sent; the fee shown is
+the most the node may take. **Receive** shows the address to give, its QR
+code, drawn in the page (no image comes from outside), and Copy, Share and
+New address. **History** lists the movements, filtered by the node (all,
+received, sent, mining), in local time, each with a link to the explorer of
+the node.
+
+**Full**, at the top right, gives back every tab the page had before: the
+balance in full, mining, receiving, sending with the fee by hand, private
+channels, network, activity and information. The two screens use the same
+node and the same wallet: what one does, the other shows. The page opens on
+the simple screen at every launch: it does not remember the choice, because
+it stores nothing but the token of the session (see below). English, French
+and Japanese, from the top of either screen.
+
+## A payment kept while the network is full (0.6.7)
+
+When every pool asks more than the wallet pays on its own (1,000 units per
+thousand weight units), a send is refused before anything is signed. Since
+0.6.7, the page then offers to **keep** the payment: **Yes, I accept** or
+**No, I cancel**. The dialog shows the recipient, the amount, a **maximum
+fee** (the automatic cap, which you can raise by hand, never lower) and the
+time limit, **24 hours**. Before the yes, nothing is signed, written or set
+aside; closing the dialog, Escape, a click beside it or leaving the screen
+all mean no. A double click, or the same dialog in two windows, keeps the
+payment once.
+
+A kept payment is listed under **Waiting to leave** (on the simple Home,
+Send and Activity), with the time left and a Cancel button. Its amount and
+its maximum fee are set aside: the balance shows "including … waiting to
+leave", and Available leaves them out, so no other send, name, channel,
+gathering of coins or acceleration can spend them. The node sends it by
+itself, while the wallet is open: once it follows the network and a peer has
+stayed connected for twelve minutes, at the fee of the speed chosen, or just
+above the lowest fee a full pool takes, never above the maximum accepted.
+"Leaving now" means it is being sent and can no longer be canceled; "Your
+payment has left" follows. At 24 hours, a payment that has not left is
+canceled with a message, never extended: nothing was sent or debited.
+
+A payment never leaves twice. The node signs it, writes it as leaving with
+that very transaction, and only then offers it to the network; after a
+crash or a restart it looks for that same transaction, in the pool and in
+the blocks, and never builds another. The list is `held-payments.dat`,
+sealed with the key of the folder and rewritten whole at every change. A
+list that cannot be read is kept aside (`.unread-1`) and never written
+over: none of its payments leaves, and the page says so, so that nothing is
+sent again by mistake.
+
+RPC: `holdpayment` (`preview`, or `max_fee`, `request_id` and
+`accept: true`), `listheldpayments`, `cancelheldpayment`; `getbalance`
+answers `held`.
+
 ---
 
 ## What protects the wallet
@@ -548,8 +608,6 @@ useless.
 - **The wallet and mining only coexist with `--mine`.** Without this option,
   a transaction waits for someone to mine, and mining requires stopping the
   wallet. `q21 wallet --mine` does both at once.
-- **There is no QR code** for the receiving address. The content security
-  policy forbids external images, and drawing it in SVG remains to be done.
 - **The released files are not OS-code-signed or notarized** (by Apple or
   Microsoft). macOS and Windows will show a warning. Getting around it requires
   a paid Apple Developer account and an Authenticode certificate. This is not

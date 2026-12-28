@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "q21-core"
-version = "0.6.6"
+version = "0.6.7"
 dependencies = [
  "keccak",
  "libc",
