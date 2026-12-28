@@ -29,7 +29,9 @@
 //! never given another transaction: the same one is looked for in the pool
 //! and in the blocks, or offered again. It goes back to waiting only once a
 //! different spend of one of its coins is buried [`CONFLICT_DEPTH`] blocks
-//! deep, when it can no longer confirm. Every change of state is a compare
+//! deep, when it can no longer confirm. Past its deadline, it is never
+//! offered again: found nowhere, in the pool or in the blocks, it is expired
+//! (see `RpcContext::held_recover`). Every change of state is a compare
 //! and set on the record (see [`HeldPayments::change`]), written to the disk
 //! before it counts: a cancellation that arrives while the payment is being
 //! signed wins, and the signed transaction, never offered, is dropped.
@@ -110,7 +112,9 @@ pub enum HeldState {
     Waiting,
     /// Signed, written, offered to the pool or about to be: `tx` is the only
     /// transaction this payment will ever have unless it can no longer
-    /// confirm. `height`: the tip when it was signed.
+    /// confirm. `height`: the tip when it was signed. Past the deadline, a
+    /// transaction found neither in the pool nor in a block is expired, never
+    /// offered again.
     Departing { tx: Transaction, height: u64 },
     /// In the pool, relayed: it left. `at`: unix seconds.
     Sent { txid: Hash256, at: u64 },
@@ -213,13 +217,29 @@ pub enum HeldError {
 }
 
 /// Where the reading of the blocks stands for a payment found leaving: the
-/// next height to read, and a different spend of one of its coins, with the
-/// height of its block. In memory only: a restart reads again.
+/// next height to read, the last block read (its height and id: once it is
+/// no longer the chain's, a reorganization replaced it, and the reading
+/// starts again), and a different spend of one of its coins, with the height
+/// of its block. In memory only: a restart reads again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
     pub next: u64,
+    pub last: Option<(u64, Hash256)>,
     pub conflict: Option<(u64, Hash256)>,
 }
+
+/// A payment whose transaction the pool refused as it left, or whose
+/// leaving could not be written: it is not tried again before `until`
+/// (unix seconds) nor before the tip moves from `tip`, whichever is later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backoff {
+    pub until: u64,
+    pub tip: Hash256,
+}
+
+/// How long a payment refused as it left waits before it is tried again, at
+/// least: and a new block, too.
+pub const BACKOFF_SECONDS: u64 = 60;
 
 /// The steps of a departure where a test stops it as a crash would.
 #[cfg(test)]
@@ -245,6 +265,9 @@ struct Inner {
     /// The file could not be read nor set aside: nothing is written over it,
     /// and no payment can be held.
     blocked: bool,
+    /// What went wrong with the file when it was read, in a sentence the
+    /// page shows: `None` when all is well.
+    problem: Option<String>,
 }
 
 /// The held payments of one wallet, and their file.
@@ -252,6 +275,14 @@ struct Inner {
 pub struct HeldPayments {
     inner: Mutex<Inner>,
     scans: Mutex<HashMap<HeldId, Scan>>,
+    backoffs: Mutex<HashMap<HeldId, Backoff>>,
+    /// Since when (unix seconds) a peer has been connected without a break:
+    /// a waiting payment leaves only once the pool has had time to look
+    /// like the network's.
+    peers_since: Mutex<Option<u64>>,
+    /// Peers and whether a peer announces a longer chain, as a test sets them.
+    #[cfg(test)]
+    peers: Mutex<Option<(usize, bool)>>,
     #[cfg(test)]
     clock: Mutex<Option<u64>>,
     #[cfg(test)]
@@ -497,7 +528,15 @@ impl HeldPayments {
                     datadir.display()
                 );
                 let held = HeldPayments::default();
-                held.lock().blocked = true;
+                {
+                    let mut inner = held.lock();
+                    inner.blocked = true;
+                    inner.problem = Some(
+                        "The key of the wallet's folder could not be read: no payment can be \
+                         held."
+                            .to_string(),
+                    );
+                }
                 held
             }
         }
@@ -510,8 +549,27 @@ impl HeldPayments {
             key,
             records: Vec::new(),
             blocked: false,
+            problem: None,
         };
-        if path.exists() {
+        // An error of the disk is not an absence: a file that is there but
+        // cannot be looked at would be written over at the next change.
+        let there = match path.try_exists() {
+            Ok(there) => there,
+            Err(e) => {
+                inner.blocked = true;
+                inner.problem = Some(format!(
+                    "The file {FILE_NAME} could not be looked at: no payment can be held until \
+                     it can."
+                ));
+                eprintln!(
+                    "warning: {} could not be looked at ({e}): it is left as it is, and no \
+                     payment can be held",
+                    path.display()
+                );
+                false
+            }
+        };
+        if there {
             let read = || std::fs::read(&path).map_err(StateError::from);
             let mut tries = 0;
             let loaded = loop {
@@ -530,6 +588,14 @@ impl HeldPayments {
                 Err(e) => match set_aside_file(&path) {
                     Ok(to) => {
                         sync_folder(&path);
+                        let kept = to
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        inner.problem = Some(format!(
+                            "The file of held payments could not be read: it is kept as {kept}, \
+                             and the payments it held will not leave."
+                        ));
                         eprintln!(
                             "warning: held payments not read from {} ({e}): the file is kept \
                              as {}, and none of its payments will leave",
@@ -539,6 +605,10 @@ impl HeldPayments {
                     }
                     Err(io) => {
                         inner.blocked = true;
+                        inner.problem = Some(format!(
+                            "The file {FILE_NAME} could not be read nor set aside: no payment \
+                             can be held until it can."
+                        ));
                         eprintln!(
                             "warning: held payments not read from {} ({e}), and the file could \
                              not be set aside ({io}): it is left as it is, and no payment can \
@@ -557,6 +627,57 @@ impl HeldPayments {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What went wrong with the file when it was read, in a sentence the
+    /// page shows; `None` when all is well.
+    pub fn store_problem(&self) -> Option<String> {
+        self.lock().problem.clone()
+    }
+
+    /// Notes whether a peer is connected at `now`: answers since when one
+    /// has been, without a break.
+    pub fn note_peers(&self, connected: bool, now: u64) -> Option<u64> {
+        let mut since = self.peers_since.lock().unwrap_or_else(|e| e.into_inner());
+        if !connected {
+            *since = None;
+        } else if since.is_none() {
+            *since = Some(now);
+        }
+        *since
+    }
+
+    /// The peers connected and whether one announces a longer chain: what
+    /// `read` says, or what a test set.
+    pub fn peer_view(&self, read: impl FnOnce() -> (usize, bool)) -> (usize, bool) {
+        #[cfg(test)]
+        if let Some(v) = *self.peers.lock().unwrap_or_else(|e| e.into_inner()) {
+            return v;
+        }
+        read()
+    }
+
+    /// Sets what [`Self::peer_view`] answers, in a test.
+    #[cfg(all(test, feature = "mldsa"))]
+    pub(crate) fn set_peers(&self, peers: usize, behind: bool) {
+        *self.peers.lock().unwrap_or_else(|e| e.into_inner()) = Some((peers, behind));
+    }
+
+    /// The back-off of payment `id`, if it was refused as it left.
+    pub fn backoff(&self, id: &HeldId) -> Option<Backoff> {
+        self.backoffs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .copied()
+    }
+
+    pub fn set_backoff(&self, id: &HeldId, b: Option<Backoff>) {
+        let mut all = self.backoffs.lock().unwrap_or_else(|e| e.into_inner());
+        match b {
+            Some(b) => all.insert(*id, b),
+            None => all.remove(id),
+        };
     }
 
     /// Unix seconds, the clock every deadline is read on.
@@ -689,6 +810,9 @@ impl HeldPayments {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
+        if !now.state.is_active() {
+            self.set_backoff(id, None);
+        }
         Ok(now)
     }
 
@@ -982,6 +1106,25 @@ mod tests {
             Err(HeldError::NotWritten(_))
         ));
         assert_eq!(held.get(&[2; 16]).unwrap().state, HeldState::Waiting);
+    }
+
+    /// Review M3: a file that cannot even be looked at is not taken for an
+    /// absent one: nothing is written over it, and it is said. A path under
+    /// a plain file answers an error other than "not found" on Unix.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_never_written_over() {
+        let d = Folder::new("unseen");
+        std::fs::write(d.0.join("plain"), b"x").unwrap();
+        let held = HeldPayments::open_at(d.0.join("plain").join(FILE_NAME), KEY);
+        let problem = held.store_problem().expect("said");
+        assert!(problem.contains(FILE_NAME), "{problem}");
+        assert!(matches!(
+            held.add(payment(1, HeldState::Waiting)),
+            Err(HeldError::NotWritten(_))
+        ));
+        assert!(held.list().is_empty());
+        assert!(d.open().store_problem().is_none(), "all is well");
     }
 
     /// Identifiers: 32 hexadecimal characters for a payment, 16 to 64 for a

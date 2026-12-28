@@ -5517,10 +5517,20 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // completed its handshake before the manager existed was never told we
     // speak channels nor offered the reestablish of a reloaded channel: after
     // a restart, every reloaded channel stayed unbound from its peer.
+    // The payments the holder asked to hold until the network lets them in,
+    // read back from their file: only where the wallet methods are served,
+    // the only place they can be held. Shared by the RPC and by the channel
+    // hooks below, which must leave what they set aside untouched.
+    let held_payments: std::sync::Arc<q21_core::held::HeldPayments> =
+        std::sync::Arc::new(if rpc_wallet && !wallet_less {
+            q21_core::held::HeldPayments::open(datadir)
+        } else {
+            Default::default()
+        });
+
     #[cfg(feature = "mldsa")]
     let channel_manager: Option<std::sync::Arc<q21_core::channel::manager::ChannelManager>> =
         if q21_core::policy::may_appear_on(network) && rpc_wallet && rpc.is_some() {
-            use q21_core::amount::Amount;
             use q21_core::channel::manager::{ChannelManager, Hooks};
             use q21_core::rpc::CHANNEL_FUND_FEE;
             use q21_core::tx::{Transaction, TxOut};
@@ -5544,6 +5554,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
 
             let w_fund = wallet.clone();
             let n_fund = node.clone();
+            let h_fund = held_payments.clone();
             let folder_fund = folder.clone();
             let fund = Box::new(
                 move |_cid: q21_core::hash::Hash256,
@@ -5556,20 +5567,15 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                     // Built and signed only: the manager broadcasts it once the
                     // acceptor has signed our first commitment.
                     let mut w = w_fund.lock().map_err(|_| "wallet locked".to_string())?;
-                    let tx = n_fund.with_chain_and_mempool(|c, m| {
-                        let prepared = w
-                            .prepare_funding(
-                                &c.utxo,
-                                c.height(),
-                                funding_output,
-                                Amount::from_units(CHANNEL_FUND_FEE),
-                                &|o| m.spends(o),
-                                &[],
-                            )
-                            .map_err(|e| format!("{e:?}"))?;
-                        w.sign_spend(&m.view(&c.utxo), prepared)
-                            .map_err(|e| format!("{e:?}"))
-                    })?;
+                    // What held payments set aside stays untouched, now
+                    // that the coins are chosen (see `sign_channel_funding`).
+                    let tx = q21_core::rpc::sign_channel_funding(
+                        &n_fund,
+                        &h_fund,
+                        &mut w,
+                        funding_output,
+                        CHANNEL_FUND_FEE,
+                    )?;
                     // Held back under the same wallet lock that chose them:
                     // the funding goes out only after the peer's FundingSigned.
                     let coins: Vec<_> = tx.inputs.iter().map(|i| i.prev_out).collect();
@@ -5583,6 +5589,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             // the channel's funding output, which the channel signs itself.
             let w_splice = wallet.clone();
             let n_splice = node.clone();
+            let h_splice = held_payments.clone();
             let folder_splice = folder.clone();
             let splice = Box::new(
                 move |_cid: q21_core::hash::Hash256,
@@ -5594,22 +5601,16 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                     let _sending = q21_core::shutdown::begin_send()
                         .ok_or_else(|| "the node is shutting down".to_string())?;
                     let mut w = w_splice.lock().map_err(|_| "wallet locked".to_string())?;
-                    let tx = n_splice.with_chain_and_mempool(|c, m| {
-                        let prepared = w
-                            .prepare_splice(
-                                &c.utxo,
-                                c.height(),
-                                funding,
-                                &funding_output,
-                                new_output,
-                                Amount::from_units(CHANNEL_FUND_FEE),
-                                sequence,
-                                &|o| m.spends(o),
-                            )
-                            .map_err(|e| format!("{e:?}"))?;
-                        w.sign_spend(&m.view(&c.utxo), prepared)
-                            .map_err(|e| format!("{e:?}"))
-                    })?;
+                    let tx = q21_core::rpc::sign_channel_splice(
+                        &n_splice,
+                        &h_splice,
+                        &mut w,
+                        funding,
+                        funding_output,
+                        new_output,
+                        CHANNEL_FUND_FEE,
+                        sequence,
+                    )?;
                     let coins: Vec<_> = tx.inputs.iter().map(|i| i.prev_out).collect();
                     w.lock_coins(&coins);
                     let _ = write_wallet(&folder_splice, &w);
@@ -6449,14 +6450,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             #[cfg(feature = "mldsa")]
             channels: channel_manager,
             backup_checks: Default::default(),
-            // The payments the holder asked to hold until the network lets
-            // them in, read back from their file: only where the wallet
-            // methods are served, the only place they can be held.
-            held: if rpc_wallet && !wallet_less {
-                q21_core::held::HeldPayments::open(datadir)
-            } else {
-                Default::default()
-            },
+            held: held_payments.clone(),
         };
         // From here on, every call is served by the node itself.
         let _ = rpc_ready.set(ctx);
