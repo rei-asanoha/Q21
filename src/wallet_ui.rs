@@ -3060,7 +3060,7 @@ document.getElementById("send-form").addEventListener("submit", async ev => {
   // have arrived in between.
   let spendable = null;
   try{
-    spendable = unitsOf((await call("getbalance")).spendable);
+    spendable = sendableOf(await call("getbalance"));
   }catch(e){
     return refuse("Could not read the balance again; payment stopped: " + e.message);
   }
@@ -4755,6 +4755,13 @@ async function holdOffer(o){
     // The sentence names the fixed 24 hours: a node announcing another time
     // limit is not offered with a sentence that would be false.
     if (String(r.deadline_hours) !== "24") throw new TypeError("another time limit");
+    // The recipients as the node read them, in their standard form: the
+    // dialog shows, and the yes holds, the address that will be paid.
+    const read = Array.isArray(r.destinations) ? r.destinations : null;
+    if (read && read.length === h.destinations.length){
+      h.destinations = h.destinations.map((d, i) =>
+        ({address: String(read[i].address), units: d.units}));
+    }
   }catch(e){
     // A node that does not know the method, or an answer this page cannot
     // read: the first refusal stands, as it did before this dialog existed.
@@ -4950,6 +4957,15 @@ function heldOf(b){
   }catch(e){
     return 0n;
   }
+}
+
+// What a send may take now: the spendable balance less what is set aside for
+// payments waiting to leave. The node refuses a send that would eat into it;
+// the page counts the same way, so "Available" and its own check never offer
+// what the node will refuse.
+function sendableOf(b){
+  const left = unitsOf(b.spendable) - heldOf(b);
+  return left > 0n ? left : 0n;
 }
 
 // An id as the node gave it: a short string of letters, digits, "-" or "_",
@@ -5393,7 +5409,7 @@ async function simpleSendOpen(){
   simpleWho();
   try{
     const b = await call("getbalance");
-    sAvail = unitsOf(b.spendable);
+    sAvail = sendableOf(b);
     paintSimpleSendFigures();
   }catch(e){ /* the general refresh already reports the failure */ }
 }
@@ -5506,7 +5522,7 @@ async function simplePrepare(address, units){
   // words of the full mode, before the node is asked to choose coins.
   let spendable;
   try{
-    spendable = unitsOf((await call("getbalance")).spendable);
+    spendable = sendableOf(await call("getbalance"));
   }catch(e){
     out.innerHTML = simpleProblemCard("Payment not prepared",
       "Could not read the balance again; payment stopped: " + e.message);
@@ -11858,7 +11874,7 @@ console.log("no hidden character shown");
         );
         assert!(f.contains(r#"const priority = ["economy", "normal", "fast"].includes(sPriority) ? sPriority : "normal";"#));
         assert!(
-            f.contains(r#"spendable = unitsOf((await call("getbalance")).spendable);"#),
+            f.contains(r#"spendable = sendableOf(await call("getbalance"));"#),
             "the balance is not read again"
         );
         assert!(f.contains("if (total > spendable){"));
@@ -12676,6 +12692,25 @@ const CANCELED = "Payment canceled. Nothing was sent or debited.";
             .contains("heldUnits = heldOf(balance);\n    paintHeldBalance();"));
         assert!(js_function("function paintSimpleBalance(b){")
             .contains("heldUnits = heldOf(b);\n  paintHeldBalance();"));
+        let offer = js_function("async function holdOffer(");
+        assert!(
+            offer.contains("({address: String(read[i].address), units: d.units}));"),
+            "the dialog shows the address as typed, not as the node read it"
+        );
+        let sendable = js_function("function sendableOf(b){");
+        assert!(sendable.contains("const left = unitsOf(b.spendable) - heldOf(b);"));
+        assert!(sendable.contains("return left > 0n ? left : 0n;"));
+        let s = script();
+        assert!(
+            s.contains("sAvail = sendableOf(b);"),
+            "Available counts what is set aside"
+        );
+        assert_eq!(
+            s.matches(r#"spendable = sendableOf(await call("getbalance"));"#)
+                .count(),
+            2,
+            "a send check counts what is set aside"
+        );
         let of = js_function("function heldOf(b){");
         assert!(
             of.contains("(b && b.held !== undefined && b.held !== null) ? unitsOf(b.held) : 0n")

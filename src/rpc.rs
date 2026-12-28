@@ -7973,8 +7973,21 @@ impl RpcContext {
         });
         let (suggested, total) = checked?;
         let Some(terms) = terms else {
+            // The recipients as the node read them, in their standard form:
+            // the dialog shows the address that will be paid, not the one
+            // typed (as `preparesend` does).
+            let read: Vec<Json> = destinations
+                .iter()
+                .map(|(a, v)| {
+                    Json::obj()
+                        .set("address", Json::str(a.to_string_bech32()))
+                        .set("units", Json::u64(v.units()))
+                        .build()
+                })
+                .collect();
             return Ok(Json::obj()
                 .set("preview", Json::Bool(true))
+                .set("destinations", Json::array(read))
                 .set(
                     "max_fee_suggested",
                     amount_json(Amount::from_units(suggested)),
@@ -8892,8 +8905,11 @@ fn held_json(p: &crate::held::HeldPayment, now: u64) -> Json {
         .destinations
         .iter()
         .map(|(a, v)| {
+            // `units` as an integer, as every call that takes destinations
+            // writes them; `amount` with the Q21 text for display.
             Json::obj()
                 .set("address", Json::str(a.as_str()))
+                .set("units", Json::u64(*v))
                 .set("amount", amount_json(Amount::from_units(*v)))
                 .build()
         })
@@ -14940,6 +14956,16 @@ mod tests {
             let r = call_ok(&c, "holdpayment", &params);
             assert_eq!(r.get("preview"), Some(&Json::Bool(true)));
             assert_eq!(units_of(&r, "total"), 250_000);
+            let read = r
+                .get("destinations")
+                .and_then(|v| v.as_array())
+                .expect("destinations");
+            assert_eq!(read.len(), 1);
+            assert_eq!(
+                read[0].get("address").and_then(|v| v.as_str()),
+                Some(to.as_str())
+            );
+            assert_eq!(read[0].get("units").and_then(|v| v.as_u64()), Some(250_000));
             assert_eq!(r.get("deadline_hours").and_then(|v| v.as_u64()), Some(24));
             // The fee at the cap for the transaction a send would build: one
             // input, two outputs.
@@ -15320,6 +15346,18 @@ mod tests {
             listed.get("txid").and_then(|v| v.as_str()),
             Some(txid.to_hex().as_str())
         );
+        // Each recipient with its amount as integer units, as the page reads
+        // it, and as Q21 text.
+        let dest = &listed
+            .get("destinations")
+            .and_then(|v| v.as_array())
+            .unwrap()[0];
+        assert!(
+            dest.get("units").and_then(|v| v.as_u64()).is_some(),
+            "{}",
+            dest.encode()
+        );
+        assert!(dest.get("amount").is_some());
         assert!(listed.get("finished_at").is_some());
         assert_eq!(units_of(&call_ok(&c, "getbalance", "{}"), "held"), 0);
         // Sent once: later passes change nothing.
