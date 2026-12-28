@@ -221,6 +221,21 @@ pub struct Scan {
     pub conflict: Option<(u64, Hash256)>,
 }
 
+/// The steps of a departure where a test stops it as a crash would.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Signed, not written as leaving.
+    Signed,
+    /// Written as leaving, not offered to the pool.
+    Departing,
+    /// Accepted by the pool, not written as sent.
+    Accepted,
+}
+
+#[cfg(test)]
+type StepHook = Box<dyn FnMut(Step, &HeldPayments) -> bool + Send>;
+
 #[derive(Default)]
 struct Inner {
     /// `None`: in memory only (tests, a node without a wallet).
@@ -237,6 +252,10 @@ struct Inner {
 pub struct HeldPayments {
     inner: Mutex<Inner>,
     scans: Mutex<HashMap<HeldId, Scan>>,
+    #[cfg(test)]
+    clock: Mutex<Option<u64>>,
+    #[cfg(test)]
+    hook: Mutex<Option<StepHook>>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -542,7 +561,35 @@ impl HeldPayments {
 
     /// Unix seconds, the clock every deadline is read on.
     pub fn now(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(t) = *self.clock.lock().unwrap_or_else(|e| e.into_inner()) {
+            return t;
+        }
         unix_now()
+    }
+
+    /// Sets the clock of a test: deadlines pass without sleeping.
+    #[cfg(all(test, feature = "mldsa"))]
+    pub(crate) fn set_clock(&self, t: u64) {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+    }
+
+    /// Runs at each step of a departure in a test: answers whether the
+    /// departure stops there, as a crash would.
+    #[cfg(all(test, feature = "mldsa"))]
+    pub(crate) fn on_step(&self, hook: StepHook) {
+        *self.hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at(&self, step: Step) -> bool {
+        let hook = self.hook.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(mut hook) = hook else {
+            return false;
+        };
+        let stop = hook(step, self);
+        *self.hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+        stop
     }
 
     /// Every held payment, in the order they were held.

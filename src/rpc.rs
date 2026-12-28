@@ -392,6 +392,43 @@ fn automatic_fee(
     pending: &[(crate::tx::OutPoint, crate::tx::TxOut)],
     priority: crate::mempool::Priority,
 ) -> Result<FeeEstimate, FeeRefusal> {
+    fee_for_selection(
+        g,
+        m,
+        coins,
+        total_out,
+        n_destinations,
+        pending,
+        &|weight, size| priority_fee(m, priority, weight, size).map_err(FeeRefusal::Pool),
+    )
+}
+
+/// The fee of a transaction of `weight` at `rate` per thousand weight units,
+/// rounded up: below the floor, a transaction is not relayed at all.
+fn fee_at_rate(weight: u64, rate: u64) -> u64 {
+    weight.saturating_mul(rate).div_ceil(1000)
+}
+
+/// The fee a held payment proposes as its most (0.6.7): what its
+/// transaction pays at [`crate::mempool::MAX_AUTOMATIC_FEE_RATE`], never
+/// below [`DEFAULT_FEE`]. The holder may raise it to leave sooner.
+fn fee_at_cap(weight: u64, _size: u64) -> Result<u64, FeeRefusal> {
+    Ok(fee_at_rate(weight, crate::mempool::MAX_AUTOMATIC_FEE_RATE).max(DEFAULT_FEE))
+}
+
+/// The selection of [`automatic_fee`], the fee of each pass given by
+/// `fee_of(weight, size)` for the transaction that pass builds: the
+/// priority's, or for a held payment the fee at the cap, or just above the
+/// pool's entry price.
+fn fee_for_selection(
+    g: &Wallet,
+    m: &crate::mempool::Mempool,
+    coins: &[(crate::tx::OutPoint, crate::tx::TxOut, u32)],
+    total_out: u64,
+    n_destinations: u64,
+    pending: &[(crate::tx::OutPoint, crate::tx::TxOut)],
+    fee_of: &dyn Fn(u64, u64) -> Result<u64, FeeRefusal>,
+) -> Result<FeeEstimate, FeeRefusal> {
     let scheme = g.scheme();
     let mut fee = DEFAULT_FEE;
     for pass in 0..6 {
@@ -409,8 +446,7 @@ fn automatic_fee(
         let witness = n * (scheme.pubkey_len() as u64 + scheme.sig_len() as u64);
         let weight = base_size * WITNESS_DISCOUNT + witness + n_outputs * WEIGHT_PER_OUTPUT;
         // A large transaction pushes more out of a full pool: its own size.
-        let computed =
-            priority_fee(m, priority, weight, base_size + witness).map_err(FeeRefusal::Pool)?;
+        let computed = fee_of(weight, base_size + witness)?;
         let estimate = FeeEstimate {
             fee,
             inputs: n,
@@ -449,6 +485,175 @@ fn automatic_fee(
         total,
         rate: fee.saturating_mul(1000) / weight.max(1),
     })
+}
+
+/// What the held payments set aside (see [`crate::held`]), read before a
+/// spend takes the node's lock: every other spend must leave it untouched.
+#[derive(Default)]
+struct Aside {
+    /// Total plus maximum fee of the payments waiting.
+    waiting: u64,
+    /// The same for each payment leaving, with the coins its transaction
+    /// spends.
+    departing: Vec<(u64, Vec<crate::tx::OutPoint>)>,
+    /// Those coins, which no other spend takes: the transaction of a payment
+    /// found leaving after a crash is offered again as it is, and one of its
+    /// coins spent elsewhere would hold it until that spend is buried.
+    avoid: std::collections::HashSet<crate::tx::OutPoint>,
+}
+
+impl Aside {
+    /// The amount set aside now. A payment leaving counts while its coins
+    /// are free: once its transaction is in the pool, they have already left
+    /// what a send can spend.
+    fn amount(&self, c: &crate::chain::Chain, m: &crate::mempool::Mempool) -> u64 {
+        if self.departing.is_empty() {
+            return self.waiting;
+        }
+        let view = m.view(&c.utxo);
+        self.departing
+            .iter()
+            .filter(|(_, coins)| {
+                coins
+                    .iter()
+                    .all(|o| !m.spends(o) && view.lookup(o).is_some())
+            })
+            .fold(self.waiting, |a, (v, _)| a.saturating_add(*v))
+    }
+
+    /// Leaves the coins of the payments leaving out of what a spend chooses
+    /// from.
+    #[allow(clippy::type_complexity)]
+    fn spare(
+        &self,
+        coins: &mut Vec<(crate::tx::OutPoint, crate::tx::TxOut, u32)>,
+        pending: &mut Vec<(crate::tx::OutPoint, crate::tx::TxOut)>,
+    ) {
+        if !self.avoid.is_empty() {
+            coins.retain(|(o, _, _)| !self.avoid.contains(o));
+            pending.retain(|(o, _)| !self.avoid.contains(o));
+        }
+    }
+}
+
+/// The fee a spend is prepared with.
+#[derive(Clone, Copy)]
+enum FeeAsk {
+    /// Given by the holder.
+    Given(u64),
+    /// The automatic fee at this priority ([`automatic_fee`]).
+    Automatic(crate::mempool::Priority),
+    /// Just above what the pool asks to get in, for the transaction built: a
+    /// held payment whose most accepted pays the way past the cap (0.6.7).
+    AboveEntry,
+}
+
+/// Why a spend was refused before anything was reserved.
+enum SpendRefusal {
+    /// The wallet's reason, or the pool's.
+    Fee(FeeRefusal),
+    /// The coins exist, used by sends waiting for a block ([`PENDING_FUNDS`]).
+    Pending,
+    /// It would spend what held payments set aside: `held` of `available`.
+    SetAside { held: u64, available: u64 },
+    /// It would pay more than the most the holder accepted.
+    FeeAbove,
+}
+
+fn spend_refusal(e: SpendRefusal) -> Json {
+    match e {
+        SpendRefusal::Fee(e) => fee_refusal(e),
+        SpendRefusal::Pending => rpc_error(ERR_WALLET, PENDING_FUNDS),
+        SpendRefusal::SetAside { held, available } => {
+            rpc_error(ERR_WALLET, &set_aside_message(held, available))
+        }
+        SpendRefusal::FeeAbove => rpc_error(
+            ERR_WALLET,
+            "the fee is above the most accepted: nothing was signed",
+        ),
+    }
+}
+
+/// The refusal of a spend that would take what held payments set aside
+/// (0.6.7): how much is set aside, and how much can be spent now.
+fn set_aside_message(held: u64, available: u64) -> String {
+    format!(
+        "{} Q21 is set aside for payments waiting to leave: {} Q21 can be spent now, \
+         fee included. Nothing was signed",
+        Amount::from_units(held),
+        Amount::from_units(available.saturating_sub(held))
+    )
+}
+
+/// What a send can spend now, as `getbalance` counts its `spendable`: the
+/// confirmed coins no pending transaction spends nor a channel holds back,
+/// and the change of the wallet's own pending sends.
+fn spendable_now(g: &Wallet, c: &crate::chain::Chain, m: &crate::mempool::Mempool) -> u64 {
+    let free = g
+        .spendable(&c.utxo, c.height())
+        .iter()
+        .filter(|(o, _, _)| !m.spends(o) && !g.is_locked(o))
+        .fold(0u64, |a, (_, o, _)| a.saturating_add(o.value.units()));
+    own_pending_coins(g, c, m)
+        .iter()
+        .filter(|(o, _)| !g.is_locked(o))
+        .fold(free, |a, (_, o)| a.saturating_add(o.value.units()))
+}
+
+/// Short only because of the pending sends? Then the funds exist: they are
+/// waiting for a block, and the user must hear that, not "insufficient
+/// funds".
+///
+/// "Exist" means: what the wallet will hold once its pending sends are in a
+/// block — its coins they do not spend, plus their change. Up to 0.4.8 the
+/// coins they spend were counted too: a payment larger than what would be
+/// left was told to wait for a block, and after the block it was refused for
+/// lack of funds.
+fn waits_for_a_block(
+    g: &Wallet,
+    m: &crate::mempool::Mempool,
+    coins: &[(crate::tx::OutPoint, crate::tx::TxOut, u32)],
+    requested: u64,
+) -> bool {
+    let mine = |o: &crate::tx::TxOut| g.owns_output(o);
+    let free: u64 = coins
+        .iter()
+        .filter(|(o, _, _)| !m.spends(o))
+        .map(|(_, t, _)| t.value.units())
+        .sum();
+    let change: u64 = m
+        .unspent_created(&mine)
+        .iter()
+        .map(|(_, t)| t.value.units())
+        .sum();
+    free.saturating_add(change) >= requested
+        && g.select_coins_among(coins, requested, &|_| false, &[])
+            .is_ok()
+}
+
+/// What a spend paying `total_out` at `fee` would debit, and the fee it
+/// would pay, change too small to keep included: the selection the spend
+/// makes, nothing reserved, no address derived. `None` when the selection
+/// fails: the spend itself then says why.
+fn dry_debit(
+    g: &Wallet,
+    m: &crate::mempool::Mempool,
+    coins: &[(crate::tx::OutPoint, crate::tx::TxOut, u32)],
+    pending: &[(crate::tx::OutPoint, crate::tx::TxOut)],
+    total_out: u64,
+    fee: u64,
+) -> Option<(u64, u64)> {
+    let needed = total_out.checked_add(fee)?;
+    let (_, total) = g
+        .select_coins_among(coins, needed, &|o| m.spends(o), pending)
+        .ok()?;
+    let change = total.checked_sub(needed)?;
+    let paid = if change < MIN_OUTPUT_VALUE {
+        fee.saturating_add(change)
+    } else {
+        fee
+    };
+    Some((total_out.saturating_add(paid), paid))
 }
 
 /// Blocks walked back by `listtransactions`.
@@ -629,6 +834,10 @@ pub struct RpcContext {
     pub channels: Option<Arc<crate::channel::manager::ChannelManager>>,
     /// The backup-code checks of the last minute (see [`BackupChecks`]).
     pub backup_checks: BackupChecks,
+    /// The payments the wallet holds until the network lets them in (see
+    /// [`crate::held`]), and their file. In memory only by default: tests,
+    /// a node without a wallet.
+    pub held: crate::held::HeldPayments,
 }
 
 /// Backup-code checks a wallet answers in a minute, whoever asks.
@@ -1287,6 +1496,7 @@ impl RpcContext {
             #[cfg(feature = "mldsa")]
             channels: None,
             backup_checks: BackupChecks::default(),
+            held: Default::default(),
         }
     }
 
@@ -2082,7 +2292,7 @@ impl RpcContext {
                 "State commitment at the tip (MuHash of the UTXO set, bound to the total issued)",
             ),
             ("listmethods", "This list"),
-            ("getbalance", "[wallet] What a send can spend now (the change of pending sends included), what pending sends and channels hold (committed), what awaits maturity"),
+            ("getbalance", "[wallet] What a send can spend now (the change of pending sends included), what held payments set aside out of it (held), what pending sends and channels hold (committed), what awaits maturity"),
             ("getnewaddress", "[wallet] New receiving address"),
             (
                 "sendtoaddress",
@@ -2091,6 +2301,18 @@ impl RpcContext {
             (
                 "sendmany",
                 "[wallet] Send to several recipients in one transaction (destinations, [fee], [priority], [max_fee])",
+            ),
+            (
+                "holdpayment",
+                "[wallet] Hold a payment the network is too full to take, sent by the node once a pool lets it in, for 24 hours at most (address and units, or destinations; [priority]; preview, or max_fee, request_id and accept: true)",
+            ),
+            (
+                "listheldpayments",
+                "[wallet] The held payments, waiting, leaving or finished in the last 48 hours, and what they set aside",
+            ),
+            (
+                "cancelheldpayment",
+                "[wallet] Cancel a held payment that has not left (id)",
             ),
             (
                 "bumpfee",
@@ -2419,6 +2641,10 @@ impl RpcContext {
     /// refused: the earlier one is answered first.
     ///
     /// A node without the wallet methods leaves it to the funding itself.
+    ///
+    /// What held payments set aside stays untouched (0.6.7): the openings,
+    /// each with the most its funding may pay in fee, plus what is set
+    /// aside, must fit in what a send can spend now.
     #[cfg(feature = "mldsa")]
     fn channel_funds_within(
         &self,
@@ -2435,18 +2661,30 @@ impl RpcContext {
         let g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
-        self.node
-            .with_chain_and_mempool(|c, m| {
-                let spendable = g.spendable(&c.utxo, c.height());
-                let mut taken = std::collections::HashSet::new();
-                for value in openings {
-                    let avoid = |o: &crate::tx::OutPoint| m.spends(o) || taken.contains(o);
-                    let (coins, _) = g.funding_coins(&spendable, value, fee, &avoid, &[])?;
-                    taken.extend(coins.into_iter().map(|e| e.0));
+        let aside = self.aside(None);
+        self.node.with_chain_and_mempool(|c, m| {
+            let spendable = g.spendable(&c.utxo, c.height());
+            let mut taken = std::collections::HashSet::new();
+            for value in &openings {
+                let avoid = |o: &crate::tx::OutPoint| m.spends(o) || taken.contains(o);
+                let (coins, _) = g
+                    .funding_coins(&spendable, *value, fee, &avoid, &[])
+                    .map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))?;
+                taken.extend(coins.into_iter().map(|e| e.0));
+            }
+            let held = aside.amount(c, m);
+            if held > 0 {
+                let debit = openings.iter().fold(0u64, |a, v| {
+                    a.saturating_add(*v)
+                        .saturating_add(CHANNEL_FUND_FEE_AT_MOST)
+                });
+                let available = spendable_now(&g, c, m);
+                if debit.saturating_add(held) > available {
+                    return Err(rpc_error(ERR_WALLET, &set_aside_message(held, available)));
                 }
-                Ok(())
-            })
-            .map_err(|e| rpc_error(ERR_WALLET, wallet_message(&e)))
+            }
+            Ok(())
+        })
     }
 
     #[cfg(feature = "mldsa")]
@@ -3889,6 +4127,9 @@ impl RpcContext {
             "getnewaddress" => self.getnewaddress(),
             "sendtoaddress" => self.sendtoaddress(params),
             "sendmany" => self.sendmany(params),
+            "holdpayment" => self.holdpayment(params),
+            "listheldpayments" => self.listheldpayments(),
+            "cancelheldpayment" => self.cancelheldpayment(params),
             "bumpfee" => self.bumpfee(params),
             "consolidate" => self.consolidate(params),
             "getwalletinfo" => self.getwalletinfo(),
@@ -6447,18 +6688,25 @@ impl RpcContext {
         let g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
+        let aside = self.aside(None);
 
         // The same coins and the same fee as the real send will take: not the
         // coins a pending transaction already spends, plus the change of the
         // wallet's own pending sends.
-        let (estimate, pending_count) = self.node.with_chain_and_mempool(|c, m| {
-            let pending = own_pending_coins(&g, c, m);
-            let coins = g.spendable(&c.utxo, c.height());
-            (
-                automatic_fee(&g, m, &coins, units, 1, &pending, priority),
-                m.len() as u64,
-            )
-        });
+        let (estimate, pending_count, held, available) =
+            self.node.with_chain_and_mempool(|c, m| {
+                let mut pending = own_pending_coins(&g, c, m);
+                let mut coins = g.spendable(&c.utxo, c.height());
+                aside.spare(&mut coins, &mut pending);
+                let held = aside.amount(c, m);
+                let available = if held > 0 { spendable_now(&g, c, m) } else { 0 };
+                (
+                    automatic_fee(&g, m, &coins, units, 1, &pending, priority),
+                    m.len() as u64,
+                    held,
+                    available,
+                )
+            });
         let FeeEstimate {
             fee,
             inputs: n_inputs,
@@ -6476,6 +6724,11 @@ impl RpcContext {
         } else {
             (fee, change)
         };
+        // The send would take what held payments set aside: the real one
+        // refuses it, and so do the exact figures (0.6.7).
+        if held > 0 && units.saturating_add(fee).saturating_add(held) > available {
+            return Err(rpc_error(ERR_WALLET, &set_aside_message(held, available)));
+        }
 
         Ok(Json::obj()
             .set("address", Json::str(dest.to_string_bech32()))
@@ -6978,7 +7231,8 @@ impl RpcContext {
         let g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
-        let (balance, n_spendable, immature, height, next, frozen, reused, committed) =
+        let aside = self.aside(None);
+        let (balance, n_spendable, immature, height, next, frozen, reused, committed, held) =
             self.node.with_chain_and_mempool(|c, m| {
                 let height = c.height();
                 // --- What a send can spend now, not what the chain holds.
@@ -7027,6 +7281,10 @@ impl RpcContext {
                 // vanish without explanation; we name it, with its cause.
                 let frozen = g.frozen_amount(&c.utxo, height);
                 let reused = g.reused_addresses(&c.utxo, height).len();
+                // What payments waiting to leave set aside (0.6.7): still
+                // counted in `spendable`, which keeps its meaning; a send
+                // must leave it there.
+                let held = aside.amount(c, m);
                 (
                     balance,
                     n_spendable,
@@ -7036,11 +7294,13 @@ impl RpcContext {
                     frozen,
                     reused,
                     committed,
+                    held,
                 )
             });
 
         let mut response = Json::obj()
             .set("spendable", amount_json(balance))
+            .set("held", amount_json(Amount::from_units(held)))
             .set("committed", amount_json(committed))
             .set("immature", amount_json(Amount::from_units(immature)))
             .set("spendable_outputs", Json::u64(n_spendable as u64))
@@ -7247,7 +7507,7 @@ impl RpcContext {
 
     /// Step 1 of a spend: coins chosen and reserved, change address derived,
     /// nothing signed. `fee` given is the fee asked for; none, the automatic
-    /// one.
+    /// one. What held payments set aside stays untouched (0.6.7).
     fn prepare_spend(
         &self,
         g: &mut Wallet,
@@ -7255,6 +7515,36 @@ impl RpcContext {
         fee: Option<u64>,
         priority: crate::mempool::Priority,
     ) -> Result<crate::wallet::PreparedSpend, Json> {
+        let fee = match fee {
+            Some(f) => FeeAsk::Given(f),
+            None => FeeAsk::Automatic(priority),
+        };
+        let aside = self.aside(None);
+        self.prepare_spend_with(g, destinations, fee, None, &aside)
+            .map_err(spend_refusal)
+    }
+
+    /// [`Self::prepare_spend`], refused before anything is reserved when it
+    /// would pay more than `max_fee` in fee, change too small to keep
+    /// included, or spend what `aside` sets aside.
+    ///
+    /// # The set-aside rule (0.6.7)
+    ///
+    /// A held payment sets aside its total and its maximum fee until it
+    /// leaves. Any other spend must leave at least that much spendable, or
+    /// the payment the holder accepted to hold could no longer leave: what
+    /// the spend would debit, read from the selection it makes, plus what is
+    /// set aside, must fit in what a send can spend now. With nothing held
+    /// and no `max_fee`, nothing more is read than before. The coins of a
+    /// payment leaving are never chosen.
+    fn prepare_spend_with(
+        &self,
+        g: &mut Wallet,
+        destinations: &[(crate::address::Address, Amount)],
+        fee: FeeAsk,
+        max_fee: Option<u64>,
+        aside: &Aside,
+    ) -> Result<crate::wallet::PreparedSpend, SpendRefusal> {
         // 1. Reservation, under the chain lock - without the mempool, which is
         //    not needed yet.
         //
@@ -7273,7 +7563,7 @@ impl RpcContext {
             if g.scheme().is_one_time() && g.verified_up_to() < c.height() {
                 g.scan_chain(c.height(), |h| c.block_at(h));
                 if g.verified_up_to() < c.height() {
-                    return Err(Some(FeeRefusal::Wallet(
+                    return Err(SpendRefusal::Fee(FeeRefusal::Wallet(
                         crate::wallet::WalletError::VerificationBehind {
                             verified: g.verified_up_to(),
                             height: c.height(),
@@ -7281,33 +7571,61 @@ impl RpcContext {
                     )));
                 }
             }
-            let pending = own_pending_coins(g, c, m);
+            let mut pending = own_pending_coins(g, c, m);
             // The wallet's coins, read once for every pass of the fee and for
             // the spend: each read walks all its addresses, under this lock
             // (see `Wallet::select_coins_among`). Sorted once as the passes
             // take them, each pass finds them in order.
             let mut coins = g.spendable(&c.utxo, c.height());
+            aside.spare(&mut coins, &mut pending);
             crate::wallet::largest_first(&mut coins);
+            let total_out = destinations
+                .iter()
+                .try_fold(0u64, |a, (_, v)| a.checked_add(v.units()));
+            let out_of_range = || FeeRefusal::Wallet(crate::wallet::WalletError::AmountOutOfRange);
+            let n = destinations.len() as u64;
             let fee = match fee {
-                Some(f) => Ok(f),
-                None => destinations
-                    .iter()
-                    .try_fold(0u64, |a, (_, v)| a.checked_add(v.units()))
-                    .ok_or(FeeRefusal::Wallet(
-                        crate::wallet::WalletError::AmountOutOfRange,
-                    ))
-                    .and_then(|t| {
-                        let n = destinations.len() as u64;
-                        automatic_fee(g, m, &coins, t, n, &pending, priority).map(|e| e.fee)
-                    }),
+                FeeAsk::Given(f) => Ok(f),
+                FeeAsk::Automatic(priority) => total_out.ok_or_else(out_of_range).and_then(|t| {
+                    automatic_fee(g, m, &coins, t, n, &pending, priority).map(|e| e.fee)
+                }),
+                // Just above the entry price of the transaction each pass
+                // builds: its size decides what it must push out.
+                FeeAsk::AboveEntry => total_out.ok_or_else(out_of_range).and_then(|t| {
+                    let above_entry = |weight: u64, size: u64| {
+                        let size = usize::try_from(size).unwrap_or(usize::MAX);
+                        let entry = m
+                            .entry_fee_rate(size)
+                            .ok_or(FeeRefusal::Pool(crate::mempool::NoAutomaticRate::NoRoom))?;
+                        Ok(fee_at_rate(weight, entry.saturating_add(1)).max(DEFAULT_FEE))
+                    };
+                    fee_for_selection(g, m, &coins, t, n, &pending, &above_entry).map(|e| e.fee)
+                }),
             };
             // The pool refuses what the wallet would pay: said now, nothing
             // reserved. The wallet's own reasons go on to the checks below.
             let fee = match fee {
                 Ok(f) => Ok(f),
-                Err(FeeRefusal::Pool(e)) => return Err(Some(FeeRefusal::Pool(e))),
+                Err(FeeRefusal::Pool(e)) => return Err(SpendRefusal::Fee(FeeRefusal::Pool(e))),
                 Err(FeeRefusal::Wallet(e)) => Err(e),
             };
+            // What it would debit, against the most accepted and against what
+            // held payments set aside: before anything is reserved.
+            if let (Ok(fee), Some(total_out)) = (&fee, total_out) {
+                let held = aside.amount(c, m);
+                if held > 0 || max_fee.is_some() {
+                    if let Some((debit, paid)) = dry_debit(g, m, &coins, &pending, total_out, *fee)
+                    {
+                        if max_fee.is_some_and(|l| paid > l) {
+                            return Err(SpendRefusal::FeeAbove);
+                        }
+                        let available = if held > 0 { spendable_now(g, c, m) } else { 0 };
+                        if held > 0 && debit.saturating_add(held) > available {
+                            return Err(SpendRefusal::SetAside { held, available });
+                        }
+                    }
+                }
+            }
             let r = fee.and_then(|fee| {
                 g.prepare_spend_among(
                     &coins,
@@ -7319,40 +7637,14 @@ impl RpcContext {
                 )
                 .map(|p| (p, fee))
             });
-            // Short only because of the pending sends? Then the funds exist:
-            // they are waiting for a block, and the user must hear that, not
-            // "insufficient funds".
-            //
-            // "Exist" means: what the wallet will hold once its pending sends
-            // are in a block — its coins they do not spend, plus their change.
-            // Up to 0.4.8 the coins they spend were counted too: a payment
-            // larger than what would be left was told to wait for a block,
-            // and after the block it was refused for lack of funds.
             if let Err(crate::wallet::WalletError::InsufficientFunds { requested, .. }) = &r {
-                let mine = |o: &crate::tx::TxOut| g.owns_output(o);
-                let free: u64 = coins
-                    .iter()
-                    .filter(|(o, _, _)| !m.spends(o))
-                    .map(|(_, t, _)| t.value.units())
-                    .sum();
-                let change: u64 = m
-                    .unspent_created(&mine)
-                    .iter()
-                    .map(|(_, t)| t.value.units())
-                    .sum();
-                if free.saturating_add(change) >= *requested
-                    && g.select_coins_among(&coins, *requested, &|_| false, &[])
-                        .is_ok()
-                {
-                    return Err(None);
+                if waits_for_a_block(g, m, &coins, *requested) {
+                    return Err(SpendRefusal::Pending);
                 }
             }
-            r.map_err(|e| Some(FeeRefusal::Wallet(e)))
+            r.map_err(|e| SpendRefusal::Fee(FeeRefusal::Wallet(e)))
         });
-        let (prepare, _) = prepare.map_err(|e| match e {
-            Some(e) => fee_refusal(e),
-            None => rpc_error(ERR_WALLET, PENDING_FUNDS),
-        })?;
+        let (prepare, _) = prepare?;
         Ok(prepare)
     }
 
@@ -7547,6 +7839,595 @@ impl RpcContext {
             .set("recipients", Json::u64(destinations.len() as u64))
             .set("transaction", tx_json(&tx, self.network))
             .build())
+    }
+
+    // -----------------------------------------------------------------------
+    // Held payments (0.6.7)
+    // -----------------------------------------------------------------------
+
+    /// What the held payments set aside, `except` one of them: a payment
+    /// leaving does not count its own reservation against itself.
+    ///
+    /// Read before the node's lock is taken, with the wallet's held by the
+    /// caller: wallet, held payments, node, always in that order.
+    fn aside(&self, except: Option<&crate::held::HeldId>) -> Aside {
+        use crate::held::HeldState;
+        let mut aside = Aside::default();
+        for p in self.held.list() {
+            if except == Some(&p.id) {
+                continue;
+            }
+            let amount = p.set_aside();
+            match &p.state {
+                HeldState::Waiting => aside.waiting = aside.waiting.saturating_add(amount),
+                HeldState::Departing { tx, .. } => {
+                    let coins: Vec<crate::tx::OutPoint> =
+                        tx.inputs.iter().map(|i| i.prev_out).collect();
+                    aside.avoid.extend(coins.iter().copied());
+                    aside.departing.push((amount, coins));
+                }
+                _ => {}
+            }
+        }
+        aside
+    }
+
+    /// Holds a payment the network is too full to take now, for the node to
+    /// send it by itself later, after the holder's explicit yes (0.6.7, see
+    /// [`crate::held`]).
+    ///
+    /// `preview: true` checks what a send would refuse anyway, whatever the
+    /// pool: the address, the minimum amount, the funds, counting what held
+    /// payments already set aside, and too many coins for one transaction,
+    /// with the coin selection of a send at the cap. It answers the maximum
+    /// fee to propose: the fee at [`crate::mempool::MAX_AUTOMATIC_FEE_RATE`].
+    /// Nothing is written, reserved or derived.
+    ///
+    /// Without it, `max_fee`, `request_id` and `accept: true` are required:
+    /// the same checks, then the payment is written as waiting, on disk,
+    /// before the answer. A second call with the same `request_id` answers
+    /// that payment and holds nothing more: two windows, a double click on
+    /// the same dialog.
+    ///
+    /// `sendtoaddress` and `sendmany` never hold anything: a program that
+    /// calls them keeps the answers it had.
+    fn holdpayment(&self, params: &Json) -> Result<Json, Json> {
+        let w = self.require_wallet()?;
+        let destinations = read_hold_destinations(params, self.network)?;
+        let priority = read_priority(params)?;
+        let preview = read_preview(params)?;
+        let terms = if preview {
+            None
+        } else {
+            Some(read_hold_terms(params)?)
+        };
+        // Held from the checks to the record: no send takes the funds in
+        // between.
+        let g = w
+            .lock()
+            .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
+        if let Some(t) = &terms {
+            if let Some(p) = self.held.by_request(&t.request_id) {
+                return Ok(held_answer(&p));
+            }
+        }
+        let aside = self.aside(None);
+        let max_fee = terms.as_ref().map(|t| t.max_fee);
+        let checked = self.node.with_chain_and_mempool(|c, m| {
+            let mut pending = own_pending_coins(&g, c, m);
+            let mut coins = g.spendable(&c.utxo, c.height());
+            aside.spare(&mut coins, &mut pending);
+            crate::wallet::largest_first(&mut coins);
+            let refuse = |e: crate::wallet::WalletError| rpc_error(ERR_WALLET, wallet_message(&e));
+            let mut total_out = 0u64;
+            for (_, v) in &destinations {
+                use crate::wallet::WalletError as W;
+                if v.units() == 0 {
+                    return Err(refuse(W::ZeroAmount));
+                }
+                if v.units() < MIN_OUTPUT_VALUE {
+                    return Err(refuse(W::AmountBelowFloor {
+                        minimum: MIN_OUTPUT_VALUE,
+                        received: v.units(),
+                    }));
+                }
+                total_out = total_out
+                    .checked_add(v.units())
+                    .filter(|t| *t <= MAX_SUPPLY)
+                    .ok_or_else(|| refuse(W::AmountOutOfRange))?;
+            }
+            let n = destinations.len() as u64;
+            let estimate =
+                match fee_for_selection(&g, m, &coins, total_out, n, &pending, &fee_at_cap) {
+                    Ok(e) => e,
+                    Err(FeeRefusal::Wallet(crate::wallet::WalletError::InsufficientFunds {
+                        requested,
+                        ..
+                    })) if waits_for_a_block(&g, m, &coins, requested) => {
+                        return Err(rpc_error(ERR_WALLET, PENDING_FUNDS))
+                    }
+                    Err(e) => return Err(fee_refusal(e)),
+                };
+            // Change too small to keep goes to the fee, as in a send.
+            let suggested = if estimate.change < MIN_OUTPUT_VALUE {
+                estimate.fee.saturating_add(estimate.change)
+            } else {
+                estimate.fee
+            };
+            // What this payment will set aside, beside what the others
+            // already do, must fit in what a send can spend now.
+            let held = aside.amount(c, m);
+            let available = spendable_now(&g, c, m);
+            let own = total_out.saturating_add(max_fee.unwrap_or(suggested));
+            if own.saturating_add(held) > available {
+                return Err(if held > 0 {
+                    rpc_error(ERR_WALLET, &set_aside_message(held, available))
+                } else {
+                    refuse(crate::wallet::WalletError::InsufficientFunds {
+                        available: 0,
+                        requested: 0,
+                    })
+                });
+            }
+            Ok((suggested, total_out))
+        });
+        let (suggested, total) = checked?;
+        let Some(terms) = terms else {
+            return Ok(Json::obj()
+                .set("preview", Json::Bool(true))
+                .set(
+                    "max_fee_suggested",
+                    amount_json(Amount::from_units(suggested)),
+                )
+                .set("total", amount_json(Amount::from_units(total)))
+                .set(
+                    "deadline_hours",
+                    Json::u64(crate::held::HOLD_SECONDS / 3_600),
+                )
+                .build());
+        };
+        let id = crate::rng::bytes::<16>().map_err(|_| {
+            rpc_error(
+                ERR_WALLET,
+                wallet_message(&crate::wallet::WalletError::RandomnessUnavailable),
+            )
+        })?;
+        let now = self.held.now();
+        let p = crate::held::HeldPayment {
+            id,
+            request_id: terms.request_id,
+            destinations: destinations
+                .iter()
+                .map(|(a, v)| (a.to_string_bech32(), v.units()))
+                .collect(),
+            max_fee: terms.max_fee,
+            priority,
+            created: now,
+            deadline: now.saturating_add(crate::held::HOLD_SECONDS),
+            state: crate::held::HeldState::Waiting,
+        };
+        self.held.add(p.clone()).map_err(|e| match e {
+            crate::held::HeldError::TooMany => rpc_error(
+                ERR_WALLET,
+                &format!(
+                    "at most {} payments can wait at once: cancel one, or wait for one to leave",
+                    crate::held::MAX_ACTIVE
+                ),
+            ),
+            crate::held::HeldError::NotWritten(e) => rpc_error(
+                ERR_WALLET,
+                &format!("the payment could not be written to disk, so it is not held: {e}"),
+            ),
+            _ => rpc_error(ERR_INTERNAL, "the payment could not be held"),
+        })?;
+        drop(g);
+        println!(
+            "  held payment {}: waiting to send {} Q21, at most {} Q21 of fee, 24 hours at most",
+            short_id(&p.id),
+            Amount::from_units(p.total()),
+            Amount::from_units(p.max_fee)
+        );
+        Ok(held_answer(&p))
+    }
+
+    /// Every held payment, those waiting or leaving first, the oldest first,
+    /// then those finished in the last 48 hours; and what they set aside.
+    fn listheldpayments(&self) -> Result<Json, Json> {
+        self.require_wallet()?;
+        let now = self.held.now();
+        let mut payments = self.held.list();
+        payments.sort_by_key(|p| (!p.state.is_active(), p.created, p.id));
+        let aside = self.aside(None);
+        let set_aside = self.node.with_chain_and_mempool(|c, m| aside.amount(c, m));
+        Ok(Json::obj()
+            .set(
+                "payments",
+                Json::array(payments.iter().map(|p| held_json(p, now)).collect()),
+            )
+            .set("set_aside", amount_json(Amount::from_units(set_aside)))
+            .build())
+    }
+
+    /// Cancels a held payment that has not left. One leaving at that very
+    /// moment can no longer be canceled, and the answer says so; one already
+    /// canceled or expired answers its state again.
+    fn cancelheldpayment(&self, params: &Json) -> Result<Json, Json> {
+        use crate::held::{HeldError, HeldState};
+        self.require_wallet()?;
+        let id = params
+            .get("id")
+            .and_then(|v| v.as_str())
+            .and_then(crate::held::parse_id)
+            .ok_or_else(|| {
+                rpc_error(
+                    ERR_PARAMS,
+                    "parameter 'id' expected: the identifier of a held payment",
+                )
+            })?;
+        let answer = |state: &str| {
+            Json::obj()
+                .set("id", Json::str(crate::held::id_hex(&id)))
+                .set("state", Json::str(state))
+                .build()
+        };
+        let now = self.held.now();
+        match self.held.change(
+            &id,
+            |s| *s == HeldState::Waiting,
+            HeldState::Canceled { at: now },
+        ) {
+            Ok(_) => {
+                println!(
+                    "  held payment {}: canceled by the holder, nothing was sent",
+                    short_id(&id)
+                );
+                Ok(answer("canceled"))
+            }
+            Err(HeldError::Unknown) => Err(rpc_error(
+                ERR_NOT_FOUND,
+                "no held payment has this identifier",
+            )),
+            Err(HeldError::State(HeldState::Departing { .. })) => Err(rpc_error(
+                ERR_WALLET,
+                "this payment is leaving right now: it can no longer be canceled. \
+                 Look at its state again in a moment",
+            )),
+            Err(HeldError::State(HeldState::Sent { txid, .. })) => Err(rpc_error(
+                ERR_WALLET,
+                &format!(
+                    "this payment has already left, in transaction {}: it can no longer \
+                     be canceled",
+                    txid.to_hex()
+                ),
+            )),
+            Err(HeldError::State(s)) => Ok(answer(s.name())),
+            Err(HeldError::NotWritten(e)) => Err(rpc_error(
+                ERR_INTERNAL,
+                &format!(
+                    "the cancellation could not be written to disk: the payment still \
+                     waits. Try again ({e})"
+                ),
+            )),
+            Err(HeldError::TooMany) => Err(rpc_error(ERR_INTERNAL, "unexpected")),
+        }
+    }
+
+    /// Gives each held payment its chance to leave (0.6.7, see
+    /// [`crate::held`]). The node calls it about every fifteen seconds, at
+    /// once when the tip moves, and once at startup after its own pending
+    /// payments are back in its pool.
+    ///
+    /// The oldest first, each under the wallet's lock from start to end, as
+    /// a send, and under the hold a shutdown waits for (see
+    /// [`crate::shutdown::begin_send`]):
+    /// - past its deadline, a waiting payment is expired: nothing was sent;
+    /// - a waiting one leaves if the pool lets it in at a fee within its
+    ///   maximum (see [`Self::held_leave`]); otherwise it keeps waiting,
+    ///   without a word in the log;
+    /// - one found leaving, after a crash or a refusal, is looked for and
+    ///   offered again as it is, never rebuilt (see [`Self::held_recover`]).
+    pub fn held_tick(&self) {
+        use crate::held::HeldState;
+        let Some(w) = self.wallet.as_ref() else {
+            return;
+        };
+        for id in self.held.active_ids() {
+            let Some(_sending) = crate::shutdown::begin_send() else {
+                return;
+            };
+            let Ok(mut g) = w.lock() else {
+                return;
+            };
+            // Read again under the wallet's lock: a pass that held it before
+            // may have moved this payment, and only such a pass does.
+            let Some(p) = self.held.get(&id) else {
+                continue;
+            };
+            let now = self.held.now();
+            match &p.state {
+                HeldState::Waiting if now >= p.deadline => {
+                    if self
+                        .held
+                        .change(
+                            &id,
+                            |s| *s == HeldState::Waiting,
+                            HeldState::Expired { at: now },
+                        )
+                        .is_ok()
+                    {
+                        println!(
+                            "  held payment {}: not sent within 24 hours, expired: nothing \
+                             was sent or debited",
+                            short_id(&id)
+                        );
+                    }
+                }
+                HeldState::Waiting => self.held_leave(&mut g, &p),
+                HeldState::Departing { tx, height } => self.held_recover(&p, tx, *height, now),
+                _ => {}
+            }
+        }
+        self.held.prune(self.held.now());
+    }
+
+    /// A waiting payment leaves, once only.
+    ///
+    /// 1. Prepared as a send would be, at its priority; when the pool asks
+    ///    more than the cap, just above its entry price. Refused before
+    ///    anything is reserved if the fee, change too small to keep
+    ///    included, is above the payment's maximum, or if it would take what
+    ///    the other held payments set aside. The wallet is written before
+    ///    anything is signed.
+    /// 2. Signed under the node's lock, not offered yet.
+    /// 3. Written as leaving, with that transaction, outside the lock; only
+    ///    if it still waits: a cancellation that came meanwhile wins, and
+    ///    the transaction, never offered, is dropped.
+    /// 4. Offered to the pool under the lock. Accepted, it is written to the
+    ///    wallet's pending payments as the lock is let go, then the payment
+    ///    is written as sent, and relayed. Refused, it was never accepted
+    ///    nor relayed: it is dropped, and the payment waits again.
+    ///
+    /// A crash between two steps leaves either a payment still waiting with
+    /// no transaction anywhere (before 3), or one leaving with its only
+    /// transaction (after 3): [`Self::held_recover`] takes it from there.
+    fn held_leave(&self, g: &mut Wallet, p: &crate::held::HeldPayment) {
+        use crate::held::HeldState;
+        let destinations: Option<Vec<(Address, Amount)>> = p
+            .destinations
+            .iter()
+            .map(|(a, v)| {
+                Address::parse_on(a, self.network)
+                    .ok()
+                    .map(|d| (d, Amount::from_units(*v)))
+            })
+            .collect();
+        let Some(destinations) = destinations else {
+            return;
+        };
+        let aside = self.aside(Some(&p.id));
+        let before = g.next_index();
+        // The change address derived for a departure given up before any
+        // signature, and only it, is given back: the wallet's lock is held
+        // throughout, so nothing else took an index meanwhile.
+        let give_back = |g: &mut Wallet| {
+            if g.next_index() == before.saturating_add(1) {
+                g.rewind_addresses(before);
+            }
+        };
+        let mut prepared = self.prepare_spend_with(
+            g,
+            &destinations,
+            FeeAsk::Automatic(p.priority),
+            Some(p.max_fee),
+            &aside,
+        );
+        if matches!(
+            prepared,
+            Err(SpendRefusal::Fee(FeeRefusal::Pool(
+                crate::mempool::NoAutomaticRate::AboveCap { .. }
+            )))
+        ) {
+            prepared = self.prepare_spend_with(
+                g,
+                &destinations,
+                FeeAsk::AboveEntry,
+                Some(p.max_fee),
+                &aside,
+            );
+        }
+        let prepare = match prepared {
+            Ok(prepare) => prepare,
+            Err(_) => {
+                give_back(g);
+                return;
+            }
+        };
+        if prepare.fee_paid() > p.max_fee || self.save_wallet(g).is_err() {
+            g.cancel_spend(prepare);
+            give_back(g);
+            return;
+        }
+        let signed = self.node.with_chain_and_mempool(|c, m| {
+            g.sign_spend(&m.view(&c.utxo), prepare)
+                .map(|tx| (tx, c.height()))
+        });
+        self.save_after_signing(g);
+        let Ok((tx, height)) = signed else {
+            return;
+        };
+        #[cfg(test)]
+        if self.held.at(crate::held::Step::Signed) {
+            return;
+        }
+        let departing = HeldState::Departing {
+            tx: tx.clone(),
+            height,
+        };
+        if self
+            .held
+            .change(&p.id, |s| *s == HeldState::Waiting, departing)
+            .is_err()
+        {
+            return;
+        }
+        #[cfg(test)]
+        if self.held.at(crate::held::Step::Departing) {
+            return;
+        }
+        let now = self.held.now();
+        match self.offer_held(&tx) {
+            Ok(txid) => self.held_sent(&p.id, txid, now, true),
+            Err(e) => {
+                let leaving = |s: &HeldState| matches!(s, HeldState::Departing { .. });
+                if self.held.change(&p.id, leaving, HeldState::Waiting).is_ok() {
+                    println!(
+                        "  held payment {}: refused by the pool as it left ({}): it waits again",
+                        short_id(&p.id),
+                        mempool_message(&e)
+                    );
+                }
+            }
+        }
+    }
+
+    /// Offers the transaction of a held payment to the pool, as the wallet's
+    /// own. Already there is as good as accepted: it is the same one.
+    fn offer_held(&self, tx: &Transaction) -> Result<Hash256, crate::mempool::MempoolError> {
+        let accepted = self
+            .node
+            .with_chain_and_mempool(|c, m| m.accept_local(tx, &c.utxo, self.network, c.height()));
+        match accepted {
+            Err(crate::mempool::MempoolError::AlreadyPresent) => Ok(tx.txid()),
+            accepted => accepted,
+        }
+    }
+
+    /// The payment left with `txid`: written as sent, then relayed if it is
+    /// in the pool. Not written (the disk refused), it stays leaving, and the
+    /// next pass finds it in the pool.
+    fn held_sent(&self, id: &crate::held::HeldId, txid: Hash256, now: u64, relay: bool) {
+        use crate::held::HeldState;
+        #[cfg(test)]
+        if self.held.at(crate::held::Step::Accepted) {
+            return;
+        }
+        let leaving = |s: &HeldState| matches!(s, HeldState::Departing { .. });
+        if self
+            .held
+            .change(id, leaving, HeldState::Sent { txid, at: now })
+            .is_ok()
+        {
+            println!(
+                "  held payment {}: sent, transaction {}",
+                short_id(id),
+                txid.to_hex()
+            );
+        }
+        if relay {
+            self.node.announce_tx(txid);
+        }
+    }
+
+    /// A payment found leaving, after a crash or a refusal: its transaction
+    /// is the only one it will ever have, unless it can no longer confirm.
+    ///
+    /// Offered again as it is: accepted, or already in the pool (the
+    /// wallet's pending payments put it back at startup), it is sent. Refused,
+    /// the blocks since it was signed are read for it: confirmed, it is
+    /// sent. A different spend of one of its coins buried
+    /// [`crate::held::CONFLICT_DEPTH`] blocks deep means it can never
+    /// confirm, and nothing was paid: the payment waits again, or is expired
+    /// past its deadline. Any other refusal leaves it leaving, offered again
+    /// at the next pass. It never expires and can never be canceled while
+    /// leaving.
+    fn held_recover(&self, p: &crate::held::HeldPayment, tx: &Transaction, height: u64, now: u64) {
+        use crate::held::HeldState;
+        if let Ok(txid) = self.offer_held(tx) {
+            self.held_sent(&p.id, txid, now, true);
+            return;
+        }
+        match self.held_scan(&p.id, tx, height) {
+            Found::Confirmed => self.held_sent(&p.id, tx.txid(), now, false),
+            Found::Impossible => {
+                let (to, what) = if now >= p.deadline {
+                    (
+                        HeldState::Expired { at: now },
+                        "its 24 hours are over, canceled",
+                    )
+                } else {
+                    (HeldState::Waiting, "it waits again")
+                };
+                let leaving = |s: &HeldState| matches!(s, HeldState::Departing { .. });
+                if self.held.change(&p.id, leaving, to).is_ok() {
+                    println!(
+                        "  held payment {}: its transaction can no longer confirm, nothing \
+                         was paid: {what}",
+                        short_id(&p.id)
+                    );
+                }
+            }
+            Found::Nothing => {}
+        }
+    }
+
+    /// Reads the blocks since the transaction of a payment leaving was
+    /// signed at `height`, from where the last pass stopped and at most
+    /// [`HELD_SCAN_PER_PASS`] at a time: is it confirmed, or is one of its
+    /// coins spent by a different transaction buried
+    /// [`crate::held::CONFLICT_DEPTH`] blocks deep?
+    fn held_scan(&self, id: &crate::held::HeldId, tx: &Transaction, height: u64) -> Found {
+        let txid = tx.txid();
+        let coins: std::collections::HashSet<crate::tx::OutPoint> =
+            tx.inputs.iter().map(|i| i.prev_out).collect();
+        let mut scan = self.held.scan(id).unwrap_or(crate::held::Scan {
+            next: height.saturating_add(1),
+            conflict: None,
+        });
+        let found = self.node.with_chain(|c| {
+            let tip = c.height();
+            // Blocks taken back by a reorganization are read again.
+            scan.next = scan.next.min(tip.saturating_add(1));
+            if scan.conflict.is_some_and(|(h, _)| h > tip) {
+                scan.conflict = None;
+            }
+            let last = tip.min(scan.next.saturating_add(HELD_SCAN_PER_PASS - 1));
+            while scan.next <= last {
+                let Some(b) = c.block_at(scan.next) else {
+                    break;
+                };
+                for t in &b.transactions {
+                    let id = t.txid();
+                    if id == txid {
+                        return Found::Confirmed;
+                    }
+                    if scan.conflict.is_none()
+                        && t.inputs.iter().any(|i| coins.contains(&i.prev_out))
+                    {
+                        scan.conflict = Some((scan.next, id));
+                    }
+                }
+                scan.next += 1;
+            }
+            let Some((at, other)) = scan.conflict else {
+                return Found::Nothing;
+            };
+            // Still in the chain: a reorganization may have taken it back.
+            let there = c
+                .block_at(at)
+                .is_some_and(|b| b.transactions.iter().any(|t| t.txid() == other));
+            if !there {
+                scan.conflict = None;
+                scan.next = scan.next.min(at);
+                return Found::Nothing;
+            }
+            if tip.saturating_add(1) >= at.saturating_add(crate::held::CONFLICT_DEPTH) {
+                Found::Impossible
+            } else {
+                Found::Nothing
+            }
+        });
+        self.held.set_scan(id, scan);
+        found
     }
 
     /// Speeds up a pending payment by child-pays-for-parent (0.6.6): a new
@@ -7865,6 +8746,184 @@ impl RpcContext {
     }
 }
 
+/// Blocks a pass reads at most for one held payment found leaving, from
+/// where the last pass stopped (see `RpcContext::held_scan`): a payment
+/// whose transaction the pool keeps refusing is offered again every fifteen
+/// seconds, and must not read the same blocks every time.
+pub const HELD_SCAN_PER_PASS: u64 = 500;
+
+/// What the blocks say of the transaction of a payment found leaving.
+enum Found {
+    /// Neither confirmed nor made impossible, as far as they were read.
+    Nothing,
+    /// It is in a block of the chain.
+    Confirmed,
+    /// A different spend of one of its coins is buried deep enough: it can
+    /// never confirm.
+    Impossible,
+}
+
+/// The first eight characters of a held payment's identifier, for the log.
+fn short_id(id: &crate::held::HeldId) -> String {
+    crate::held::id_hex(id)[..8].to_string()
+}
+
+/// The recipients of `holdpayment`: `address` and `units`, or `destinations`
+/// as `sendmany` reads them, never both.
+fn read_hold_destinations(params: &Json, network: Network) -> Result<Vec<(Address, Amount)>, Json> {
+    let present = |k: &str| params.get(k).filter(|v| !matches!(v, Json::Null));
+    let entries: Vec<&Json> = match (present("address"), present("destinations")) {
+        (Some(_), Some(_)) => {
+            return Err(rpc_error(
+                ERR_PARAMS,
+                "give either 'address' and 'units', or 'destinations', not both",
+            ))
+        }
+        (Some(_), None) => vec![params],
+        (None, Some(list)) => {
+            let list = list.as_array().ok_or_else(|| {
+                rpc_error(
+                    ERR_PARAMS,
+                    "parameter 'destinations' expected: a list of {address, units} objects",
+                )
+            })?;
+            if list.is_empty() {
+                return Err(rpc_error(ERR_PARAMS, "at least one recipient is expected"));
+            }
+            if list.len() > crate::held::MAX_DESTINATIONS {
+                return Err(rpc_error(
+                    ERR_PARAMS,
+                    &format!(
+                        "at most {} recipients per payment",
+                        crate::held::MAX_DESTINATIONS
+                    ),
+                ));
+            }
+            list.iter().collect()
+        }
+        (None, None) => {
+            return Err(rpc_error(
+                ERR_PARAMS,
+                "parameters 'address' and 'units', or 'destinations', expected",
+            ))
+        }
+    };
+    entries
+        .into_iter()
+        .map(|d| {
+            let address = d.get("address").and_then(|v| v.as_str()).ok_or_else(|| {
+                rpc_error(ERR_PARAMS, "each recipient expects an 'address' field")
+            })?;
+            let units = d.get("units").and_then(|v| v.as_u64()).ok_or_else(|| {
+                rpc_error(
+                    ERR_PARAMS,
+                    "each recipient expects a 'units' field (integer)",
+                )
+            })?;
+            let dest = Address::parse_on(address, network)
+                .map_err(|e| rpc_error(ERR_PARAMS, &format!("invalid address: {e:?}")))?;
+            Ok((dest, Amount::from_units(units)))
+        })
+        .collect()
+}
+
+/// What the holder's yes covers in `holdpayment`, beside the recipients and
+/// the time limit: the most it may pay in fee, and the dialog it answers.
+struct HoldTerms {
+    max_fee: u64,
+    request_id: String,
+}
+
+/// The holder's yes: `accept` must be `true` itself, never something that
+/// could be read as one; `max_fee` and `request_id` are required.
+fn read_hold_terms(params: &Json) -> Result<HoldTerms, Json> {
+    if params.get("accept") != Some(&Json::Bool(true)) {
+        return Err(rpc_error(
+            ERR_PARAMS,
+            "parameter 'accept': true is expected, the holder's yes to hold this payment. \
+             Nothing was held",
+        ));
+    }
+    let max_fee = max_fee_param(params)?
+        .filter(|f| (DEFAULT_FEE..=MAX_SUPPLY).contains(f))
+        .ok_or_else(|| {
+            rpc_error(
+                ERR_PARAMS,
+                &format!(
+                    "parameter 'max_fee' expected: the most the payment may pay in fee, \
+                     at least {DEFAULT_FEE} units"
+                ),
+            )
+        })?;
+    let request_id = params
+        .get("request_id")
+        .and_then(|v| v.as_str())
+        .and_then(crate::held::parse_request_id)
+        .ok_or_else(|| {
+            rpc_error(
+                ERR_PARAMS,
+                "parameter 'request_id' expected: 16 to 64 hexadecimal characters, the same \
+                 for every call of one dialog",
+            )
+        })?;
+    Ok(HoldTerms {
+        max_fee,
+        request_id,
+    })
+}
+
+/// The answer of `holdpayment` once held: what this payment sets aside,
+/// nothing once it has finished.
+fn held_answer(p: &crate::held::HeldPayment) -> Json {
+    Json::obj()
+        .set("id", Json::str(p.id_hex()))
+        .set("state", Json::str(p.state.name()))
+        .set("deadline", Json::u64(p.deadline))
+        .set("max_fee", amount_json(Amount::from_units(p.max_fee)))
+        .set("total", amount_json(Amount::from_units(p.total())))
+        .set("set_aside", amount_json(Amount::from_units(p.set_aside())))
+        .build()
+}
+
+/// One held payment in `listheldpayments`, without its transaction.
+fn held_json(p: &crate::held::HeldPayment, now: u64) -> Json {
+    use crate::held::HeldState;
+    let destinations = p
+        .destinations
+        .iter()
+        .map(|(a, v)| {
+            Json::obj()
+                .set("address", Json::str(a.as_str()))
+                .set("amount", amount_json(Amount::from_units(*v)))
+                .build()
+        })
+        .collect();
+    let seconds_left = if p.state == HeldState::Waiting {
+        p.deadline.saturating_sub(now)
+    } else {
+        0
+    };
+    let mut j = Json::obj()
+        .set("id", Json::str(p.id_hex()))
+        .set("state", Json::str(p.state.name()))
+        .set("destinations", Json::array(destinations))
+        .set("total", amount_json(Amount::from_units(p.total())))
+        .set("max_fee", amount_json(Amount::from_units(p.max_fee)))
+        .set("priority", Json::str(p.priority.name()))
+        .set("created", Json::u64(p.created))
+        .set("deadline", Json::u64(p.deadline))
+        .set("seconds_left", Json::u64(seconds_left));
+    match &p.state {
+        HeldState::Departing { tx, .. } => j = j.set("txid", Json::str(tx.txid().to_hex())),
+        HeldState::Sent { txid, .. } => j = j.set("txid", Json::str(txid.to_hex())),
+        _ => {}
+    }
+    if let Some(at) = p.state.finished_at() {
+        j = j.set("finished_at", Json::u64(at));
+    }
+    j.build()
+}
+
 /// Blocks searched back by `bumpfee`, without an index, to tell a payment
 /// already confirmed from one this node does not know: two hours of chain.
 pub const BUMP_SCANNED_BLOCKS: u64 = 60;
@@ -8097,6 +9156,7 @@ mod tests {
             #[cfg(feature = "mldsa")]
             channels: None,
             backup_checks: BackupChecks::default(),
+            held: Default::default(),
             index: None,
             // The RPC tests see mining as possible: that is what makes it
             // possible to check that the switch responds, and that without a
@@ -8145,6 +9205,7 @@ mod tests {
             #[cfg(feature = "mldsa")]
             channels: None,
             backup_checks: BackupChecks::default(),
+            held: Default::default(),
             index: None,
             mining: Some(Arc::new(crate::mining::Mining::new(false))),
             node: Arc::new(Node::new(NETWORK, c)),
@@ -12573,6 +13634,7 @@ mod tests {
             #[cfg(feature = "mldsa")]
             channels: None,
             backup_checks: BackupChecks::default(),
+            held: Default::default(),
             index: None,
             mining: None,
             node: Arc::new(Node::new(NETWORK, chain)),
@@ -13112,6 +14174,7 @@ mod tests {
             #[cfg(feature = "mldsa")]
             channels: None,
             backup_checks: BackupChecks::default(),
+            held: Default::default(),
             index: None,
             mining: None,
             node,
@@ -13697,5 +14760,1148 @@ mod tests {
         }
         assert!(SEARCH_CUT_SHORT.contains("16"));
         assert_eq!(STRONG_PREFIX * 4, 64);
+    }
+
+    // -----------------------------------------------------------------------
+    // Held payments (0.6.7)
+    // -----------------------------------------------------------------------
+
+    #[cfg(feature = "mldsa")]
+    /// Held payments in a file of their own folder, as a node keeps them.
+    struct HeldFolder(std::path::PathBuf);
+
+    #[cfg(feature = "mldsa")]
+    impl HeldFolder {
+        fn new(name: &str) -> HeldFolder {
+            let d =
+                std::env::temp_dir().join(format!("q21-rpc-held-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            HeldFolder(d)
+        }
+        fn file(&self) -> std::path::PathBuf {
+            self.0.join(crate::held::FILE_NAME)
+        }
+        /// The file read again, as a start does.
+        fn open(&self) -> crate::held::HeldPayments {
+            crate::held::HeldPayments::open_at(self.file(), [0x48; 32])
+        }
+    }
+
+    #[cfg(feature = "mldsa")]
+    impl Drop for HeldFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(feature = "mldsa")]
+    /// One pass over the held payments, as the node's loop makes it: under
+    /// the lock of the tests that raise the shutdown flag, as a send.
+    fn tick(c: &RpcContext) {
+        let _v = crate::shutdown::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        c.held_tick();
+    }
+
+    #[cfg(feature = "mldsa")]
+    /// The request identifier of dialog `k`.
+    fn request(k: u8) -> String {
+        format!("{k:02x}").repeat(16)
+    }
+
+    #[cfg(feature = "mldsa")]
+    /// Holds `units` to `to`, at most `max_fee` of fee, for dialog `k`.
+    fn hold(c: &RpcContext, to: &str, units: u64, max_fee: u64, k: u8) -> Json {
+        call(
+            c,
+            "holdpayment",
+            &format!(
+                r#"{{"address":"{to}","units":{units},"max_fee":{max_fee},"request_id":"{}","accept":true}}"#,
+                request(k)
+            ),
+        )
+    }
+
+    #[cfg(feature = "mldsa")]
+    /// The identifier a hold answered.
+    fn held_id(r: &Json) -> crate::held::HeldId {
+        r.get("result")
+            .and_then(|v| v.get("id"))
+            .and_then(|v| v.as_str())
+            .and_then(crate::held::parse_id)
+            .unwrap_or_else(|| panic!("not held: {}", r.encode()))
+    }
+
+    #[cfg(feature = "mldsa")]
+    /// Payment `id` as `listheldpayments` lists it.
+    fn listed(c: &RpcContext, id: &crate::held::HeldId) -> Option<Json> {
+        let hex = crate::held::id_hex(id);
+        call_ok(c, "listheldpayments", "{}")
+            .get("payments")
+            .and_then(|v| v.as_array())
+            .expect("payments")
+            .iter()
+            .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(hex.as_str()))
+            .cloned()
+    }
+
+    #[cfg(feature = "mldsa")]
+    fn state_of(c: &RpcContext, id: &crate::held::HeldId) -> String {
+        listed(c, id)
+            .and_then(|p| p.get("state").and_then(|v| v.as_str()).map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    #[cfg(feature = "mldsa")]
+    /// The transactions in the pool, and in the blocks from height `from`,
+    /// that pay `to`.
+    fn paying(c: &RpcContext, to: &Address, from: u64) -> Vec<Hash256> {
+        c.node.with_chain_and_mempool(|ch, m| {
+            let pays = |t: &Transaction| t.outputs.iter().any(|o| o.pubkey_hash == to.hash);
+            let mut found: Vec<Hash256> = m
+                .ordered_transactions()
+                .iter()
+                .filter(|t| pays(t))
+                .map(|t| t.txid())
+                .collect();
+            for h in from..=ch.height() {
+                if let Some(b) = ch.block_at(h) {
+                    found.extend(b.transactions.iter().filter(|t| pays(t)).map(|t| t.txid()));
+                }
+            }
+            found
+        })
+    }
+
+    #[cfg(feature = "mldsa")]
+    /// The fee a pending transaction pays, read from the confirmed coins it
+    /// spends.
+    fn pool_fee(c: &RpcContext, txid: &Hash256) -> (u64, u64) {
+        c.node.with_chain_and_mempool(|ch, m| {
+            let tx = m.get(txid).expect("pending").clone();
+            let inputs: u64 = tx
+                .inputs
+                .iter()
+                .map(|i| {
+                    ch.utxo
+                        .lookup(&i.prev_out)
+                        .expect("confirmed coin")
+                        .output
+                        .value
+                        .units()
+                })
+                .sum();
+            let outputs: u64 = tx.outputs.iter().map(|o| o.value.units()).sum();
+            (inputs - outputs, tx.weight(WITNESS_DISCOUNT))
+        })
+    }
+
+    #[cfg(feature = "mldsa")]
+    /// The payment held as `id`, as the store has it.
+    fn record(c: &RpcContext, id: &crate::held::HeldId) -> crate::held::HeldPayment {
+        c.held.get(id).expect("held")
+    }
+
+    /// What the wallet holds back or has signed with: a pass that leaves
+    /// nothing behind leaves these as they were.
+    #[cfg(feature = "mldsa")]
+    fn wallet_marks(c: &RpcContext) -> (u32, usize, usize) {
+        let g = c.wallet.as_ref().unwrap().lock().unwrap();
+        (
+            g.next_index(),
+            g.reserved_indices().len(),
+            g.consumed_indices().len(),
+        )
+    }
+
+    /// The preview checks and proposes, and leaves nothing behind: no file,
+    /// no payment listed, nothing set aside, no coin reserved, no address
+    /// derived, nothing in the pool.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_hold_preview_writes_nothing_and_reserves_nothing() {
+        let folder = HeldFolder::new("preview");
+        let c = RpcContext {
+            held: folder.open(),
+            ..context_with_coins(crate::sig::SchemeId::MlDsa87, 3)
+        };
+        let to = Wallet::from_seed([0x30; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let before = wallet_marks(&c);
+        for params in [
+            format!(r#"{{"address":"{to}","units":250000,"preview":true}}"#),
+            format!(
+                r#"{{"destinations":[{{"address":"{to}","units":250000}}],"priority":"fast","preview":true}}"#
+            ),
+        ] {
+            let r = call_ok(&c, "holdpayment", &params);
+            assert_eq!(r.get("preview"), Some(&Json::Bool(true)));
+            assert_eq!(units_of(&r, "total"), 250_000);
+            assert_eq!(r.get("deadline_hours").and_then(|v| v.as_u64()), Some(24));
+            // The fee at the cap for the transaction a send would build: one
+            // input, two outputs.
+            let scheme = crate::sig::SchemeId::MlDsa87;
+            let witness = (scheme.pubkey_len() + scheme.sig_len()) as u64;
+            let weight = (8 + 48 + 2 * 41) * WITNESS_DISCOUNT + witness + 2 * WEIGHT_PER_OUTPUT;
+            assert_eq!(
+                units_of(&r, "max_fee_suggested"),
+                fee_at_rate(weight, crate::mempool::MAX_AUTOMATIC_FEE_RATE),
+                "{}",
+                r.encode()
+            );
+        }
+        assert!(!folder.file().exists(), "a preview wrote the file");
+        assert!(call_ok(&c, "listheldpayments", "{}")
+            .get("payments")
+            .and_then(|v| v.as_array())
+            .unwrap()
+            .is_empty());
+        assert_eq!(units_of(&call_ok(&c, "getbalance", "{}"), "held"), 0);
+        assert_eq!(wallet_marks(&c), before, "reserved, derived or signed");
+        assert_eq!(c.node.mempool_len(), 0);
+    }
+
+    /// The holder's yes is `accept: true` itself, with a maximum fee and a
+    /// request identifier of 16 to 64 hexadecimal characters; anything else
+    /// holds nothing. The same request twice, two windows or a double click,
+    /// holds one payment.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_hold_needs_the_yes_and_holds_once_per_dialog() {
+        let folder = HeldFolder::new("yes");
+        let c = RpcContext {
+            held: folder.open(),
+            ..context_with_coins(crate::sig::SchemeId::MlDsa87, 3)
+        };
+        let to = Wallet::from_seed([0x31; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let rid = request(1);
+        let base = format!(r#""address":"{to}","units":150000"#);
+        for (extra, words) in [
+            (
+                format!(r#""max_fee":20000,"request_id":"{rid}""#),
+                "'accept'",
+            ),
+            (
+                format!(r#""max_fee":20000,"request_id":"{rid}","accept":false"#),
+                "'accept'",
+            ),
+            (
+                format!(r#""max_fee":20000,"request_id":"{rid}","accept":"true""#),
+                "'accept'",
+            ),
+            (
+                format!(r#""max_fee":20000,"request_id":"{rid}","accept":1"#),
+                "'accept'",
+            ),
+            (
+                format!(r#""request_id":"{rid}","accept":true"#),
+                "'max_fee'",
+            ),
+            (
+                format!(r#""max_fee":999,"request_id":"{rid}","accept":true"#),
+                "'max_fee'",
+            ),
+            (
+                r#""max_fee":20000,"accept":true"#.to_string(),
+                "'request_id'",
+            ),
+            (
+                r#""max_fee":20000,"request_id":"0123456789abcde","accept":true"#.to_string(),
+                "'request_id'",
+            ),
+            (
+                format!(
+                    r#""max_fee":20000,"request_id":"{}","accept":true"#,
+                    "a".repeat(65)
+                ),
+                "'request_id'",
+            ),
+            (
+                format!(
+                    r#""max_fee":20000,"request_id":"{}","accept":true"#,
+                    "g".repeat(20)
+                ),
+                "'request_id'",
+            ),
+            (
+                format!(
+                    r#""max_fee":20000,"request_id":"{rid}","accept":true,"destinations":[{{"address":"{to}","units":150000}}]"#
+                ),
+                "not both",
+            ),
+        ] {
+            let r = call(&c, "holdpayment", &format!("{{{base},{extra}}}"));
+            assert!(error_text(&r).contains(words), "{extra}: {}", r.encode());
+        }
+        assert!(!folder.file().exists(), "something was held");
+
+        let first = hold(&c, &to, 150_000, 20_000, 1);
+        let id = held_id(&first);
+        let answer = first.get("result").unwrap();
+        assert_eq!(
+            answer.get("state").and_then(|v| v.as_str()),
+            Some("waiting")
+        );
+        assert_eq!(units_of(answer, "max_fee"), 20_000);
+        assert_eq!(units_of(answer, "total"), 150_000);
+        assert_eq!(units_of(answer, "set_aside"), 170_000);
+        let deadline = answer.get("deadline").and_then(|v| v.as_u64()).unwrap();
+        assert_eq!(
+            deadline,
+            record(&c, &id).created + crate::held::HOLD_SECONDS
+        );
+        // Two windows, a double click: the same dialog answers the same
+        // payment, whatever it sends again.
+        for units in [150_000u64, 990_000] {
+            let again = hold(&c, &to, units, 20_000, 1);
+            assert_eq!(held_id(&again), id);
+        }
+        assert_eq!(c.held.list().len(), 1);
+        assert_eq!(folder.open().list().len(), 1, "on disk once");
+        // Another dialog, another payment.
+        assert_ne!(held_id(&hold(&c, &to, 150_000, 20_000, 2)), id);
+        assert_eq!(folder.open().list().len(), 2);
+        assert_eq!(c.node.mempool_len(), 0, "nothing sent");
+    }
+
+    /// What a send refuses whatever the pool still refuses when holding:
+    /// a bad address, an amount of zero or below the minimum, funds the
+    /// wallet lacks, counting what other held payments set aside.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn real_refusals_still_refuse_at_hold_time() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let to = Wallet::from_seed([0x32; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let testnet = Wallet::from_seed([0x32; 32], Network::Testnet)
+            .new_address()
+            .to_string_bech32();
+        let spendable = units_of(&call_ok(&c, "getbalance", "{}"), "spendable");
+        let cases = [
+            (
+                "rq21notanaddress".to_string(),
+                150_000u64,
+                "invalid address",
+            ),
+            (testnet, 150_000, "invalid address"),
+            (to.clone(), 0, "zero amount"),
+            (to.clone(), MIN_OUTPUT_VALUE - 1, "too small"),
+            (to.clone(), spendable, "insufficient funds"),
+            (to.clone(), spendable * 10, "insufficient funds"),
+        ];
+        for (k, (address, units, words)) in cases.iter().enumerate() {
+            for extra in [
+                r#","preview":true"#.to_string(),
+                format!(
+                    r#","max_fee":20000,"request_id":"{}","accept":true"#,
+                    request(k as u8 + 10)
+                ),
+            ] {
+                let r = call(
+                    &c,
+                    "holdpayment",
+                    &format!(r#"{{"address":"{address}","units":{units}{extra}}}"#),
+                );
+                assert!(error_text(&r).contains(words), "{units}: {}", r.encode());
+            }
+        }
+        assert!(c.held.list().is_empty());
+        // Half the wallet held: a second half, beside it, is refused, saying
+        // what is set aside.
+        let half = spendable / 2;
+        let first = hold(&c, &to, half, 20_000, 1);
+        held_id(&first);
+        for extra in [
+            r#","preview":true"#.to_string(),
+            format!(
+                r#","max_fee":20000,"request_id":"{}","accept":true"#,
+                request(2)
+            ),
+        ] {
+            let r = call(
+                &c,
+                "holdpayment",
+                &format!(r#"{{"address":"{to}","units":{half}{extra}}}"#),
+            );
+            let text = error_text(&r);
+            assert!(
+                text.contains("set aside for payments waiting to leave")
+                    && text.contains(&Amount::from_units(half + 20_000).to_string()),
+                "{}",
+                r.encode()
+            );
+        }
+        assert_eq!(c.held.list().len(), 1);
+    }
+
+    /// An amount that needs more coins than one transaction carries is
+    /// refused when held, as a send refuses it.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn too_many_coins_still_refuses_at_hold_time() {
+        let c = context_with_coins(crate::sig::SchemeId::LamportOts, 75);
+        let to = Wallet::from_seed([0x33; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let (mut values, max) = {
+            let g = c.wallet.as_ref().unwrap().lock().unwrap();
+            let values: Vec<u64> = c.node.with_chain(|ch| {
+                g.spendable(&ch.utxo, ch.height())
+                    .iter()
+                    .map(|(_, o, _)| o.value.units())
+                    .collect()
+            });
+            (values, g.max_inputs())
+        };
+        assert!(
+            values.len() > max + 1,
+            "{} coins, {max} at most",
+            values.len()
+        );
+        values.sort_unstable_by(|a, b| b.cmp(a));
+        let units: u64 = values[..=max].iter().sum();
+        for extra in [
+            r#","preview":true"#.to_string(),
+            format!(
+                r#","max_fee":5000000,"request_id":"{}","accept":true"#,
+                request(1)
+            ),
+        ] {
+            let r = call(
+                &c,
+                "holdpayment",
+                &format!(r#"{{"address":"{to}","units":{units}{extra}}}"#),
+            );
+            assert!(
+                error_text(&r).contains("more coins than one transaction can carry"),
+                "{}",
+                r.encode()
+            );
+        }
+        assert!(c.held.list().is_empty());
+    }
+
+    /// A held payment sets its total and its maximum fee aside: `getbalance`
+    /// says it in `held`, every field it had keeps its value, and every
+    /// other spend must leave it untouched; the exact figures refuse it too.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn what_a_held_payment_sets_aside_stays_untouched() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let to = Wallet::from_seed([0x34; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let before = call_ok(&c, "getbalance", "{}");
+        assert_eq!(units_of(&before, "held"), 0);
+        let spendable = units_of(&before, "spendable");
+        let amount = spendable / 2;
+        let max_fee = 30_000;
+        let id = held_id(&hold(&c, &to, amount, max_fee, 1));
+        let held = amount + max_fee;
+        let after = call_ok(&c, "getbalance", "{}");
+        assert_eq!(units_of(&after, "held"), held);
+        // Every other field as it was: `spendable` keeps its meaning.
+        let strip = |j: &Json| {
+            let mut j = j.clone();
+            if let Json::Object(fields) = &mut j {
+                fields.remove("held");
+            }
+            j.encode()
+        };
+        assert_eq!(strip(&after), strip(&before));
+        // What would eat into it is refused before anything is reserved.
+        let marks = wallet_marks(&c);
+        let too_much = spendable - held;
+        for (method, params) in [
+            (
+                "sendtoaddress",
+                format!(r#"{{"address":"{to}","units":{too_much}}}"#),
+            ),
+            (
+                "sendmany",
+                format!(r#"{{"destinations":[{{"address":"{to}","units":{too_much}}}]}}"#),
+            ),
+            (
+                "sendtoaddress",
+                format!(r#"{{"address":"{to}","units":{too_much},"fee":2000}}"#),
+            ),
+            (
+                "preparesend",
+                format!(r#"{{"address":"{to}","units":{too_much}}}"#),
+            ),
+        ] {
+            let r = call(&c, method, &params);
+            let text = error_text(&r);
+            assert!(
+                text.contains("set aside for payments waiting to leave")
+                    && text.contains(&Amount::from_units(held).to_string())
+                    && text.contains(&Amount::from_units(spendable - held).to_string()),
+                "{method}: {}",
+                r.encode()
+            );
+        }
+        assert_eq!(wallet_marks(&c), marks, "something was reserved");
+        assert_eq!(c.node.mempool_len(), 0);
+        // What leaves it whole goes.
+        let fine = spendable - held - 100_000;
+        call_ok(
+            &c,
+            "preparesend",
+            &format!(r#"{{"address":"{to}","units":{fine}}}"#),
+        );
+        call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":{fine}}}"#),
+        );
+        assert_eq!(c.node.mempool_len(), 1);
+        // Canceled, it sets nothing aside any more.
+        call_ok(
+            &c,
+            "cancelheldpayment",
+            &format!(r#"{{"id":"{}"}}"#, crate::held::id_hex(&id)),
+        );
+        let balance = call_ok(&c, "getbalance", "{}");
+        assert_eq!(units_of(&balance, "held"), 0);
+        let rest = units_of(&balance, "spendable") - 100_000;
+        call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":{rest}}}"#),
+        );
+    }
+
+    /// A payment held behind a pool that asks more than its maximum waits,
+    /// leaving nothing behind at each pass; once the pool lets it in within
+    /// it, it leaves, at a fee never above it. A maximum below what the
+    /// pool asks at its priority keeps it waiting too.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_held_payment_leaves_once_the_pool_lets_it_and_never_above_its_maximum() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 4);
+        let mut other = Wallet::from_seed([0x35; 32], NETWORK);
+        let to_address = other.new_address();
+        let to = to_address.to_string_bech32();
+        let preview = call_ok(
+            &c,
+            "holdpayment",
+            &format!(r#"{{"address":"{to}","units":100000,"preview":true}}"#),
+        );
+        let max_fee = units_of(&preview, "max_fee_suggested");
+        let id = held_id(&hold(&c, &to, 100_000, max_fee, 1));
+        fill_pool(&c, 8, 23_000);
+        let entry = c.node.with_mempool(|m| m.entry_fee_rate(8_000)).unwrap();
+        assert!(entry > crate::mempool::MAX_AUTOMATIC_FEE_RATE, "{entry}");
+        let marks = wallet_marks(&c);
+        for _ in 0..3 {
+            tick(&c);
+            assert_eq!(state_of(&c, &id), "waiting");
+            assert_eq!(c.node.mempool_len(), 8, "something got in");
+            assert_eq!(wallet_marks(&c), marks, "a pass left something behind");
+        }
+        // The pool empties: it leaves, within its maximum.
+        c.node.with_mempool(|m| *m = crate::mempool::Mempool::new());
+        tick(&c);
+        let p = record(&c, &id);
+        let crate::held::HeldState::Sent { txid, .. } = p.state else {
+            panic!("not sent: {:?}", p.state)
+        };
+        assert_eq!(paying(&c, &to_address, 0), vec![txid]);
+        let (fee, _) = pool_fee(&c, &txid);
+        assert!(fee <= max_fee, "{fee} above {max_fee}");
+        let listed = listed(&c, &id).unwrap();
+        assert_eq!(
+            listed.get("txid").and_then(|v| v.as_str()),
+            Some(txid.to_hex().as_str())
+        );
+        assert!(listed.get("finished_at").is_some());
+        assert_eq!(units_of(&call_ok(&c, "getbalance", "{}"), "held"), 0);
+        // Sent once: later passes change nothing.
+        tick(&c);
+        assert_eq!(paying(&c, &to_address, 0), vec![txid]);
+
+        // A busy pool, within the cap, asks more than the least maximum: it
+        // waits too.
+        busy_pool(&c);
+        let low = held_id(&hold(&c, &to, 100_000, DEFAULT_FEE, 2));
+        tick(&c);
+        assert_eq!(state_of(&c, &low), "waiting");
+        assert_eq!(paying(&c, &to_address, 0), vec![txid]);
+    }
+
+    /// Past the cap, a payment whose maximum allows it pays just above the
+    /// pool's entry price for its own transaction, and gets in: never above
+    /// its maximum.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn past_the_cap_a_held_payment_pays_the_entry_price_within_its_maximum() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let mut other = Wallet::from_seed([0x36; 32], NETWORK);
+        let to_address = other.new_address();
+        let to = to_address.to_string_bech32();
+        fill_pool(&c, 8, 23_000);
+        let max_fee = 200_000;
+        let id = held_id(&hold(&c, &to, 100_000, max_fee, 1));
+        let scheme = crate::sig::SchemeId::MlDsa87;
+        let size = 8 + 48 + 2 * 41 + scheme.pubkey_len() + scheme.sig_len();
+        let entry = c.node.with_mempool(|m| m.entry_fee_rate(size)).unwrap();
+        assert!(entry > crate::mempool::MAX_AUTOMATIC_FEE_RATE, "{entry}");
+        tick(&c);
+        let p = record(&c, &id);
+        let crate::held::HeldState::Sent { txid, .. } = p.state else {
+            panic!("not sent: {:?}", p.state)
+        };
+        let (fee, weight) = pool_fee(&c, &txid);
+        assert!(fee <= max_fee, "{fee} above {max_fee}");
+        assert!(
+            fee * 1000 / weight > entry,
+            "{fee} for {weight}, entry {entry}"
+        );
+        assert!(c.node.mempool_len() <= 8, "nothing made room");
+        assert_eq!(paying(&c, &to_address, 0), vec![txid]);
+    }
+
+    /// Canceled while it waits, it says so, again at every call; while it
+    /// leaves, the refusal says it is leaving; once sent, the refusal names
+    /// its transaction. An unknown or unreadable identifier is refused.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_held_payment_is_canceled_while_it_waits_never_once_it_leaves() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let to = Wallet::from_seed([0x37; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        fill_pool(&c, 8, 23_000);
+        let cancel = |id: &crate::held::HeldId| {
+            call(
+                &c,
+                "cancelheldpayment",
+                &format!(r#"{{"id":"{}"}}"#, crate::held::id_hex(id)),
+            )
+        };
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+        for _ in 0..2 {
+            let r = cancel(&id);
+            let answer = r.get("result").unwrap_or_else(|| panic!("{}", r.encode()));
+            assert_eq!(
+                answer.get("state").and_then(|v| v.as_str()),
+                Some("canceled")
+            );
+        }
+        assert!(listed(&c, &id).unwrap().get("finished_at").is_some());
+        assert_eq!(units_of(&call_ok(&c, "getbalance", "{}"), "held"), 0);
+        c.node.with_mempool(|m| *m = crate::mempool::Mempool::new());
+        tick(&c);
+        assert_eq!(state_of(&c, &id), "canceled", "a canceled payment left");
+        assert_eq!(c.node.mempool_len(), 0);
+
+        // Leaving: stopped after it is written as leaving, as a crash would.
+        let leaving = held_id(&hold(&c, &to, 100_000, 20_000, 2));
+        c.held
+            .on_step(Box::new(|step, _| step == crate::held::Step::Departing));
+        tick(&c);
+        assert_eq!(state_of(&c, &leaving), "departing");
+        let r = cancel(&leaving);
+        assert!(
+            error_text(&r).contains("leaving right now"),
+            "{}",
+            r.encode()
+        );
+        c.held.on_step(Box::new(|_, _| false));
+        tick(&c);
+        let crate::held::HeldState::Sent { txid, .. } = record(&c, &leaving).state else {
+            panic!("not sent")
+        };
+        let r = cancel(&leaving);
+        assert!(
+            error_text(&r).contains("already left") && error_text(&r).contains(&txid.to_hex()),
+            "{}",
+            r.encode()
+        );
+        let r = call(
+            &c,
+            "cancelheldpayment",
+            &format!(r#"{{"id":"{}"}}"#, "ab".repeat(16)),
+        );
+        assert_eq!(
+            r.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_i64()),
+            Some(ERR_NOT_FOUND)
+        );
+        let r = call(&c, "cancelheldpayment", r#"{"id":"xyz"}"#);
+        assert_eq!(
+            r.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|v| v.as_i64()),
+            Some(ERR_PARAMS)
+        );
+    }
+
+    /// 24 hours after it was held, a payment that could not leave is
+    /// expired, never extended: nothing was sent or debited, it no longer
+    /// leaves when the pool empties, and 48 hours later it is gone.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_held_payment_expires_after_24_hours_and_is_never_extended() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let to = Wallet::from_seed([0x38; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let t0 = 2_000_000_000;
+        c.held.set_clock(t0);
+        fill_pool(&c, 8, 23_000);
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+        let marks = wallet_marks(&c);
+        let deadline = t0 + crate::held::HOLD_SECONDS;
+        c.held.set_clock(deadline - 1);
+        tick(&c);
+        let p = listed(&c, &id).unwrap();
+        assert_eq!(p.get("state").and_then(|v| v.as_str()), Some("waiting"));
+        assert_eq!(p.get("seconds_left").and_then(|v| v.as_u64()), Some(1));
+        c.held.set_clock(deadline);
+        tick(&c);
+        let p = listed(&c, &id).unwrap();
+        assert_eq!(p.get("state").and_then(|v| v.as_str()), Some("expired"));
+        assert_eq!(
+            p.get("finished_at").and_then(|v| v.as_u64()),
+            Some(deadline)
+        );
+        assert_eq!(p.get("seconds_left").and_then(|v| v.as_u64()), Some(0));
+        assert_eq!(units_of(&call_ok(&c, "getbalance", "{}"), "held"), 0);
+        assert_eq!(wallet_marks(&c), marks);
+        let r = call_ok(
+            &c,
+            "cancelheldpayment",
+            &format!(r#"{{"id":"{}"}}"#, crate::held::id_hex(&id)),
+        );
+        assert_eq!(r.get("state").and_then(|v| v.as_str()), Some("expired"));
+        c.node.with_mempool(|m| *m = crate::mempool::Mempool::new());
+        tick(&c);
+        assert_eq!(state_of(&c, &id), "expired");
+        assert_eq!(c.node.mempool_len(), 0, "an expired payment left");
+        c.held
+            .set_clock(deadline + crate::held::KEEP_FINISHED_SECONDS);
+        tick(&c);
+        assert!(listed(&c, &id).is_none(), "kept past 48 hours");
+    }
+
+    /// A crash once the payment is written as leaving, before its
+    /// transaction reached the pool: after the restart, the same
+    /// transaction is offered, and no other is ever built.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_crash_after_leaving_was_written_offers_the_same_transaction() {
+        let folder = HeldFolder::new("crash-departing");
+        let c = RpcContext {
+            held: folder.open(),
+            ..context_with_coins(crate::sig::SchemeId::MlDsa87, 3)
+        };
+        let mut other = Wallet::from_seed([0x39; 32], NETWORK);
+        let to_address = other.new_address();
+        let to = to_address.to_string_bech32();
+        let start = c.node.height();
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+        c.held
+            .on_step(Box::new(|step, _| step == crate::held::Step::Departing));
+        tick(&c);
+        let crate::held::HeldState::Departing { tx, .. } = folder.open().get(&id).unwrap().state
+        else {
+            panic!("not written as leaving")
+        };
+        assert_eq!(c.node.mempool_len(), 0, "offered before the crash");
+        // While it is leaving, its coins are spent by nothing else.
+        let coins: Vec<crate::tx::OutPoint> = tx.inputs.iter().map(|i| i.prev_out).collect();
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":120000}}"#),
+        );
+        assert!(
+            inputs_of(&r).iter().all(|i| coins
+                .iter()
+                .all(|o| *i != format!("{}:{}", o.txid.to_hex(), o.index))),
+            "a send took the coin of a payment leaving"
+        );
+        let sent_by_hand =
+            Hash256::from_hex(r.get("txid").and_then(|v| v.as_str()).unwrap()).unwrap();
+        // The restart.
+        let c = RpcContext {
+            held: folder.open(),
+            ..c
+        };
+        let marks = wallet_marks(&c);
+        tick(&c);
+        let p = record(&c, &id);
+        assert_eq!(
+            p.state,
+            crate::held::HeldState::Sent {
+                txid: tx.txid(),
+                at: p.state.finished_at().unwrap()
+            }
+        );
+        assert_eq!(wallet_marks(&c), marks, "another transaction was prepared");
+        let mut found = paying(&c, &to_address, start);
+        found.sort();
+        let mut want = vec![tx.txid(), sent_by_hand];
+        want.sort();
+        assert_eq!(found, want);
+        assert_eq!(
+            folder.open().get(&id).unwrap().state,
+            p.state,
+            "not written"
+        );
+    }
+
+    /// A crash once the pool took the transaction, before the payment was
+    /// written as sent: after the restart it is found, in the pool or in a
+    /// block, and written as sent; nothing is sent again.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_crash_after_the_pool_took_it_is_found_and_never_sent_again() {
+        for mined in [false, true] {
+            let folder = HeldFolder::new(&format!("crash-accepted-{mined}"));
+            let c = RpcContext {
+                held: folder.open(),
+                ..context_with_coins(crate::sig::SchemeId::MlDsa87, 3)
+            };
+            let mut other = Wallet::from_seed([0x3a; 32], NETWORK);
+            let to_address = other.new_address();
+            let to = to_address.to_string_bech32();
+            let start = c.node.height();
+            let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+            c.held
+                .on_step(Box::new(|step, _| step == crate::held::Step::Accepted));
+            tick(&c);
+            let crate::held::HeldState::Departing { tx, .. } =
+                folder.open().get(&id).unwrap().state
+            else {
+                panic!("not written as leaving")
+            };
+            assert!(c.node.with_mempool(|m| m.contains(&tx.txid())));
+            if mined {
+                assert_eq!(mine_pending(&c), 1);
+                assert!(!c.node.with_mempool(|m| m.contains(&tx.txid())));
+            }
+            let c = RpcContext {
+                held: folder.open(),
+                ..c
+            };
+            let marks = wallet_marks(&c);
+            tick(&c);
+            let p = record(&c, &id);
+            let crate::held::HeldState::Sent { txid, .. } = p.state else {
+                panic!("not sent ({mined}): {:?}", p.state)
+            };
+            assert_eq!(txid, tx.txid());
+            assert_eq!(wallet_marks(&c), marks, "prepared again");
+            assert_eq!(paying(&c, &to_address, start), vec![txid], "mined: {mined}");
+            tick(&c);
+            assert_eq!(paying(&c, &to_address, start), vec![txid], "mined: {mined}");
+        }
+    }
+
+    /// A crash once signed, before anything was written: the transaction
+    /// existed nowhere else, the payment still waits, and leaves once.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_crash_after_signing_leaves_once_after_the_restart() {
+        let folder = HeldFolder::new("crash-signed");
+        let c = RpcContext {
+            held: folder.open(),
+            ..context_with_coins(crate::sig::SchemeId::MlDsa87, 3)
+        };
+        let mut other = Wallet::from_seed([0x3b; 32], NETWORK);
+        let to_address = other.new_address();
+        let to = to_address.to_string_bech32();
+        let start = c.node.height();
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+        c.held
+            .on_step(Box::new(|step, _| step == crate::held::Step::Signed));
+        tick(&c);
+        assert_eq!(
+            folder.open().get(&id).unwrap().state,
+            crate::held::HeldState::Waiting
+        );
+        assert_eq!(c.node.mempool_len(), 0);
+        let c = RpcContext {
+            held: folder.open(),
+            ..c
+        };
+        tick(&c);
+        tick(&c);
+        let crate::held::HeldState::Sent { txid, .. } = record(&c, &id).state else {
+            panic!("not sent")
+        };
+        assert_eq!(paying(&c, &to_address, start), vec![txid]);
+    }
+
+    /// A payment found leaving whose coin a different transaction spent: it
+    /// stays leaving, its transaction never replaced, until that spend is
+    /// buried six blocks deep; it then waits again, and leaves once.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_transaction_made_impossible_is_replaced_only_once_buried() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let mut other = Wallet::from_seed([0x3c; 32], NETWORK);
+        let to_address = other.new_address();
+        let to = to_address.to_string_bech32();
+        let start = c.node.height();
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+        c.held
+            .on_step(Box::new(|step, _| step == crate::held::Step::Departing));
+        tick(&c);
+        c.held.on_step(Box::new(|_, _| false));
+        let crate::held::HeldState::Departing { tx, .. } = record(&c, &id).state else {
+            panic!("not leaving")
+        };
+        // The same keys, in another program, spend its coin elsewhere.
+        let next = c.wallet.as_ref().unwrap().lock().unwrap().next_index();
+        let mut twin =
+            Wallet::from_seed_scheme([0x6b; 32], NETWORK, crate::sig::SchemeId::MlDsa87).unwrap();
+        twin.rescan(next);
+        let elsewhere = other.new_address();
+        let conflict = c.node.with_chain_and_mempool(|ch, m| {
+            let coin: Vec<_> = twin
+                .spendable(&ch.utxo, ch.height())
+                .into_iter()
+                .filter(|(o, _, _)| *o == tx.inputs[0].prev_out)
+                .collect();
+            assert_eq!(coin.len(), 1);
+            let p = twin
+                .prepare_spend_among(
+                    &coin,
+                    ch.height(),
+                    &[(elsewhere, Amount::from_units(1_000_000))],
+                    Amount::from_units(50_000),
+                    &|_| false,
+                    &[],
+                )
+                .unwrap();
+            let t = twin.sign_spend(&ch.utxo, p).unwrap();
+            m.accept_local(&t, &ch.utxo, NETWORK, ch.height()).unwrap()
+        });
+        let marks = wallet_marks(&c);
+        tick(&c);
+        assert_eq!(state_of(&c, &id), "departing", "pending conflict");
+        // Mined, then buried one block at a time: leaving until six deep.
+        assert_eq!(mine_pending(&c), 1);
+        for depth in 1..crate::held::CONFLICT_DEPTH {
+            tick(&c);
+            assert_eq!(state_of(&c, &id), "departing", "depth {depth}");
+            assert_eq!(wallet_marks(&c), marks, "depth {depth}: prepared again");
+            mine_pending(&c);
+        }
+        tick(&c);
+        assert_eq!(state_of(&c, &id), "waiting");
+        assert_eq!(units_of(&call_ok(&c, "getbalance", "{}"), "held"), 120_000);
+        tick(&c);
+        let crate::held::HeldState::Sent { txid, .. } = record(&c, &id).state else {
+            panic!("not sent")
+        };
+        assert_ne!(txid, tx.txid());
+        assert_eq!(paying(&c, &to_address, start), vec![txid], "paid twice");
+        let mined: Vec<Hash256> = c.node.with_chain(|ch| {
+            (start..=ch.height())
+                .filter_map(|h| ch.block_at(h))
+                .flat_map(|b| b.transactions.iter().map(|t| t.txid()).collect::<Vec<_>>())
+                .collect()
+        });
+        assert!(mined.contains(&conflict) && !mined.contains(&tx.txid()));
+    }
+
+    /// A cancellation, or another pass, that comes while a payment is being
+    /// signed wins: the signed transaction, never offered, goes nowhere, and
+    /// the payment is not sent twice.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn what_comes_while_a_payment_is_signed_wins_over_its_departure() {
+        use crate::held::{HeldState, Step};
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let mut other = Wallet::from_seed([0x3d; 32], NETWORK);
+        let to_address = other.new_address();
+        let to = to_address.to_string_bech32();
+        let start = c.node.height();
+        // A clock of its own: the dates written by hand below are not taken
+        // for 48 hours old.
+        c.held.set_clock(5);
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+        c.held.on_step(Box::new(move |step, held| {
+            if step == Step::Signed {
+                held.change(
+                    &id,
+                    |s| *s == HeldState::Waiting,
+                    HeldState::Canceled { at: 7 },
+                )
+                .unwrap();
+            }
+            false
+        }));
+        tick(&c);
+        assert_eq!(record(&c, &id).state, HeldState::Canceled { at: 7 });
+        assert_eq!(c.node.mempool_len(), 0, "offered after it was canceled");
+        // Another pass sent it meanwhile, with a transaction of its own.
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 2));
+        let theirs = Hash256([0x5e; 32]);
+        c.held.on_step(Box::new(move |step, held| {
+            if step == Step::Signed {
+                held.change(
+                    &id,
+                    |s| *s == HeldState::Waiting,
+                    HeldState::Sent {
+                        txid: theirs,
+                        at: 2,
+                    },
+                )
+                .unwrap();
+            }
+            false
+        }));
+        tick(&c);
+        assert_eq!(
+            record(&c, &id).state,
+            HeldState::Sent {
+                txid: theirs,
+                at: 2
+            }
+        );
+        assert!(paying(&c, &to_address, start).is_empty(), "sent twice");
+    }
+
+    /// Passes running at once, as the loop and a startup could: each held
+    /// payment leaves once, with one transaction.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn passes_at_once_send_each_held_payment_once() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 6);
+        let mut other = Wallet::from_seed([0x3e; 32], NETWORK);
+        let to_address = other.new_address();
+        let to = to_address.to_string_bech32();
+        let start = c.node.height();
+        let ids: Vec<crate::held::HeldId> = (1..=3)
+            .map(|k| held_id(&hold(&c, &to, 100_000 + u64::from(k), 20_000, k)))
+            .collect();
+        {
+            let _v = crate::shutdown::TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::thread::scope(|s| {
+                for _ in 0..3 {
+                    s.spawn(|| {
+                        for _ in 0..3 {
+                            c.held_tick();
+                        }
+                    });
+                }
+            });
+        }
+        let mut sent: Vec<Hash256> = ids
+            .iter()
+            .map(|id| match record(&c, id).state {
+                crate::held::HeldState::Sent { txid, .. } => txid,
+                s => panic!("not sent: {s:?}"),
+            })
+            .collect();
+        sent.sort();
+        let mut found = paying(&c, &to_address, start);
+        found.sort();
+        assert_eq!(found, sent, "a payment left twice");
+    }
+
+    /// While nothing is held, a send is what it was: it may spend all but
+    /// its fee, and answers the same fields. A finished payment sets
+    /// nothing aside.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn sends_are_unchanged_while_nothing_is_held() {
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 3);
+        let to = Wallet::from_seed([0x3f; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+        call_ok(
+            &c,
+            "cancelheldpayment",
+            &format!(r#"{{"id":"{}"}}"#, crate::held::id_hex(&id)),
+        );
+        let spendable = units_of(&call_ok(&c, "getbalance", "{}"), "spendable");
+        let r = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":{}}}"#, spendable - 50_000),
+        );
+        assert_eq!(
+            keys(&r),
+            vec![
+                "fee",
+                "may_wait",
+                "priority",
+                "rate_per_kilo_weight",
+                "transaction",
+                "txid"
+            ]
+        );
+    }
+
+    /// A channel opening, too, leaves what held payments set aside.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_channel_opening_leaves_what_is_set_aside() {
+        use crate::channel::manager::{ChannelManager, Hooks};
+        let dir = std::env::temp_dir().join(format!("q21-rpc-held-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hooks = Hooks {
+            splice: Box::new(|_, _, _, _, _| Err("no splices here".into())),
+            fund: Box::new(|_, _| Err("no".into())),
+            broadcast: Box::new(|_| Ok(())),
+            sweep_address: Box::new(|| crate::hash::Hash256::ZERO),
+            payout_address: Box::new(|| crate::hash::Hash256::ZERO),
+            reserve: Box::new(|_, _| {}),
+        };
+        let mgr = Arc::new(ChannelManager::new(
+            NETWORK,
+            10,
+            [0x6bu8; 32],
+            dir.clone(),
+            12,
+            2,
+            hooks,
+        ));
+        mgr.set_outbound(Box::new(|_, _| true));
+        mgr.on_session(1, &"ee".repeat(32), "", [0x50; 32]);
+        let mut c = context_with_funds();
+        c.channels = Some(mgr.clone());
+        let to = Wallet::from_seed([0x40; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let spendable = units_of(&call_ok(&c, "getbalance", "{}"), "spendable");
+        held_id(&hold(&c, &to, 100_000, 30_000, 1));
+        let capacity = spendable - CHANNEL_FUND_FEE;
+        let r = call(
+            &c,
+            "channelopen",
+            &format!(r#"{{"peer":1,"capacity":{capacity}}}"#),
+        );
+        assert!(
+            error_text(&r).contains("set aside for payments waiting to leave"),
+            "{}",
+            r.encode()
+        );
+        assert_eq!(mgr.pending_opens(), (0, 0));
+        call_ok(
+            &c,
+            "channelopen",
+            &format!(
+                r#"{{"peer":1,"capacity":{}}}"#,
+                crate::channel::MIN_CAPACITY
+            ),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

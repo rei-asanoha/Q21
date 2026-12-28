@@ -330,6 +330,7 @@ mod bench {
             tor: None,
             channels: None,
             backup_checks: BackupChecks::default(),
+            held: Default::default(),
             index: Some(index.clone()),
             mining: None,
             node: node.clone(),

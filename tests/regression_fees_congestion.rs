@@ -297,6 +297,7 @@ fn a_payment_left_out_by_a_congested_network_is_sped_up_by_its_change() {
         tor: None,
         channels: None,
         backup_checks: Default::default(),
+        held: Default::default(),
         index: None,
         mining: None,
         node: wallet_node.clone(),

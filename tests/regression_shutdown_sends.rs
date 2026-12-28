@@ -47,6 +47,7 @@ fn funded() -> Arc<RpcContext> {
         #[cfg(feature = "mldsa")]
         channels: None,
         backup_checks: Default::default(),
+        held: Default::default(),
         index: None,
         mining: None,
         node: Arc::new(Node::new(NETWORK, c)),

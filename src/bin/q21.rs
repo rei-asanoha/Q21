@@ -6449,10 +6449,29 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             #[cfg(feature = "mldsa")]
             channels: channel_manager,
             backup_checks: Default::default(),
+            // The payments the holder asked to hold until the network lets
+            // them in, read back from their file: only where the wallet
+            // methods are served, the only place they can be held.
+            held: if rpc_wallet && !wallet_less {
+                q21_core::held::HeldPayments::open(datadir)
+            } else {
+                Default::default()
+            },
         };
         // From here on, every call is served by the node itself.
         let _ = rpc_ready.set(ctx);
     }
+    // --- Held payments get their chance to leave (see `q21_core::held`):
+    // once now, the wallet's own pending payments being back in the pool, so
+    // that one found leaving after a crash is recognized before anything
+    // else; then about every fifteen seconds, and at once when the tip moves.
+    const HELD_TICK_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+    const HELD_TICK_SOONEST: std::time::Duration = std::time::Duration::from_secs(1);
+    if let Some(ctx) = rpc_ready.get() {
+        ctx.held_tick();
+    }
+    let mut last_held_tick = std::time::Instant::now();
+    let mut held_tip = node.with_chain(|c| c.tip_id());
 
     // --- A second launch of the wallet opens this page again (see
     // `start_reopen_watcher`). Only `wallet` starts the watcher: for any
@@ -6694,6 +6713,18 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
         if tip_now != recorded_tip {
             write_active_tip(datadir, &tip_now);
             recorded_tip = tip_now;
+        }
+        // A new tip at most once a second: during a synchronization it moves
+        // at every turn of this loop.
+        let since_held_tick = last_held_tick.elapsed();
+        if (tip_now != held_tip && since_held_tick >= HELD_TICK_SOONEST)
+            || since_held_tick >= HELD_TICK_EVERY
+        {
+            held_tip = tip_now;
+            last_held_tick = std::time::Instant::now();
+            if let Some(ctx) = rpc_ready.get() {
+                ctx.held_tick();
+            }
         }
         // Tried again at every round until it reaches the disk: a node
         // bound must not start again as one catching up.

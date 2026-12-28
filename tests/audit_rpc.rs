@@ -63,6 +63,7 @@ fn server(with_wallet: bool, token: Option<&str>) -> ServerHandle {
         #[cfg(feature = "mldsa")]
         channels: None,
         backup_checks: Default::default(),
+        held: Default::default(),
         node,
         wallet: if with_wallet {
             Some(Arc::new(Mutex::new(Wallet::from_seed([7u8; 32], NETWORK))))
@@ -183,6 +184,7 @@ fn server_and_node() -> (ServerHandle, Arc<Node>) {
         #[cfg(feature = "mldsa")]
         channels: None,
         backup_checks: Default::default(),
+        held: Default::default(),
     };
     let h = http::serve("127.0.0.1:0", None, move |req| router(&ctx, req)).expect("server startup");
     (h, node)
