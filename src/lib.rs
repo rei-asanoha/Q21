@@ -57,6 +57,7 @@ pub mod emission;
 pub mod explorer;
 pub mod fast_sync;
 pub mod hash;
+pub mod held;
 pub mod http;
 pub mod index;
 pub mod json;
