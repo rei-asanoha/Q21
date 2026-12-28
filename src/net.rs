@@ -9404,6 +9404,10 @@ mod tests {
             wait_until(|| rx.partial_at().is_some(), 5),
             "part of the frame read"
         );
+        // The read loop stamps the partial frame first and names its body
+        // just after, or at a later read when the first bytes were too few:
+        // a busy machine (a Windows runner) looked in between.
+        assert!(wait_until(|| rx.body().is_some(), 5), "no body named");
         assert_eq!(
             rx.body().map(|b| b.0),
             Some(block.header.block_id()),
