@@ -8354,15 +8354,14 @@ impl RpcContext {
             let now = self.held.now();
             match &p.state {
                 HeldState::Waiting if now >= p.deadline => {
-                    if self
-                        .held
-                        .change(
-                            &id,
-                            |s| *s == HeldState::Waiting,
-                            HeldState::Expired { at: now },
-                        )
-                        .is_ok()
-                    {
+                    // Not in the arm's guard: were the change refused, the
+                    // next arm would let the payment leave past its deadline.
+                    let expired = self.held.change(
+                        &id,
+                        |s| *s == HeldState::Waiting,
+                        HeldState::Expired { at: now },
+                    );
+                    if expired.is_ok() {
                         println!(
                             "  held payment {}: not sent within 24 hours, expired: nothing \
                              was sent or debited",
