@@ -85,6 +85,10 @@ pub const FILE_NAME: &str = "held-payments.dat";
 /// Unreadable files kept aside: past it, the oldest gives way.
 const UNREAD_MAX: u32 = 8;
 
+/// How long a file set aside is still said to the page at the next starts:
+/// a week.
+pub const UNREAD_SAID_SECONDS: u64 = 7 * 86_400;
+
 /// Frozen format magic of `held-payments.dat` (binary file format), not a
 /// word to translate.
 const MAGIC: &[u8; 8] = b"Q21HELDP";
@@ -500,6 +504,24 @@ fn set_aside_file(path: &Path) -> std::io::Result<PathBuf> {
     Ok(to)
 }
 
+/// The name of the most recent file set aside beside `path` in the last
+/// [`UNREAD_SAID_SECONDS`], if any.
+fn recent_unread(path: &Path) -> Option<String> {
+    let now = std::time::SystemTime::now();
+    (1..=UNREAD_MAX)
+        .filter_map(|n| {
+            let mut p = path.as_os_str().to_owned();
+            p.push(format!(".unread-{n}"));
+            let p = PathBuf::from(p);
+            let modified = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
+            // A date in the future counts as now.
+            let age = now.duration_since(modified).map_or(0, |d| d.as_secs());
+            (age < UNREAD_SAID_SECONDS).then_some((modified, p))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .and_then(|(_, p)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+}
+
 /// The folder's own entries on disk: a file renamed in it. Nothing to do on
 /// Windows.
 fn sync_folder(path: &Path) {
@@ -617,6 +639,17 @@ impl HeldPayments {
                         );
                     }
                 },
+            }
+        }
+        // A file set aside at an earlier start is still said, for a week:
+        // the next start no longer finds the file it could not read, and the
+        // page said nothing any more (second review of 0.6.7).
+        if inner.problem.is_none() {
+            if let Some(kept) = recent_unread(&path) {
+                inner.problem = Some(format!(
+                    "The file of held payments could not be read at an earlier start: it is \
+                     kept as {kept}, and the payments it held will not leave."
+                ));
             }
         }
         HeldPayments {
@@ -1125,6 +1158,30 @@ mod tests {
         ));
         assert!(held.list().is_empty());
         assert!(d.open().store_problem().is_none(), "all is well");
+    }
+
+    /// A file set aside is still said at the next starts, for a week, naming
+    /// it; then no more.
+    #[test]
+    fn a_file_set_aside_is_said_again_at_the_next_start() {
+        let d = Folder::new("said");
+        std::fs::write(d.file(), b"not a file of held payments, long enough").unwrap();
+        let first = d.open().store_problem().expect("said");
+        assert!(first.contains(&format!("{FILE_NAME}.unread-1")), "{first}");
+        // The next start finds no file: still said.
+        let again = d.open().store_problem().expect("said again");
+        assert!(again.contains(&format!("{FILE_NAME}.unread-1")), "{again}");
+        // A week later, no more.
+        let old = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(UNREAD_SAID_SECONDS + 60))
+            .expect("a clock past 1970");
+        std::fs::File::options()
+            .write(true)
+            .open(d.aside(1))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(d.open().store_problem().is_none());
     }
 
     /// Identifiers: 32 hexadecimal characters for a payment, 16 to 64 for a

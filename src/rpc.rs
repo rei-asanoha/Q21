@@ -8382,7 +8382,9 @@ impl RpcContext {
                     }
                     self.held_leave(&mut g, &p, tip);
                 }
-                HeldState::Departing { tx, height } => self.held_recover(&p, tx, *height, now),
+                HeldState::Departing { tx, height } => {
+                    self.held_recover(&p, tx, *height, now, open)
+                }
                 _ => {}
             }
         }
@@ -8611,7 +8613,19 @@ impl RpcContext {
     /// that last case, after its leaving could not be written for ten
     /// minutes while it sat in the pool and a rebroadcast went out, may a
     /// peer still hold it; its coins then still cannot be spent twice.
-    fn held_recover(&self, p: &crate::held::HeldPayment, tx: &Transaction, height: u64, now: u64) {
+    ///
+    /// Expired only while the node follows the network, `follows` (see
+    /// [`held_may_leave`]): behind it, the block that confirms the
+    /// transaction may not be downloaded yet, and the reading of the blocks
+    /// stops at the local tip (second review of 0.6.7). It waits meanwhile.
+    fn held_recover(
+        &self,
+        p: &crate::held::HeldPayment,
+        tx: &Transaction,
+        height: u64,
+        now: u64,
+        follows: bool,
+    ) {
         use crate::held::HeldState;
         let txid = tx.txid();
         let leaving = |s: &HeldState| matches!(s, HeldState::Departing { .. });
@@ -8622,21 +8636,22 @@ impl RpcContext {
             }
             match self.held_scan(&p.id, tx, height) {
                 Found::Confirmed => self.held_sent(&p.id, txid, now, false),
-                Found::Impossible | Found::Nothing { complete: true } => {
-                    if self
-                        .held
-                        .change(&p.id, leaving, HeldState::Expired { at: now })
-                        .is_ok()
-                    {
-                        println!(
-                            "  held payment {}: not sent within 24 hours, expired: its \
-                             transaction was never relayed, nothing was sent or debited",
-                            short_id(&p.id)
-                        );
-                    }
+                Found::Impossible | Found::Nothing { complete: true }
+                    if follows
+                        && self
+                            .held
+                            .change(&p.id, leaving, HeldState::Expired { at: now })
+                            .is_ok() =>
+                {
+                    println!(
+                        "  held payment {}: not sent within 24 hours, expired: its \
+                         transaction was never relayed, nothing was sent or debited",
+                        short_id(&p.id)
+                    );
                 }
-                // Blocks left to read, or not on disk: the next pass.
-                Found::Nothing { complete: false } => {}
+                // Blocks left to read, or not on disk, or the node behind the
+                // network: the next pass.
+                _ => {}
             }
             return;
         }
@@ -9062,23 +9077,52 @@ pub const HELD_SCAN_PER_PASS: u64 = 500;
 pub const HELD_SCAN_BELOW: u64 = 6;
 
 /// Seconds a peer must have been connected, without a break, before a
-/// waiting held payment leaves (see [`held_may_leave`]).
-pub const HELD_PEER_SECONDS: u64 = 60;
+/// waiting held payment leaves, on testnet and mainnet (see
+/// [`held_may_leave`]): twelve minutes, the time a full pool takes to reach
+/// a node that just connected.
+///
+/// A peer offers its pool at the handshake only to a node caught up, and
+/// otherwise [`crate::net::MEMPOOL_OFFER_DELAY`] (60 seconds) later; the
+/// transactions offered are then pulled within the peer's budget,
+/// [`crate::net::TX_BUCKET_MAX`] (512) at once, then
+/// [`crate::net::TX_RATE_PER_SEC`] (16) a second. A full pool of 64 MiB holds
+/// about 9,100 transactions: (9,100 - 512) / 16, about 540 seconds, plus the
+/// 60 of the offer, about ten minutes; two more for margin. Until then the
+/// local pool answers the relay floor for the entry price
+/// ([`crate::mempool::Mempool::entry_fee_rate`]), and a payment signed at
+/// that rate is written as sent, then refused by the network (second
+/// review of 0.6.7).
+pub const HELD_PEER_SECONDS: u64 = 720;
 
-/// Whether a waiting held payment may leave now (review I1): a peer has been
-/// connected for [`HELD_PEER_SECONDS`] at least, `connected_for` seconds,
-/// and none announces a longer chain.
+/// The same on regtest: a minute, so that a laboratory of a few machines,
+/// whose pools hold little, stays practical.
+pub const HELD_PEER_SECONDS_REGTEST: u64 = 60;
+
+/// [`HELD_PEER_SECONDS`], or [`HELD_PEER_SECONDS_REGTEST`] on regtest.
+fn held_peer_seconds(network: Network) -> u64 {
+    if network == Network::Regtest {
+        HELD_PEER_SECONDS_REGTEST
+    } else {
+        HELD_PEER_SECONDS
+    }
+}
+
+/// Whether the node follows the network (review I1): a peer has been
+/// connected without a break for [`held_peer_seconds`], `connected_for`
+/// seconds, and none announces a longer chain. A waiting held payment
+/// leaves only then, and a payment found leaving past its deadline is
+/// expired only then.
 ///
 /// # The defect this closes
 ///
 /// The first pass runs at startup, before any peer is connected or any
 /// block received: the node's own pool was empty, the payment was signed at
 /// the rate of a quiet network, could no longer be canceled, and the full
-/// network refused it. A payment found leaving is still taken care of at
-/// once: its transaction exists already.
+/// network refused it. A payment found leaving is still offered again at
+/// once before its deadline: its transaction exists already.
 ///
 /// On regtest, a node alone may let it leave: a laboratory of one machine
-/// has no network to wait for. With peers, regtest waits like the others.
+/// has no network to wait for. With peers, regtest waits too, a minute.
 fn held_may_leave(
     network: Network,
     peers: usize,
@@ -9088,7 +9132,7 @@ fn held_may_leave(
     if peers == 0 {
         return network == Network::Regtest;
     }
-    !behind && connected_for.is_some_and(|s| s >= HELD_PEER_SECONDS)
+    !behind && connected_for.is_some_and(|s| s >= held_peer_seconds(network))
 }
 
 /// What the blocks say of the transaction of a payment found leaving.
@@ -16552,16 +16596,24 @@ mod tests {
     /// Review I1: who may let a waiting payment leave.
     #[test]
     fn a_waiting_payment_leaves_only_once_the_node_follows_the_network() {
-        let s = HELD_PEER_SECONDS;
+        // Twelve minutes on testnet and mainnet, the time a full pool takes
+        // to arrive (second review of 0.6.7); a minute on regtest.
+        assert_eq!(HELD_PEER_SECONDS, 720);
+        assert_eq!(HELD_PEER_SECONDS_REGTEST, 60);
+        let (s, r) = (HELD_PEER_SECONDS, HELD_PEER_SECONDS_REGTEST);
         for (network, peers, behind, since, open) in [
             (Network::Testnet, 0, false, None, false),
             (Network::Mainnet, 0, false, None, false),
             (Network::Regtest, 0, false, None, true),
+            (Network::Testnet, 2, false, Some(r), false),
             (Network::Testnet, 2, false, Some(s - 1), false),
             (Network::Testnet, 2, false, Some(s), true),
+            (Network::Mainnet, 3, false, Some(s - 1), false),
+            (Network::Mainnet, 3, false, Some(s), true),
             (Network::Testnet, 2, true, Some(s * 10), false),
             (Network::Regtest, 1, false, Some(5), false),
-            (Network::Regtest, 1, false, Some(s), true),
+            (Network::Regtest, 1, false, Some(r), true),
+            (Network::Regtest, 1, true, Some(s), false),
             (Network::Testnet, 1, false, None, false),
         ] {
             assert_eq!(
@@ -16597,11 +16649,11 @@ mod tests {
         tick(&c);
         assert_eq!(state_of(&c, &leaving), "sent", "recovery waited");
         assert_eq!(state_of(&c, &id), "waiting");
-        c.held.set_clock(t0 + HELD_PEER_SECONDS);
+        c.held.set_clock(t0 + HELD_PEER_SECONDS_REGTEST);
         tick(&c);
         assert_eq!(state_of(&c, &id), "waiting", "left before a minute");
         c.held.set_peers(1, true);
-        c.held.set_clock(t0 + 1 + HELD_PEER_SECONDS);
+        c.held.set_clock(t0 + 1 + HELD_PEER_SECONDS_REGTEST);
         tick(&c);
         assert_eq!(state_of(&c, &id), "waiting", "left while behind");
         c.held.set_peers(1, false);
@@ -16665,6 +16717,43 @@ mod tests {
         tick(&c);
         assert_eq!(state_of(&c, &mined), "sent");
         assert!(!paying(&c, &to_address, start).contains(&tx.txid()));
+    }
+
+    /// Second review: past its deadline, a payment found leaving and found
+    /// nowhere is expired only while the node follows the network; behind
+    /// it, the block that confirms it may not be downloaded yet, and it
+    /// waits.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_leaving_payment_is_expired_only_while_the_node_follows_the_network() {
+        let c = context_with_coins(SchemeId::MlDsa87, 3);
+        let to = Wallet::from_seed([0x4b; 32], NETWORK)
+            .new_address()
+            .to_string_bech32();
+        let t0 = 2_000_000_000;
+        c.held.set_clock(t0);
+        let id = held_id(&hold(&c, &to, 100_000, 20_000, 1));
+        c.held
+            .on_step(Box::new(|step, _| step == crate::held::Step::Departing));
+        tick(&c);
+        c.held.on_step(Box::new(|_, _| false));
+        assert_eq!(state_of(&c, &id), "departing");
+        let deadline = t0 + crate::held::HOLD_SECONDS;
+        // A peer announces a longer chain: behind, it waits.
+        c.held.set_peers(1, true);
+        c.held.set_clock(deadline);
+        tick(&c);
+        assert_eq!(state_of(&c, &id), "departing", "expired while behind");
+        // Caught up, but the peer just came: it waits.
+        c.held.set_peers(1, false);
+        c.held.set_clock(deadline + 1);
+        tick(&c);
+        assert_eq!(state_of(&c, &id), "departing", "expired too soon");
+        // Followed long enough: expired, never offered.
+        c.held.set_clock(deadline + HELD_PEER_SECONDS_REGTEST);
+        tick(&c);
+        assert_eq!(state_of(&c, &id), "expired");
+        assert_eq!(c.node.mempool_len(), 0);
     }
 
     /// Review I3: a block that replaced, in a reorganization, one the
