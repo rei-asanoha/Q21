@@ -3453,11 +3453,15 @@ function matchesFilter(m){
   return String(m.kind) === activityFilter;
 }
 
-async function loadActivity(){
-  // Two overlapping rounds would read the chain twice for nothing, and the
-  // second would overwrite the first on arrival.
-  if (activityLoading) return;
+let activityRound = 0;
+
+async function loadActivity(chosen){
+  // Two overlapping refreshes would read the chain twice for nothing. A
+  // filter just clicked does not wait for the round before it: each round is
+  // numbered, and only the newest one is shown.
+  if (activityLoading && !chosen) return;
   activityLoading = true;
+  const round = ++activityRound;
   const tbody = document.getElementById("movements");
   const zone = document.getElementById("activity-note");
   const below = document.getElementById("columns-note");
@@ -3468,6 +3472,7 @@ async function loadActivity(){
       call("listtransactions", activityQuery()),
       call("getinfo")
     ]);
+    if (round !== activityRound) return;
     const maturity = Number(chainInfo.coinbase_maturity) || 200;
     // A truncated history that does not say so suggests missing funds. The
     // node says how far it looked; we repeat it.
@@ -3553,11 +3558,12 @@ async function loadActivity(){
       </tr>`;
     }).join("");
   }catch(e){
+    if (round !== activityRound) return;
     zone.innerHTML = `<div class="warn"><h3>History unavailable</h3><p>${esc(e.message)}</p></div>`;
     tbody.innerHTML = "";
     below.innerHTML = "";
   }finally{
-    activityLoading = false;
+    if (round === activityRound) activityLoading = false;
   }
 }
 
@@ -3624,8 +3630,8 @@ document.addEventListener("click", async (ev) => {
   }
 });
 
-// A single listener for the four buttons. The filter asks nothing new of the
-// node: it replays the display on what is already there, so it is instant.
+// A single listener for the four buttons. The node filters: the list of the
+// filter before leaves the screen at once, so that a click is always seen.
 document.getElementById("activity-filters").addEventListener("click", ev => {
   const b = ev.target.closest("button[data-filter]");
   if (!b) return;
@@ -3634,12 +3640,15 @@ document.getElementById("activity-filters").addEventListener("click", ev => {
   for (const other of document.querySelectorAll("#activity-filters button")){
     other.classList.toggle("active", other === b);
   }
-  loadActivity();
+  document.getElementById("movements").innerHTML = `<tr><td colspan="7">Loading…</td></tr>`;
+  document.getElementById("columns-note").innerHTML = "";
+  document.getElementById("activity-more-zone").hidden = true;
+  loadActivity(true);
 });
 
 document.getElementById("activity-more-button").addEventListener("click", () => {
   activityLimit = Math.min(activityLimit + ACTIVITY_STEP, ACTIVITY_MAX);
-  loadActivity();
+  loadActivity(true);
 });
 
 // As long as the screen is visible, it keeps itself up to date. Hidden, it
@@ -5923,6 +5932,10 @@ document.getElementById("s-kinds").addEventListener("click", ev => {
   const b = ev.target.closest("button[data-k]");
   if (!b) return;
   setSimpleKind(b.dataset.k);
+  // The list of the filter before leaves the screen at once.
+  sHistory = null;
+  document.getElementById("s-history-list").innerHTML = html(`<p class="help">Loading…</p>`);
+  document.getElementById("s-more").hidden = true;
   simpleHistoryLoad(true);
 });
 
@@ -9385,7 +9398,7 @@ mod tests {
         );
         // Two overlapping rounds would read the chain twice for nothing.
         assert!(
-            PAGE.contains("if (activityLoading) return;"),
+            PAGE.contains("if (activityLoading && !chosen) return;"),
             "nothing prevents two simultaneous reads"
         );
         // The filter asks nothing new of the node: it replays the display.
@@ -12138,6 +12151,30 @@ console.log("no hidden character shown");
         assert!(PAGE.contains(
             r#"<div class="s-qr" id="s-qr" role="img" aria-label="QR code of your address"></div>"#
         ));
+    }
+
+    /// A filter clicked shows at once, on both screens: the list before it
+    /// leaves the screen, and the click is not dropped because a refresh is
+    /// on its way; the answer to the older question is not shown.
+    #[test]
+    fn a_filter_clicked_is_always_seen() {
+        let s = script();
+        let part = |from: &str| {
+            let f = &s[s.find(from).expect("the part")..];
+            f[..f.find("\n});").expect("its end")].to_string()
+        };
+        let simple = part(r#"document.getElementById("s-kinds").addEventListener("#);
+        let clear = simple.find("Loading…").expect("the list before is left");
+        assert!(clear < simple.find("simpleHistoryLoad(true)").unwrap());
+        let full = part(r#"document.getElementById("activity-filters").addEventListener("#);
+        let clear = full.find("Loading…").expect("the list before is left");
+        assert!(clear < full.find("loadActivity(true)").unwrap());
+        let load = &s[s.find("async function loadActivity(chosen){").unwrap()..];
+        assert!(load.contains("if (activityLoading && !chosen) return;"));
+        assert_eq!(
+            load.matches("if (round !== activityRound) return;").count(),
+            2
+        );
     }
 
     /// The History screen asks the node to filter, with one of four fixed

@@ -1393,7 +1393,7 @@ impl Chain {
     /// Evicts the oldest bodies as long as either bound is exceeded. Separate
     /// from [`Self::keep_body`] so that tests can set small bounds without
     /// building a gigabyte of blocks.
-    fn prune_bodies(&mut self, window: usize, budget: usize) {
+    pub(crate) fn prune_bodies(&mut self, window: usize, budget: usize) {
         let genesis = self.active.first().copied();
         // `len() > 1`: genesis, being protected, must not make the loop spin
         // idly if it alone exceeded the budget.

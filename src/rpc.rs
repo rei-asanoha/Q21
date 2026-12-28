@@ -6426,10 +6426,22 @@ impl RpcContext {
                 if i.is_empty() {
                     None
                 } else {
+                    // A reward is the first transaction of its block, and
+                    // nothing else is: the index tells the kinds apart, so
+                    // that "Sent" and "Received" open none of the blocks
+                    // where this wallet only earned a reward. A miner's
+                    // wallet read them all, for minutes (0.6.7).
+                    let of_kind = |rank: u32| match kind_filter.as_deref() {
+                        Some("mining") => rank == 0,
+                        Some(_) => rank != 0,
+                        None => true,
+                    };
                     let mut ours: Vec<u64> = g
                         .known_hashes()
                         .iter()
-                        .flat_map(|h| i.positions(h).iter().map(|p| p.height))
+                        .flat_map(|h| i.positions(h).iter())
+                        .filter(|p| of_kind(p.rank))
+                        .map(|p| p.height)
                         .collect();
                     ours.sort_unstable_by(|a, b| b.cmp(a));
                     ours.dedup();
@@ -6494,7 +6506,28 @@ impl RpcContext {
             (txs, spent)
         });
 
-        let (movements, since, height, all_resolved, missing_bodies) = self.node.with_chain(|c| {
+        // A row drafted from a block, before the coins it spent are known.
+        struct Draft {
+            txid: Hash256,
+            height: u64,
+            time: u64,
+            kind: &'static str,
+            received: u64,
+            coinbase: bool,
+            inputs: Vec<(Hash256, u32)>,
+            purpose: Option<&'static str>,
+        }
+        let (
+            mut movements,
+            drafts,
+            mut wanted,
+            mut seen_outputs,
+            since,
+            height,
+            network,
+            mut all_resolved,
+            mut missing_bodies,
+        ) = self.node.with_chain(|c| {
             let network = c.network;
             let height = c.height();
             // --- Which blocks to read, most recent first.
@@ -6600,16 +6633,6 @@ impl RpcContext {
             // coins - never the whole window when the first blocks suffice.
             // An unreadable block must not silently erase a payment either: its
             // height is counted, and the response announces it.
-            struct Draft {
-                txid: Hash256,
-                height: u64,
-                time: u64,
-                kind: &'static str,
-                received: u64,
-                coinbase: bool,
-                inputs: Vec<(Hash256, u32)>,
-                purpose: Option<&'static str>,
-            }
             let mut drafts: Vec<Draft> = Vec::new();
             let mut wanted: std::collections::HashSet<(Hash256, u32)> =
                 std::collections::HashSet::new();
@@ -6624,7 +6647,10 @@ impl RpcContext {
                     continue;
                 }
                 last = Some(h);
-                if drafts.len() >= room && wanted.is_empty() {
+                // With the index, the coins still wanted are placed below,
+                // each in its own block: reading on for them went back over
+                // the whole history of the wallet.
+                if drafts.len() >= room && (via_index || wanted.is_empty()) {
                     break;
                 }
                 let Some(b) = c.block_at(h) else {
@@ -6691,63 +6717,120 @@ impl RpcContext {
                 }
             }
 
-            for d in drafts {
-                let is_send = !d.inputs.is_empty();
-                let mut committed: u64 = 0;
-                let mut committed_complete = true;
-                for k in &d.inputs {
-                    match seen_outputs.get(k) {
-                        Some(m) => committed += m,
-                        None => committed_complete = false,
+            (
+                v,
+                drafts,
+                wanted,
+                seen_outputs,
+                since,
+                height,
+                network,
+                all_resolved,
+                missing_bodies,
+            )
+        });
+        // Nothing below asks the wallet anything: its other calls need not
+        // wait for these reads.
+        drop(g);
+
+        // --- The coins spent, each read in the block that made it.
+        //
+        // The index is asked with the chain lock released, and the chain is
+        // locked for one block at a time.
+        if let (Some(index), Some((indexed_up_to, _)), false) =
+            (&self.index, &indexed, wanted.is_empty())
+        {
+            let (mut at, unplaced): (Vec<u64>, bool) = {
+                let i = index
+                    .lock()
+                    .map_err(|_| rpc_error(ERR_REQUEST, "index unavailable"))?;
+                let at: Vec<Option<u64>> = wanted
+                    .iter()
+                    .map(|(txid, _)| i.position(txid).map(|p| p.height))
+                    .collect();
+                let unplaced = at.iter().any(|h| h.is_none());
+                (at.into_iter().flatten().collect(), unplaced)
+            };
+            // Blocks the index has not followed yet.
+            if unplaced {
+                at.extend((indexed_up_to + 1)..=height);
+            }
+            at.sort_unstable_by(|a, b| b.cmp(a));
+            at.dedup();
+            for h in at {
+                if wanted.is_empty() {
+                    break;
+                }
+                let Some(b) = self.node.with_chain(|c| c.block_at(h)) else {
+                    missing_bodies.push(h);
+                    continue;
+                };
+                for tx in &b.transactions {
+                    let id = tx.txid();
+                    for (i, o) in tx.outputs.iter().enumerate() {
+                        if wanted.remove(&(id, i as u32)) {
+                            seen_outputs.insert((id, i as u32), o.value.units());
+                        }
                     }
                 }
-                if is_send && !committed_complete {
-                    all_resolved = false;
-                }
-                // Gone out for good: what was committed, minus what came back
-                // as change.
-                let net_out = committed.saturating_sub(d.received);
-                let mut row = Json::obj()
-                    .set("txid", Json::str(d.txid.to_hex()))
-                    .set("height", Json::u64(d.height))
-                    .set("timestamp", Json::u64(d.time))
-                    .set("confirmations", Json::u64(height - d.height + 1))
-                    .set("kind", Json::str(d.kind))
-                    .set("received", amount_json(Amount::from_units(d.received)))
-                    .set(
-                        "mature",
-                        Json::Bool(
-                            !d.coinbase
-                                || height
-                                    >= d.height
-                                        + crate::consensus::coinbase_maturity_at(network, d.height),
-                        ),
-                    );
-                // The block at which a reward becomes spendable, under the
-                // rule it was created under: the page says the wait from it,
-                // not from a single constant that would overstate it for a
-                // reward created before the longer delay (0.6.0).
-                if d.coinbase {
-                    row = row.set(
-                        "mature_at",
-                        Json::u64(
-                            d.height + crate::consensus::coinbase_maturity_at(network, d.height),
-                        ),
-                    );
-                }
-                if is_send {
-                    row = row
-                        .set("committed", amount_json(Amount::from_units(committed)))
-                        .set("net_out", amount_json(Amount::from_units(net_out)))
-                        .set("amount_out_known", Json::Bool(committed_complete));
-                }
-                if let Some(p) = d.purpose {
-                    row = row.set("purpose", Json::str(p));
-                }
-                v.push(row.build());
             }
-            (v, since, height, all_resolved, missing_bodies)
-        });
+            missing_bodies.sort_unstable_by(|a, b| b.cmp(a));
+            missing_bodies.dedup();
+        }
+
+        for d in drafts {
+            let is_send = !d.inputs.is_empty();
+            let mut committed: u64 = 0;
+            let mut committed_complete = true;
+            for k in &d.inputs {
+                match seen_outputs.get(k) {
+                    Some(m) => committed += m,
+                    None => committed_complete = false,
+                }
+            }
+            if is_send && !committed_complete {
+                all_resolved = false;
+            }
+            // Gone out for good: what was committed, minus what came back
+            // as change.
+            let net_out = committed.saturating_sub(d.received);
+            let mut row = Json::obj()
+                .set("txid", Json::str(d.txid.to_hex()))
+                .set("height", Json::u64(d.height))
+                .set("timestamp", Json::u64(d.time))
+                .set("confirmations", Json::u64(height - d.height + 1))
+                .set("kind", Json::str(d.kind))
+                .set("received", amount_json(Amount::from_units(d.received)))
+                .set(
+                    "mature",
+                    Json::Bool(
+                        !d.coinbase
+                            || height
+                                >= d.height
+                                    + crate::consensus::coinbase_maturity_at(network, d.height),
+                    ),
+                );
+            // The block at which a reward becomes spendable, under the
+            // rule it was created under: the page says the wait from it,
+            // not from a single constant that would overstate it for a
+            // reward created before the longer delay (0.6.0).
+            if d.coinbase {
+                row = row.set(
+                    "mature_at",
+                    Json::u64(d.height + crate::consensus::coinbase_maturity_at(network, d.height)),
+                );
+            }
+            if is_send {
+                row = row
+                    .set("committed", amount_json(Amount::from_units(committed)))
+                    .set("net_out", amount_json(Amount::from_units(net_out)))
+                    .set("amount_out_known", Json::Bool(committed_complete));
+            }
+            if let Some(p) = d.purpose {
+                row = row.set("purpose", Json::str(p));
+            }
+            movements.push(row.build());
+        }
 
         let complete = since == 0 && missing_bodies.is_empty();
         let mut response = Json::obj()
@@ -14312,6 +14395,67 @@ mod tests {
         );
         let r = call(&c, "listtransactions", r#"{"kind":"gift"}"#);
         assert!(r.get("error").is_some(), "an unknown kind is refused");
+    }
+
+    /// A miner's wallet, indexed: "Sent" and "Received" open no block where
+    /// it only earned a reward, and the coins of a send are read in their own
+    /// blocks. Each filter used to read back over every block mined: minutes
+    /// after a long test, while the page showed the list of the filter before
+    /// (seen by the owner on the 0.6.6 wallet).
+    #[test]
+    fn a_filtered_history_opens_only_the_blocks_it_shows() {
+        use std::collections::HashMap;
+        struct Counted(HashMap<Hash256, Block>, std::sync::atomic::AtomicUsize);
+        impl crate::chain::BodySource for Counted {
+            fn body(&self, id: &Hash256) -> Option<Block> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.0.get(id).cloned()
+            }
+        }
+        let (c, txid) = context_send_then_mine(200, true);
+        // Every body but the last leaves the memory: each read is the source's.
+        let source = c.node.with_chain(|ch| {
+            let bodies: HashMap<Hash256, Block> = (0..=ch.height())
+                .map(|h| ch.block_at(h).unwrap())
+                .map(|b| (b.header.block_id(), b))
+                .collect();
+            let source = Arc::new(Counted(bodies, Default::default()));
+            ch.set_body_source(source.clone());
+            ch.prune_bodies(1, usize::MAX);
+            source
+        });
+        let reads = |kind: &str, limit: u64| {
+            source.1.store(0, std::sync::atomic::Ordering::SeqCst);
+            let r = call_ok(
+                &c,
+                "listtransactions",
+                &format!(r#"{{"limit":{limit},"kind":"{kind}"}}"#),
+            );
+            (rows(&r), source.1.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        let (sent, n) = reads("send", 20);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].get("txid").and_then(|v| v.as_str()),
+            Some(txid.as_str())
+        );
+        assert_eq!(sent[0].get("amount_out_known"), Some(&Json::Bool(true)));
+        assert!((1..=4).contains(&n), "{n} blocks read for one send");
+        let (received, n) = reads("receive", 20);
+        assert!(received.is_empty());
+        assert!(n <= 2, "{n} blocks read to find nothing received");
+        let (mined, n) = reads("mining", 20);
+        assert_eq!(mined.len(), 20);
+        assert!((19..=21).contains(&n), "{n} blocks read for 20 rewards");
+        // The last row asked for is the send: its coins are far below, and
+        // the blocks in between are left closed.
+        let (all, n) = reads("all", 202);
+        assert_eq!(
+            all[201].get("txid").and_then(|v| v.as_str()),
+            Some(txid.as_str())
+        );
+        assert_eq!(all[201].get("amount_out_known"), Some(&Json::Bool(true)));
+        assert!(n <= 206, "{n} blocks read for 202 rows");
     }
 
     /// The note says how the history was read: through the index, or by a
