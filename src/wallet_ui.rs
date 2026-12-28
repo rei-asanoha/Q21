@@ -4795,19 +4795,25 @@ function holdRefusal(h, m){
 // `o.opener`: where the focus goes back, when it is not the focused element;
 // `o.round`: the value of `holdRound` when the send began.
 async function holdOffer(o){
-  // The holder left the screen while the send was being checked: nothing
-  // opens over the screen they went to.
-  if (o.round !== undefined && o.round !== holdRound) return;
   const destinations = o.destinations.map(d => ({address: String(d.address), units: BigInt(d.units)}));
   let sum = 0n;
   for (const d of destinations) sum += d.units;
   const h = {destinations: destinations, sum: sum, priority: o.priority, out: o.out, mode: o.mode,
              title: o.title, kept: o.kept, opener: o.opener || document.activeElement};
+  // The holder left the screen while the send was being checked, or while
+  // its preview was on its way: no dialog opens over the screen they went
+  // to. The refusal is still written on the screen they left, as it was
+  // before this dialog existed: back there, they find why nothing left
+  // (second review of 0.6.7). A newer dialog already open keeps its place.
+  const stale = () => {
+    if (!hold) o.out.innerHTML = holdRefusal(h, String(o.refusal));
+  };
+  if (o.round !== undefined && o.round !== holdRound) return stale();
   const round = ++holdRound;
   try{
     // The only call before a yes: it writes nothing on the node.
     const r = await call("holdpayment", '{"preview":true,' + holdTarget(h) + '}');
-    if (round !== holdRound) return;
+    if (round !== holdRound) return stale();
     h.suggested = unitsOf(r.max_fee_suggested);
     // The sentence names the fixed 24 hours: a node announcing another time
     // limit is not offered with a sentence that would be false.
@@ -4820,8 +4826,8 @@ async function holdOffer(o){
         ({address: String(read[i].address), units: d.units}));
     }
   }catch(e){
-    // The holder has left the screen that asked: nothing is written there.
-    if (round !== holdRound) return;
+    // The holder has left the screen that asked: the first refusal stands.
+    if (round !== holdRound) return stale();
     // A node that does not know the method, or an answer this page cannot
     // read: the first refusal stands, as it did before this dialog existed.
     const m = (e instanceof TypeError || e instanceof SyntaxError || /unknown method/i.test(String(e.message)))
@@ -12480,21 +12486,36 @@ const CANCELED = "Payment canceled. Nothing was sent or debited.";
   let pending = offer();
   holdLeave();
   await pending;
-  check(el("hold-veil").hidden && hold === null && out.innerHTML === "", "a late preview opened the dialog over another screen: " + out.innerHTML);
+  check(el("hold-veil").hidden && hold === null, "a late preview opened the dialog over another screen");
+  check(out.innerHTML.includes("Payment not prepared") && out.innerHTML.includes("The network is busy right now") && out.innerHTML.includes("No funds have moved."), "a late preview lost the refusal: " + out.innerHTML);
   answers.holdpayment = () => { throw new Error("insufficient funds: 3 requested, 1 spendable"); };
   pending = offer();
   holdLeave();
   await pending;
-  check(out.innerHTML === "", "a late refusal was written on the screen left");
+  check(el("hold-veil").hidden && out.innerHTML.includes("The network is busy right now") && out.innerHTML.includes("No funds have moved."), "a late refusal lost the first one: " + out.innerHTML);
   answers.holdpayment = p => p.includes('"accept":true') ? accepted() : preview;
   // Leaving while the send itself was being checked: its ticket is stale.
   const ticket = holdRound;
   holdLeave();
   const asked = calls.length;
-  await offer({round: ticket});
+  await offer({round: ticket, title: "Payment rejected"});
   check(el("hold-veil").hidden && calls.length === asked, "a send begun on another screen opened the dialog");
+  check(out.innerHTML.includes("Payment rejected") && out.innerHTML.includes("The network is busy right now") && out.innerHTML.includes("No funds have moved."), "a send refused after leaving left nothing written: " + out.innerHTML);
+  // The full mode writes its own refusal card.
+  const fullOut = el("send-result");
+  fullOut.innerHTML = "";
+  const ticket2 = holdRound;
+  holdLeave();
+  await holdOffer({destinations: [{address: A, units: 100000n}], priority: "normal", out: fullOut, mode: "full",
+    refusal: FULL, title: "Payment rejected", kept: () => {}, round: ticket2});
+  check(el("hold-veil").hidden && fullOut.innerHTML.includes("Payment rejected") && fullOut.innerHTML.includes(FULL) && fullOut.innerHTML.includes("No funds have moved."), "full refusal after leaving: " + fullOut.innerHTML);
   await offer({round: holdRound});
   check(!el("hold-veil").hidden, "a current send does not open the dialog");
+  const under = out.innerHTML;
+  const late = holdOffer({destinations: [{address: A, units: 1n}], priority: "normal", out: out, mode: "simple",
+    refusal: FULL, title: "Payment rejected", kept: () => {}, round: ticket});
+  await late;
+  check(!el("hold-veil").hidden && out.innerHTML === under, "a stale send wrote under an open dialog");
   await fire("hold-no", "click");
   check(accepts().length === 0 && calls.every(c => c[1].startsWith('{"preview":true,')), "a call other than the preview: " + JSON.stringify(calls));
 
@@ -12817,9 +12838,17 @@ const CANCELED = "Payment canceled. Nothing was sent or debited.";
             leave.contains("holdRound++;"),
             "leaving does not drop a preview on its way"
         );
-        assert!(offer.contains("if (o.round !== undefined && o.round !== holdRound) return;"));
+        assert!(
+            offer.contains("if (o.round !== undefined && o.round !== holdRound) return stale();")
+        );
+        assert!(offer.contains("if (!hold) o.out.innerHTML = holdRefusal(h, String(o.refusal));"));
         assert!(offer.contains("const round = ++holdRound;"));
-        assert_eq!(offer.matches("if (round !== holdRound) return;").count(), 2);
+        assert_eq!(
+            offer
+                .matches("if (round !== holdRound) return stale();")
+                .count(),
+            2
+        );
         assert_eq!(script().matches("round: ticket").count(), 4);
         for head in [
             "function show(name){",
