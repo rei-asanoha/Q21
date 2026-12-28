@@ -97,9 +97,20 @@ fn chain_of(blocks: u64) -> Chain {
     c
 }
 
-/// How far behind the hub a node may say it is synced: the blocks the hub
-/// mined since its last batch of headers, which come by announcement.
+/// How far below the height the hub announced at the handshake a node may
+/// say it is synced.
 const BEHIND_SYNCED: u64 = 10;
+
+/// How long a node may say it is synced while more than [`BEHIND_SYNCED`]
+/// behind the hub, at a stretch.
+///
+/// The height a node goes by is the one its peer announced at the handshake:
+/// the blocks the hub mines during the sync are not part of it. Reaching that
+/// height, the node says it is synced, and fetches those blocks just after.
+/// On the loopback, for some sixty milliseconds; a busy test runner sampling
+/// four times a second once saw it there, fourteen blocks behind. What must
+/// not happen is staying there.
+const BEHIND_SYNCED_FOR: Duration = Duration::from_secs(10);
 
 /// Mines one block on `hub`'s tip and announces it, as a hub's miner does.
 fn mine_and_announce(hub: &Node) {
@@ -120,9 +131,13 @@ fn a_fresh_node_syncs_every_batch_from_its_only_peer() {
     let addr = hub.listen("127.0.0.1:0").expect("listen");
     for round in 0..2 {
         let fresh = Node::new(NETWORK, Chain::new(NETWORK, genesis_block(NETWORK)));
+        // The hub mines nothing before its first two seconds below: this is
+        // the height it announces at the handshake.
+        let told = hub.height();
         fresh.connect(relay(addr)).expect("connect");
         let start = Instant::now();
         let mut mined = Instant::now();
+        let mut behind_since: Option<Instant> = None;
         while fresh.height() < hub.height() && start.elapsed() < Duration::from_secs(150) {
             std::thread::sleep(Duration::from_millis(250));
             // The hub keeps mining while the fresh node catches up: what it
@@ -134,14 +149,24 @@ fn a_fresh_node_syncs_every_batch_from_its_only_peer() {
             hub.maintain_peers();
             fresh.maintain_peers();
             let (height, network) = (fresh.height(), fresh.max_announced_height());
+            let synced = fresh.peer_count_established() > 0 && network <= height;
             assert!(
-                fresh.peer_count_established() == 0
-                    || network > height
-                    || height + BEHIND_SYNCED >= hub.height(),
-                "round {round}: synced at {height} of {} after {:?}",
-                hub.height(),
+                !synced || height + BEHIND_SYNCED >= told,
+                "round {round}: synced at {height}, below the {told} announced, after {:?}",
                 start.elapsed()
             );
+            if synced && height + BEHIND_SYNCED < hub.height() {
+                let since = *behind_since.get_or_insert_with(Instant::now);
+                assert!(
+                    since.elapsed() <= BEHIND_SYNCED_FOR,
+                    "round {round}: synced at {height} of {} for {:?}, after {:?}",
+                    hub.height(),
+                    since.elapsed(),
+                    start.elapsed()
+                );
+            } else {
+                behind_since = None;
+            }
         }
         assert!(
             fresh.height() + 2 >= hub.height(),
