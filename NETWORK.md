@@ -334,7 +334,9 @@ no pending transaction by another, make one exception: a penalty gives way
 to a penalty of the same output that pays at least 1,000 units more, or a
 tenth of its fee more when that is more
 ([`forfeit_replace_step`](src/mempool.rs)), unless a pending transaction
-already spends it. Otherwise the person who cheated could hold every pool
+already spends it. Twice between two blocks; after that, until the next one,
+only to the penalty that pays the most there is, which always enters: each
+one is announced to every peer. Otherwise the person who cheated could hold every pool
 with a penalty at the lowest fee, and wait for his delay behind it.
 
 It is a looser rule, a hard fork: a node of an earlier release stops at the

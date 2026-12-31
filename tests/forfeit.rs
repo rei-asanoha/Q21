@@ -1079,10 +1079,11 @@ fn attack_1_blocks_really_full_for_the_whole_delay() {
     assert!(full * fee > 43 * V);
 }
 
-/// Two people outbid each other to the end, by the least step each time: the
-/// fee is bounded, so the game is too, and every template on the way is a
-/// valid block with one penalty. For a small output and for the largest
-/// channel, whose fee may go a hundred thousand times higher.
+/// Two people outbid each other to the end, by the least step each time, a
+/// block passing between two bids: the fee is bounded, so the game is too,
+/// and every template on the way is a valid block with one penalty. For a
+/// small output and for the largest channel, whose fee may go a hundred
+/// thousand times higher.
 #[test]
 fn attack_1_the_bidding_ends() {
     let mut lab = Lab::new();
@@ -1108,6 +1109,7 @@ fn attack_1_the_bidding_ends() {
             assert!(m.contains(&last.txid()));
             fee += step;
             let next = penalty(op, value, fee);
+            m.on_block_connected(&genesis_block(NET));
             if fee > bound {
                 // Past the bound it is no penalty at all, and what it tried
                 // to replace is still there.
@@ -1143,6 +1145,43 @@ fn attack_1_the_bidding_ends() {
         assert!(11 * last_fee > 10 * bound, "what cannot be outbid");
         lab.mine(&m.select_for_block(u64::MAX)).expect("the last");
         assert!(lab.holds(&out(&last, 0)).is_some());
+    }
+}
+
+/// Each penalty taken is announced to the whole network: between two blocks,
+/// an output gives four of them at most. The second replacement is the last
+/// that any better fee buys; after it, only the penalty that pays the most
+/// gets in, and it always does. A block opens the bidding again.
+#[test]
+fn attack_1_after_two_replacements_only_the_best_one_until_the_next_block() {
+    let mut lab = Lab::new();
+    let largest = q21_core::channel::MAX_CAPACITY;
+    for (n, value) in [(1, V), (2, largest)] {
+        let op = lab.plant(n, &revocable(), value);
+        let most = forfeit::most_fee(value);
+        let mut m = Mempool::new();
+        let bid = |m: &mut Mempool, fee: u64| lab.accept(m, &penalty(op, value, fee));
+        let refused = Err(MempoolError::SpendConflict(op));
+        for fee in [100, 2_000, 4_000] {
+            bid(&mut m, fee).expect("the first, and two that pay more");
+        }
+        for fee in [5_000, 10_000, most - 1] {
+            assert_eq!(bid(&mut m, fee), refused, "{fee} for {value}");
+            assert_eq!(m.spender(&op), Some(penalty(op, value, 4_000).txid()));
+        }
+        // Refused for what its id says: not asked for again before a block.
+        assert!(!m.conflict_is_of_this_copy(&penalty(op, value, 5_000)));
+        assert!(m.conflict_is_of_this_copy(&penalty(op, value, most)));
+
+        // A block, whatever it holds, and two more may be taken.
+        m.on_block_connected(&genesis_block(NET));
+        for fee in [5_000, 6_000] {
+            bid(&mut m, fee).expect("after a block");
+        }
+        assert_eq!(bid(&mut m, 7_000), refused);
+        let best = bid(&mut m, most).expect("the best one always enters");
+        assert_eq!((m.len(), m.spender(&op)), (1, Some(best)));
+        lab.mine(&m.select_for_block(u64::MAX)).expect("the best");
     }
 }
 

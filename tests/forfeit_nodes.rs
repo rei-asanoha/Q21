@@ -11,14 +11,18 @@ use q21_core::amount::Amount;
 use q21_core::block::Block;
 use q21_core::chain::{genesis_block, Chain};
 use q21_core::consensus::TARGET_BLOCK_SECS;
+use q21_core::forfeit;
 use q21_core::hash::Hash256;
-use q21_core::mempool::forfeit_replace_step;
-use q21_core::net::Node;
+use q21_core::mempool::{forfeit_replace_step, FORFEIT_FREE_REPLACEMENTS, OUTBID_MAX};
+use q21_core::net::{magic_for, Node};
 use q21_core::policy::{self, Policy, Satisfaction};
 use q21_core::sha256::sha256;
 use q21_core::sig::SchemeId;
 use q21_core::tx::{OutPoint, Transaction, TxIn, TxOut};
 use q21_core::utxo::{UtxoEntry, UtxoView};
+use q21_core::wire::{InvItem, InvKind, Message, WireError, PROTOCOL_VERSION};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -75,11 +79,16 @@ fn made(n: u8) -> OutPoint {
 
 /// A node on `blocks`, holding the outputs `made(1..=3)`.
 fn node(blocks: &[Block]) -> Node {
+    node_with(blocks, 3)
+}
+
+/// A node on `blocks`, holding the outputs `made(1..=count)`.
+fn node_with(blocks: &[Block], count: u8) -> Node {
     let mut c = Chain::new(NET, genesis_block(NET));
     for b in blocks {
         c.connect(b, b.header.time + 1).expect("the shared chain");
     }
-    for n in 1..=3 {
+    for n in 1..=count {
         c.utxo.insert(
             made(n),
             UtxoEntry {
@@ -150,7 +159,8 @@ fn paid(n: &Node, t: &Transaction) -> bool {
 }
 
 /// A better penalty crosses the network and takes the place of the poorer in
-/// each pool, whichever side it comes from.
+/// each pool, whichever side it comes from: twice between two blocks, and
+/// then the best one.
 #[test]
 fn a_better_penalty_takes_the_place_in_every_pool() {
     let (a, b) = pair();
@@ -158,8 +168,12 @@ fn a_better_penalty_takes_the_place_in_every_pool() {
     let mut held = penalty(made(1), fee);
     publish(&a, &held);
     wait("the first penalty at B", || holds(&b, &held));
-    for turn in 0..6 {
-        fee += forfeit_replace_step(fee);
+    for turn in 0..=FORFEIT_FREE_REPLACEMENTS {
+        fee = if turn < FORFEIT_FREE_REPLACEMENTS {
+            fee + forfeit_replace_step(fee)
+        } else {
+            forfeit::most_fee(V)
+        };
         let next = penalty(made(1), fee);
         let (from, to) = if turn % 2 == 0 { (&b, &a) } else { (&a, &b) };
         publish(from, &next);
@@ -260,4 +274,140 @@ fn a_block_with_a_rewritten_penalty_is_rebuilt_from_its_announcement() {
     assert_eq!((a.peer_count(), b.peer_count()), (1, 1));
     a.shutdown();
     b.shutdown();
+}
+
+/// A raw connection, and what was read of it and not yet understood.
+struct Raw {
+    link: TcpStream,
+    unread: Vec<u8>,
+}
+
+impl Raw {
+    /// Connects to `node` and completes the handshake.
+    fn to(node: &Node, addr: SocketAddr, nonce: u64) -> Raw {
+        let before = node.peer_count_established();
+        let link = TcpStream::connect(addr).expect("connect");
+        let _ = link.set_read_timeout(Some(Duration::from_millis(200)));
+        let mut raw = Raw {
+            link,
+            unread: Vec::new(),
+        };
+        raw.send(&Message::Version {
+            version: PROTOCOL_VERSION,
+            timestamp: 0,
+            nonce,
+            user_agent: "q21:test".into(),
+            start_height: 3,
+        });
+        raw.send(&Message::VerAck);
+        wait("handshake", || node.peer_count_established() > before);
+        raw
+    }
+
+    fn send(&mut self, m: &Message) {
+        self.link
+            .write_all(&m.frame(magic_for(NET)))
+            .expect("the node cut the link");
+    }
+
+    /// Hands each message of the node to `done`, until it says it is enough.
+    fn read_until(&mut self, mut done: impl FnMut(Message) -> bool) {
+        let mut chunk = [0u8; 64 * 1024];
+        let t = Instant::now();
+        loop {
+            while let Some(m) = self.next() {
+                if done(m) {
+                    return;
+                }
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "nothing more came");
+            match self.link.read(&mut chunk) {
+                Ok(0) => panic!("the node cut the link"),
+                Ok(n) => self.unread.extend_from_slice(&chunk[..n]),
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn next(&mut self) -> Option<Message> {
+        match Message::parse(&self.unread, magic_for(NET)) {
+            Ok((m, used)) => {
+                self.unread.drain(..used);
+                Some(m)
+            }
+            Err(WireError::Incomplete) => None,
+            Err(e) => panic!("unreadable frame: {e:?}"),
+        }
+    }
+}
+
+/// Somebody raises the penalties of sixty outputs of his own to the end, in
+/// one breath, over three connections: more than a thousand of them, twice
+/// what a node keeps to answer those it announced them to. Each output gives
+/// four announcements and no more, the best penalty of each is taken, and
+/// the neighbor that asks for all it was told of, once it is over, is
+/// answered for every one.
+#[test]
+fn a_storm_of_raises_leaves_no_request_unanswered() {
+    const RAISED: u8 = 60;
+    let node = node_with(&shared(), RAISED + 1);
+    let addr = node.listen("127.0.0.1:0").expect("listen");
+    let most = forfeit::most_fee(V);
+    let mut ladder = vec![10];
+    while let Some(next) = ladder
+        .last()
+        .map(|f| f + forfeit_replace_step(*f))
+        .filter(|f| *f < most)
+    {
+        ladder.push(next);
+    }
+    ladder.push(most);
+    assert!(usize::from(RAISED) * (ladder.len() - 1) > 2 * OUTBID_MAX);
+
+    let mut neighbor = Raw::to(&node, addr, 100);
+    let mut senders: Vec<Raw> = (1..=3).map(|n| Raw::to(&node, addr, n)).collect();
+    for n in 1..=RAISED {
+        for fee in &ladder {
+            let t = Box::new(penalty(made(n), *fee));
+            senders[usize::from(n % 3)].send(&Message::Tx(t));
+        }
+    }
+    // A pong comes once the node has judged all that was sent before it.
+    for s in &mut senders {
+        s.send(&Message::Ping(77));
+        s.read_until(|m| m == Message::Pong(77));
+    }
+    // Announced last, asked for last, given last.
+    let last = penalty(made(RAISED + 1), 10);
+    publish(&node, &last);
+    let mut told: Vec<Hash256> = Vec::new();
+    neighbor.read_until(|m| {
+        if let Message::Inv(items) = m {
+            let txs = items.iter().filter(|i| i.kind == InvKind::Tx);
+            told.extend(txs.map(|i| i.hash));
+        }
+        told.last() == Some(&last.txid())
+    });
+    for ask in told.chunks(512) {
+        let items = ask.iter().map(|hash| InvItem {
+            kind: InvKind::Tx,
+            hash: *hash,
+        });
+        neighbor.send(&Message::GetData(items.collect()));
+    }
+    let mut given: Vec<Hash256> = Vec::new();
+    neighbor.read_until(|m| {
+        if let Message::Tx(t) = m {
+            given.push(t.txid());
+        }
+        given.last() == Some(&last.txid())
+    });
+    let missing = told.iter().filter(|t| !given.contains(t)).count();
+    assert_eq!(missing, 0, "of {} announced", told.len());
+    for n in 1..=RAISED {
+        assert!(holds(&node, &penalty(made(n), most)), "the best of {n}");
+    }
+    let each = usize::from(FORFEIT_FREE_REPLACEMENTS) + 2;
+    assert_eq!(told.len(), usize::from(RAISED) * each + 1);
+    node.shutdown();
 }

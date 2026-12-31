@@ -621,7 +621,10 @@ mod relay {
         let mut from = peer(&node, addr, FORFEIT_VERSION);
         let mut to = peer(&node, addr, FORFEIT_VERSION);
         let mut old = peer(&node, addr, OLD);
-        let raised: Vec<Transaction> = (1..=5).map(|i| penalty(made[0], 1_000 * i)).collect();
+        // As many as an output can give between two blocks.
+        let raised: Vec<Transaction> = [1_000, 2_000, 3_000, forfeit::most_fee(V)]
+            .map(|fee| penalty(made[0], fee))
+            .into();
         for t in raised.iter().chain([&ordinary]) {
             send(&mut from, &Message::Tx(Box::new(t.clone())));
         }

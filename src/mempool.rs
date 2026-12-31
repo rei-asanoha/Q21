@@ -101,6 +101,16 @@ pub const INCREMENTAL_FEE_RATE: u64 = MIN_FEE_RATE;
 /// And each pays for the few hundred bytes it sends through the network a
 /// hundred times what any transaction must.
 ///
+/// # Twice between two blocks, then the best one only
+///
+/// Each one accepted is announced to every peer. Raised to its end in one
+/// breath, an output would send seventeen announcements through the network,
+/// or a hundred and thirty-eight. After [`FORFEIT_FREE_REPLACEMENTS`] of
+/// them, until the next block, a penalty takes the place of another only by
+/// paying the most there is ([`crate::forfeit::most_fee`]): at most four
+/// announcements an output and a block, and the best penalty, which no pin
+/// can hold back, always enters.
+///
 /// # What it does not do
 ///
 /// It replaces nothing else, and nothing else replaces it. A pending penalty
@@ -110,6 +120,11 @@ pub const INCREMENTAL_FEE_RATE: u64 = MIN_FEE_RATE;
 /// drop them all for 1,000 units, over and over. Only the person paid can
 /// hang one there.
 pub const FORFEIT_REPLACE_STEP: u64 = 1_000;
+
+/// How many times the pending penalty of an output may be replaced between
+/// two blocks by any that pays more; after that, only by one that pays the
+/// most. See [`FORFEIT_REPLACE_STEP`].
+pub const FORFEIT_FREE_REPLACEMENTS: u8 = 2;
 
 /// What a penalty must pay above a pending one that pays `fee`, to take its
 /// place: a tenth of it, rounded up, and at least [`FORFEIT_REPLACE_STEP`].
@@ -127,9 +142,10 @@ pub const fn forfeit_replace_step(fee: u64) -> u64 {
 ///
 /// Whoever sends a penalty may send the next one at once, and the one before
 /// is gone when the neighbors ask for it. Unanswered, each request holds one
-/// of their slots for a minute: thirty outputs, raised seventeen times each
-/// in one breath, would have stopped what this node relays to all of them. A
-/// few hundred bytes each, and the oldest give way.
+/// of their slots for a minute, and enough of them would stop what this node
+/// relays to all of them. At most three for each output between two blocks
+/// ([`FORFEIT_FREE_REPLACEMENTS`], and the best one), a few hundred bytes
+/// each, and the oldest give way.
 pub const OUTBID_MAX: usize = 512;
 
 /// The highest rate the wallet pays on its own, per thousand weight units:
@@ -271,6 +287,9 @@ pub struct MempoolEntry {
     /// Spends its one input by `Forfeit`: a better one may take its place
     /// ([`FORFEIT_REPLACE_STEP`]).
     pub penalty: bool,
+    /// How many times the penalty of its output has been replaced since the
+    /// block counted here ([`Mempool::replacements`]).
+    replacements: (u64, u8),
 }
 
 impl MempoolEntry {
@@ -1155,9 +1174,22 @@ impl Mempool {
         e.penalty
             && self.child_count(other) == 0
             && e.tx.outputs.first().is_some_and(|held| {
-                let step = forfeit_replace_step(e.fee.units());
-                output.value.units().saturating_add(step) <= held.value.units()
+                let fee = e.fee.units();
+                let spent = held.value.units().saturating_add(fee);
+                let offered = spent.saturating_sub(output.value.units());
+                offered >= fee.saturating_add(forfeit_replace_step(fee))
+                    && (self.replacements(e) < FORFEIT_FREE_REPLACEMENTS
+                        || offered >= crate::forfeit::most_fee(spent))
             })
+    }
+
+    /// How many times the penalty `e` holds the place of has been replaced
+    /// since the last block.
+    fn replacements(&self, e: &MempoolEntry) -> u8 {
+        match e.replacements {
+            (at, n) if at == self.blocks_seen => n,
+            _ => 0,
+        }
     }
 
     /// May `tx` take the place of the pending `other`, which spends the same
@@ -1584,6 +1616,9 @@ impl Mempool {
         // money, anyone could otherwise strip it of that protection.
         let local =
             local || replaced.is_some_and(|(_, id)| self.entries.get(&id).is_some_and(|e| e.local));
+        let replacements = replaced
+            .and_then(|(_, id)| self.entries.get(&id))
+            .map_or(0, |e| self.replacements(e).saturating_add(1));
         let registered = crate::names::registration(tx).ok().flatten();
         let entry = MempoolEntry {
             tx: tx.clone(),
@@ -1597,6 +1632,7 @@ impl Mempool {
             name: registered.is_some(),
             forfeit,
             penalty,
+            replacements: (self.blocks_seen, replacements),
         };
 
         // --- Abuse: flooding for free.
@@ -2206,6 +2242,7 @@ impl Mempool {
             name: false,
             forfeit: false,
             penalty: false,
+            replacements: (0, 0),
         };
         self.evictable.insert(Self::eviction_key(&txid, &entry));
         self.entries.insert(txid, entry);

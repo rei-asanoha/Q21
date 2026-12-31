@@ -565,6 +565,7 @@ pub(crate) mod testing {
             let mut fee = 1_000 + forfeit_replace_step(1_000);
             while fee <= 20_000 {
                 let next = penalty(op, fee);
+                m.on_block_connected(&crate::chain::genesis_block(net));
                 m.accept(&next, &utxo, net, 10).unwrap();
                 replaced.push(std::mem::replace(&mut held, next));
                 fee += forfeit_replace_step(fee);
