@@ -5114,6 +5114,9 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // Audit builds only: the lab's activation height of policy outputs.
     #[cfg(feature = "audit")]
     let mut audit_activation: Option<u64> = None;
+    // And that of `Forfeit` (see `q21_core::forfeit`).
+    #[cfg(feature = "audit")]
+    let mut audit_forfeit: Option<u64> = None;
     let mut no_bootstrap = false;
     let mut upnp = false;
     // Tor (0.4.7): `--tor` finds the local Tor, `--proxy` names any SOCKS5
@@ -5274,6 +5277,17 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                 );
                 i += 2;
             }
+            #[cfg(feature = "audit")]
+            "--audit-forfeit-activation" if i + 1 < args.len() => {
+                audit_forfeit = Some(
+                    args[i + 1]
+                        .parse()
+                        .ok()
+                        .filter(|h| *h >= 1)
+                        .ok_or("--audit-forfeit-activation: a height of 1 or more")?,
+                );
+                i += 2;
+            }
             other => return Err(format!("unknown option: {other}")),
         }
     }
@@ -5289,6 +5303,17 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
         eprintln!(
             "warning: audit build: policy outputs activate at block {h} on {network:?} \
              in this process, not at the height this release schedules"
+        );
+    }
+    #[cfg(feature = "audit")]
+    if let Some(h) = audit_forfeit {
+        let network = forced_network
+            .filter(|n| *n != Network::Mainnet)
+            .ok_or("--audit-forfeit-activation requires --network regtest or testnet")?;
+        q21_core::forfeit::audit_set_activation_height(network, h);
+        eprintln!(
+            "warning: audit build: penalties without a signature activate at block {h} on \
+             {network:?} in this process, not at the height this release schedules"
         );
     }
     if rpc_wallet && std::env::args().any(|a| a == "--rpc-token") && cfg!(unix) {

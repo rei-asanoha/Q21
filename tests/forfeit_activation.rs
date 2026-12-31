@@ -680,3 +680,33 @@ fn getinfo_says_from_which_height() {
     let testnet = Chain::new(Network::Testnet, genesis_block(Network::Testnet));
     assert_eq!(ask(testnet, Network::Testnet), said(Json::Null, false));
 }
+
+/// The option by which a lab gives a real process its height: an audit build
+/// only, and never on a main network.
+#[test]
+fn the_lab_option_needs_regtest_or_testnet() {
+    use std::process::{Command, Stdio};
+    for (network, why) in [
+        (None, "requires --network regtest or testnet"),
+        (Some("regtest"), "a height of 1 or more"),
+    ] {
+        let d = std::env::temp_dir().join(format!("q21-forfeit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_q21"));
+        c.arg("--datadir").arg(&d).args(["node", "--no-bootstrap"]);
+        if let Some(n) = network {
+            c.args(["--network", n]);
+        }
+        let h = if network.is_some() { "0" } else { "5" };
+        let out = c
+            .args(["--audit-forfeit-activation", h, "--seconds", "1"])
+            .stdin(Stdio::null())
+            .output()
+            .expect("q21");
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!out.status.success(), "{network:?}: {err}");
+        assert!(err.contains(why), "{network:?}: {err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
