@@ -264,6 +264,8 @@ pub struct ChannelSummary {
     pub splice: Option<crate::channel::machine::SpliceStatus>,
     /// The peer's current session takes splices.
     pub splices: bool,
+    /// A sealed channel ([`crate::seal`]), and not a classic one.
+    pub sealed: bool,
     /// Our last splice was refused: a payment of the peer crossed it.
     pub splice_refused: bool,
     /// The funding left the chain in a reorganization: nothing is signed on
@@ -713,6 +715,11 @@ pub const PEER_OLDER: &str = "the other side seems to run an older copy of the c
 if this wallet was restored from a backup, closing alone could lose the whole channel. \
 Confirm the close alone to go on";
 
+/// The refusal of a payment, or an addition, on a sealed channel at the end
+/// of its chain of secrets ([`crate::seal::LAST_PAID`]).
+pub const NO_MORE_PAYMENTS: &str = "this channel has made all the payments it can: close it and \
+     open another one";
+
 /// What [`ChannelManager::pay_at`] answers when the channel left the state the
 /// caller named. The wallet page reads its first words.
 const PAY_MOVED: &str = "the channel moved since this payment was prepared: nothing was paid";
@@ -842,6 +849,9 @@ struct Link {
     /// The peer announced splices and the proof of an older copy
     /// ([`crate::wire::SPLICE_CAPABILITY`]).
     splices: bool,
+    /// The peer opens and accepts sealed channels
+    /// ([`crate::wire::SEAL_CAPABILITY`]).
+    seals: bool,
 }
 
 /// Sessions established at once. A connection holds at most one, and the
@@ -915,6 +925,8 @@ struct Inner {
     claimed: HashMap<OutPoint, u64>,
     /// Connections that announced splices, from their handshake on.
     splice_peers: std::collections::HashSet<u64>,
+    /// The same for sealed channels.
+    seal_peers: std::collections::HashSet<u64>,
 }
 
 impl Inner {
@@ -1090,6 +1102,9 @@ pub struct ChannelManager {
     /// Set while [`ChannelManager::rescan`] replays past blocks: reactions are
     /// computed but nothing is broadcast until the replay reaches the tip.
     replaying: AtomicBool,
+    /// Whether sealed channels are opened and accepted: see
+    /// [`ChannelManager::offers_seals`].
+    sealed: AtomicBool,
     /// Blocks the last start-up rescan could not read (see
     /// [`ChannelManager::rescan`]).
     rescan_unread: std::sync::atomic::AtomicU64,
@@ -1144,6 +1159,7 @@ impl ChannelManager {
             default_depth,
             hooks,
             replaying: AtomicBool::new(false),
+            sealed: AtomicBool::new(crate::seal::OFFERED),
             rescan_unread: std::sync::atomic::AtomicU64::new(0),
             opens_refused: std::sync::OnceLock::new(),
             known: std::sync::OnceLock::new(),
@@ -1176,6 +1192,7 @@ impl ChannelManager {
                 key_hashes: None,
                 claimed: HashMap::new(),
                 splice_peers: Default::default(),
+                seal_peers: Default::default(),
             }),
             to_broadcast: Mutex::new(Vec::new()),
             to_release: Mutex::new(Vec::new()),
@@ -2412,6 +2429,9 @@ impl ChannelManager {
         }
         // The side that opened the channel pays the fee of every close
         // without the other side: it keeps that fee in the channel.
+        if chan.machine.exhausted() {
+            return Err(NO_MORE_PAYMENTS.into());
+        }
         if amount > chan.machine.sendable() {
             return Err(format!(
                 "insufficient channel balance: at most {} units can be sent; the side that \
@@ -2472,6 +2492,13 @@ impl ChannelManager {
                 .ok_or("the channel would hold too much")?;
             if add < crate::consensus::MIN_OUTPUT_VALUE {
                 return Err("the amount is too small".into());
+            }
+            if chan.machine.exhausted() {
+                return Err(NO_MORE_PAYMENTS.into());
+            }
+            // Read again at the tip of the day: see `seal::most_capacity`.
+            if chan.machine.sealed() && total > crate::seal::most_capacity(self.network, g.tip) {
+                return Err("the channel would hold too much".into());
             }
             let params = crate::channel::txbuild::ChannelParams {
                 capacity: crate::amount::Amount::from_units(total),
@@ -2633,6 +2660,7 @@ impl ChannelManager {
         }
         g.session_seq += 1;
         let splices = g.splice_peers.contains(&peer);
+        let seals = g.seal_peers.contains(&peer);
         g.links.insert(
             peer,
             Link {
@@ -2641,6 +2669,7 @@ impl ChannelManager {
                 binding,
                 owner: None,
                 splices,
+                seals,
             },
         );
         let mut out = Vec::new();
@@ -2691,6 +2720,38 @@ impl ChannelManager {
         }
     }
 
+    /// Records whether connection `peer` announced sealed channels, before
+    /// its session is recorded.
+    pub fn note_peer_seals(&self, peer: u64, seals: bool) {
+        let mut g = self.inner.lock().unwrap();
+        if seals {
+            g.seal_peers.insert(peer);
+        } else {
+            g.seal_peers.remove(&peer);
+        }
+        if let Some(l) = g.links.get_mut(&peer) {
+            l.seals = seals;
+        }
+    }
+
+    /// Whether this node opens and accepts sealed channels at all: the chain
+    /// ([`crate::seal::is_open`]) and the peer have their say too.
+    pub fn offers_seals(&self) -> bool {
+        self.sealed.load(Ordering::Relaxed)
+    }
+
+    /// Overrides [`crate::seal::OFFERED`] for this manager: the tests of
+    /// either kind of channel set the one they are about.
+    #[doc(hidden)]
+    pub fn set_offers_seals(&self, offers: bool) {
+        self.sealed.store(offers, Ordering::Relaxed);
+    }
+
+    /// May a sealed channel open here, the tip being at `tip`?
+    pub fn takes_sealed(&self, tip: u64) -> bool {
+        self.offers_seals() && crate::seal::is_open(self.network, tip)
+    }
+
     /// Whether the session `peer` takes splices and proofs.
     fn peer_splices(g: &Inner, peer: u64) -> bool {
         g.links.get(&peer).is_some_and(|l| l.splices)
@@ -2703,6 +2764,7 @@ impl ChannelManager {
         let mut g = self.inner.lock().unwrap();
         g.links.remove(&peer);
         g.splice_peers.remove(&peer);
+        g.seal_peers.remove(&peer);
         g.verifications.remove(&peer);
         g.verify_waiting.remove(&peer);
         g.pending_funder.remove(&peer);
@@ -3005,7 +3067,17 @@ impl ChannelManager {
             g.spare_payout = None;
         }
         let cid = channel_id(&funding);
-        let (machine, open) = Machine::new_funder(
+        // Sealed when both sides know how and the chain holds the rule for
+        // good; a classic channel in every other case, with whoever.
+        let sealed = self.takes_sealed(g.tip)
+            && g.links.get(&peer).is_some_and(|l| l.seals)
+            && pending.capacity <= crate::seal::most_capacity(self.network, g.tip);
+        let new_funder = if sealed {
+            Machine::new_sealed_funder
+        } else {
+            Machine::new_funder
+        };
+        let (machine, open) = new_funder(
             self.journal_path(cid),
             self.network,
             signer,
@@ -3056,7 +3128,7 @@ impl ChannelManager {
         let (peer, peer_identity) = (from.peer, from.identity);
         // The acceptor's first engine message is the funder's Open: build the
         // channel from the pending acceptor state.
-        if matches!(msg, ChMsg::Open { .. }) {
+        if matches!(msg, ChMsg::Open { .. } | ChMsg::OpenSealed { .. }) {
             return self.accept_open(peer, peer_identity, cid, msg);
         }
         let mut g = self.inner.lock().unwrap();
@@ -3534,6 +3606,12 @@ impl ChannelManager {
         {
             return Ok(Vec::new());
         }
+        // The funder believes a sealed channel may open; this node's own tip
+        // decides here. Not answered, and the opening lapses: at the block
+        // that lets them open, one of the two may see it first.
+        if matches!(open, ChMsg::OpenSealed { .. }) && !self.takes_sealed(g.tip) {
+            return Ok(Vec::new());
+        }
         let pending = g
             .pending_acceptor
             .remove(&peer)
@@ -3546,6 +3624,13 @@ impl ChannelManager {
         // The engine Open must match what the Hello promised: same funder key
         // and same terms, or the peer changed its mind mid-handshake.
         if let ChMsg::Open {
+            capacity,
+            delay,
+            funding_depth,
+            funder_pubkey,
+            ..
+        }
+        | ChMsg::OpenSealed {
             capacity,
             delay,
             funding_depth,
@@ -5513,6 +5598,7 @@ fn summary(c: &Chan, splices: bool, network: Network) -> ChannelSummary {
         splice: c.machine.splice_status(),
         splice_dead: c.splice_dead(),
         splices: splices && c.synced,
+        sealed: c.machine.sealed(),
         splice_refused: c.splice_refused,
         funding_gone: c.funding_gone,
     }
@@ -5790,6 +5876,79 @@ mod tests {
         assert_eq!(victim.deliver(7, &open).frames.len(), 1, "Accept");
         assert_eq!(victim.list().len(), 1);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A sealed channel at the end of its chain of secrets: the holder reads
+    /// why a payment is refused, and an addition before any coin of the wallet
+    /// is touched; so is an addition past what such a channel may hold.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_sealed_channel_at_its_end_or_too_large_says_so() {
+        use crate::channel::tests::{akey, tmpdir};
+        const CAPACITY: u64 = 50_000_000;
+        let dir = tmpdir();
+        let m = quiet_manager(0x57, &dir);
+        let to = Hash256([9; 32]);
+        let theirs = akey().pubkey().to_vec();
+        let ours = m.signer(0);
+        let cid = channel_id(&[ours.pubkey_hash(), akey().pubkey_hash()]);
+        let (mut f, open) = Machine::new_sealed_funder(
+            m.journal_path(cid),
+            Network::Regtest,
+            ours,
+            theirs,
+            CAPACITY,
+            12,
+            2,
+            10,
+            to,
+            to,
+        )
+        .unwrap();
+        let (mut a, answer) = Machine::accept(
+            dir.join("peer"),
+            Network::Regtest,
+            akey(),
+            10,
+            &open,
+            to,
+            to,
+        )
+        .unwrap();
+        f.on_accept(&answer).unwrap();
+        let funding = f.funding_created(OutPoint { txid: to, index: 0 }).unwrap();
+        f.on_funding_signed(&a.on_funding(&funding).unwrap())
+            .unwrap();
+        f.funding_confirmed().unwrap();
+        drop((f, m));
+
+        let m = quiet_manager(0x57, &dir);
+        const PEER: u64 = 3;
+        m.note_peer_splices(PEER, true);
+        m.on_session(PEER, &"ab".repeat(32), "", [1; 32]);
+        {
+            let mut g = m.inner.lock().unwrap();
+            let c = g.channels.get_mut(&cid).expect("loaded again");
+            (c.synced, c.peer) = (true, PEER);
+        }
+        assert!(m.info(cid).unwrap().sealed);
+        assert!(m.info(cid).unwrap().sendable > 0);
+        let asked = "no splices here";
+        assert_eq!(m.splice(cid, 1_000_000), Err(asked.into()), "the wallet's");
+
+        crate::seal::tests::LESS_CAPACITY.with(|l| l.set(Some(CAPACITY + 999_999)));
+        assert_eq!(
+            m.splice(cid, 1_000_000),
+            Err("the channel would hold too much".into())
+        );
+        assert_eq!(m.splice(cid, 999_999), Err(asked.into()));
+
+        crate::seal::tests::NEARER_END.with(|k| k.set(Some(1)));
+        assert_eq!(m.pay(cid, 10), Err(NO_MORE_PAYMENTS.into()));
+        assert_eq!(m.splice(cid, 999_999), Err(NO_MORE_PAYMENTS.into()));
+        assert_eq!(m.info(cid).unwrap().sendable, 0);
+        assert!(m.close(cid).unwrap().is_some(), "it still closes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The same, for a journal already under another name: set aside at the

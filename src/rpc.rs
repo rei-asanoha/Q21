@@ -1761,6 +1761,7 @@ fn channel_json(s: crate::channel::manager::ChannelSummary) -> Json {
         .set("peer_behind", Json::Bool(s.peer_behind))
         .set("behind_claimed", Json::Bool(s.behind_claimed))
         .set("splices", Json::Bool(s.splices))
+        .set("sealed", Json::Bool(s.sealed))
         .set("splice_refused", Json::Bool(s.splice_refused))
         .set("funding_gone", Json::Bool(s.funding_gone))
         .set(
@@ -1803,11 +1804,16 @@ pub const CHANNEL_FUND_FEE_AT_MOST: u64 = CHANNEL_FUND_FEE + MIN_OUTPUT_VALUE - 
 /// to-self delay of a forced close (and the range a peer accepts) and the
 /// confirmations a funding waits for ([`crate::channel::terms`]). Null
 /// without the signing backend, where no channel runs.
-fn channel_terms(network: Network, accepted_min_delay: Option<u16>) -> Json {
+///
+/// `sealed`: a channel opened now may be a sealed one ([`crate::seal`]), whose
+/// reserve is a little higher. It is the one announced then: with a peer that
+/// does not know them the channel is classic, and keeps a little too much.
+fn channel_terms(network: Network, accepted_min_delay: Option<u16>, sealed: bool) -> Json {
     #[cfg(feature = "mldsa")]
     {
         use crate::channel::{manager::CLOSE_FEE, MAX_CAPACITY, MIN_CAPACITY};
         let t = crate::channel::terms(network);
+        let reserve = opening_reserve(t.default_delay, sealed);
         Json::obj()
             .set(
                 "min_capacity",
@@ -1832,13 +1838,7 @@ fn channel_terms(network: Network, accepted_min_delay: Option<u16>) -> Json {
             // Kept by the side that opens, on top of what it can send, to
             // close alone (`txbuild::close_reserve`); the wallet page adds it
             // to the capacity so that the amount typed is what can be sent.
-            .set(
-                "close_reserve",
-                amount_json(Amount::from_units(crate::channel::txbuild::close_reserve(
-                    t.default_delay,
-                    crate::mempool::MIN_FEE_RATE,
-                ))),
-            )
+            .set("close_reserve", amount_json(Amount::from_units(reserve)))
             .set("delay_blocks", Json::u64(u64::from(t.default_delay)))
             .set("min_delay_blocks", Json::u64(u64::from(t.min_delay)))
             // What this node accepts from a funder: the shortest delay it
@@ -1858,9 +1858,22 @@ fn channel_terms(network: Network, accepted_min_delay: Option<u16>) -> Json {
     }
     #[cfg(not(feature = "mldsa"))]
     {
-        let _ = (network, accepted_min_delay);
+        let _ = (network, accepted_min_delay, sealed);
         Json::Null
     }
+}
+
+/// What the side that opens a channel keeps in it to close it alone, on top of
+/// what it can send, for a channel opened now with this to-self `delay`.
+#[cfg(feature = "mldsa")]
+fn opening_reserve(delay: u16, sealed: bool) -> u64 {
+    use crate::channel::txbuild::{close_reserve, sealed_close_reserve};
+    let reserve = if sealed {
+        sealed_close_reserve
+    } else {
+        close_reserve
+    };
+    reserve(delay, crate::mempool::MIN_FEE_RATE)
 }
 
 /// The optional `max_fee` of a call that spends: the fee, in units, the holder
@@ -4283,9 +4296,9 @@ impl RpcContext {
             .as_ref()
             .and_then(|w| w.lock().ok().map(|g| g.contacts().clone()))
             .unwrap_or_default();
-        let reserve = crate::channel::txbuild::close_reserve(
+        let reserve = opening_reserve(
             crate::channel::terms(self.network).default_delay,
-            crate::mempool::MIN_FEE_RATE,
+            mgr.takes_sealed(self.node.height()),
         );
         Ok(Json::array(
             asks.into_iter()
@@ -4674,16 +4687,31 @@ impl RpcContext {
             // capacity and states the fees before an open or a close.
             .set(
                 "channel_terms",
-                channel_terms(self.network, {
-                    #[cfg(feature = "mldsa")]
+                channel_terms(
+                    self.network,
                     {
-                        self.channels.as_ref().map(|m| m.acceptor_min_delay())
-                    }
-                    #[cfg(not(feature = "mldsa"))]
+                        #[cfg(feature = "mldsa")]
+                        {
+                            self.channels.as_ref().map(|m| m.acceptor_min_delay())
+                        }
+                        #[cfg(not(feature = "mldsa"))]
+                        {
+                            None
+                        }
+                    },
                     {
-                        None
-                    }
-                }),
+                        #[cfg(feature = "mldsa")]
+                        {
+                            self.channels
+                                .as_ref()
+                                .is_some_and(|m| m.takes_sealed(height))
+                        }
+                        #[cfg(not(feature = "mldsa"))]
+                        {
+                            false
+                        }
+                    },
+                ),
             )
             .set(
                 "network_stats",
@@ -10166,6 +10194,7 @@ mod tests {
             behind: false,
             peer_behind: true,
             behind_claimed: false,
+            sealed: false,
             sendable: 0,
             close_reserve: 0,
             remote_sendable: 0,
@@ -11304,6 +11333,26 @@ mod tests {
         ] {
             assert!(terms(bad).is_err(), "{bad} accepted on testnet");
         }
+    }
+
+    /// Where a channel opened now may be a sealed one, the reserve announced is
+    /// that of a sealed channel: a little more, never too little for either.
+    #[test]
+    #[cfg(feature = "mldsa")]
+    fn the_reserve_announced_is_that_of_the_channel_one_would_open() {
+        let reserve = |sealed| {
+            channel_terms(Network::Testnet, None, sealed)
+                .get("close_reserve")
+                .and_then(|v| v.get("units"))
+                .and_then(|v| v.as_u64())
+                .unwrap()
+        };
+        use crate::channel::txbuild::{close_reserve, sealed_close_reserve};
+        let (delay, rate) = (1_440, crate::mempool::MIN_FEE_RATE);
+        assert_eq!(reserve(false), close_reserve(delay, rate));
+        assert_eq!(reserve(true), sealed_close_reserve(delay, rate));
+        assert!(reserve(true) > reserve(false));
+        assert_eq!(opening_reserve(delay, true), reserve(true));
     }
 
     /// `getinfo` announces the terms of the network it answers for.

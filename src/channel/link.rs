@@ -657,6 +657,7 @@ impl ChannelTransport {
                 );
             }
             self.mgr.note_peer_splices(peer, link.splices);
+            self.mgr.note_peer_seals(peer, link.seals);
             for frame in self.mgr.on_session(peer, &identity, &legacy, binding) {
                 self.send(peer, frame);
             }
@@ -1067,6 +1068,10 @@ impl ChannelTransport {
 impl ChannelSink for ChannelTransport {
     fn deliver(&self, peer: u64, link: &ChannelLink, bytes: &[u8]) -> ChannelOutcome {
         ChannelTransport::deliver(self, peer, link, bytes)
+    }
+
+    fn offers_seals(&self) -> bool {
+        self.mgr.offers_seals()
     }
 
     fn attach(&self, sender: ChannelSender) {

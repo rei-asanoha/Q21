@@ -26,7 +26,7 @@ pub(super) const RATE: u64 = 10;
 
 static CTR: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn tmpdir() -> PathBuf {
+pub(crate) fn tmpdir() -> PathBuf {
     let n = CTR.fetch_add(1, Ordering::Relaxed);
     let p = std::env::temp_dir().join(format!("q21chan-{}-{}", std::process::id(), n));
     std::fs::create_dir_all(&p).unwrap();
@@ -36,7 +36,7 @@ pub(super) fn tmpdir() -> PathBuf {
 pub(super) fn fkey() -> Box<dyn Signer> {
     Box::new(ChannelKey::from_seed(&[1u8; 32]))
 }
-pub(super) fn akey() -> Box<dyn Signer> {
+pub(crate) fn akey() -> Box<dyn Signer> {
     Box::new(ChannelKey::from_seed(&[2u8; 32]))
 }
 

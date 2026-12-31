@@ -82,6 +82,7 @@ fn link(seed_a: u8, seed_b: u8, tag: &str) -> (Vec<End>, Wire) {
                     local_nonce: 0xa000 + i,
                     remote_nonce: 0xa000 + (1 - i),
                     splices: true,
+                    seals: false,
                 },
             }
         })

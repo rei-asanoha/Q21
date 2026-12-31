@@ -129,6 +129,6 @@ mod sealed_tests;
 #[cfg(all(test, feature = "mldsa"))]
 mod splice_tests;
 #[cfg(all(test, feature = "mldsa"))]
-mod tests;
+pub(crate) mod tests;
 #[cfg(all(test, feature = "mldsa"))]
 mod vectors;

@@ -1384,8 +1384,8 @@ pub const ACTIVATION_WARNING_NAMES: usize = 8;
 fn shown_agent(agent: &str) -> String {
     // The grammar of our own agents, and nothing wider: `q21:` and a version
     // of one to three numbers, then only the capability tokens we announce —
-    // `+chan` (with `v3` and a node id in hex, for the legacy forms) and
-    // `+splice` with a number. Letters and dots anywhere else would let a
+    // `+chan` (with `v3` and a node id in hex, for the legacy forms),
+    // `+splice` and `+seal` with a number. Letters and dots anywhere else would let a
     // stranger write "q21:0.4.11.upgrade.from.q21fix.net" into an operator's
     // log (campaign 14, B4-5).
     fn known_token(t: &str) -> bool {
@@ -1393,7 +1393,7 @@ fn shown_agent(agent: &str) -> String {
             let rest = rest.strip_prefix("v3").unwrap_or(rest);
             rest.bytes()
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        } else if let Some(n) = t.strip_prefix("splice") {
+        } else if let Some(n) = t.strip_prefix("splice").or(t.strip_prefix("seal")) {
             !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())
         } else {
             false
@@ -3229,6 +3229,8 @@ pub struct ChannelLink {
     pub remote_nonce: u64,
     /// The peer announced [`crate::wire::SPLICE_CAPABILITY`].
     pub splices: bool,
+    /// The peer announced [`crate::wire::SEAL_CAPABILITY`].
+    pub seals: bool,
 }
 
 /// A handle that queues channel payloads to a peer, for a channel component
@@ -3302,6 +3304,14 @@ impl ChannelSender {
 pub trait ChannelSink: Send + Sync {
     /// Handles one inbound channel frame from `peer`.
     fn deliver(&self, peer: u64, link: &ChannelLink, bytes: &[u8]) -> ChannelOutcome;
+
+    /// Whether this component opens and accepts sealed channels, where the
+    /// chain lets it: what the node's handshake announces
+    /// ([`crate::wire::SEAL_CAPABILITY`]). Asked under the chain lock: it
+    /// answers at once. The default does not.
+    fn offers_seals(&self) -> bool {
+        false
+    }
 
     /// Called once, when the component is installed, with the handle it may
     /// send through at any time. The default ignores it.
@@ -3641,18 +3651,20 @@ impl Node {
     /// that, a wallet's node is not told apart from any other; and the token
     /// never carries an id: the node id is what a channel session
     /// authenticates, and a stable one in the user agent would link every
-    /// address the wallet connects from, through Tor or not.
-    fn user_agent(&self, open: bool) -> String {
+    /// address the wallet connects from, through Tor or not. The token of
+    /// sealed channels comes after it, where one may open at `tip`
+    /// ([`crate::seal::is_open`]).
+    fn user_agent(&self, network: Network, tip: u64, open: bool) -> String {
+        let mut agent = user_agent_base();
         if open && self.channels_enabled() {
-            format!(
-                "{}{}{}",
-                user_agent_base(),
-                crate::wire::CHANNELS_CAPABILITY,
-                crate::wire::SPLICE_CAPABILITY
-            )
-        } else {
-            user_agent_base()
+            agent.push_str(crate::wire::CHANNELS_CAPABILITY);
+            agent.push_str(crate::wire::SPLICE_CAPABILITY);
+            let sink = self.channel_sink();
+            if crate::seal::is_open(network, tip) && sink.is_some_and(|s| s.offers_seals()) {
+                agent.push_str(crate::wire::SEAL_CAPABILITY);
+            }
         }
+        agent
     }
 
     /// Sends a channel message to `peer`, but only if that peer advertised the
@@ -5660,7 +5672,8 @@ impl Node {
             let (nonce, height, user_agent) = {
                 let g = self.shared.lock().unwrap();
                 let open = open && crate::policy::reached(g.network, g.chain.height());
-                (g.nonce, g.chain.height(), self.user_agent(open))
+                let tip = g.chain.height();
+                (g.nonce, tip, self.user_agent(g.network, tip, open))
             };
             let v = Message::Version {
                 version: PROTOCOL_VERSION,
@@ -6326,7 +6339,11 @@ impl Node {
                                             version: PROTOCOL_VERSION,
                                             timestamp: unix_now(),
                                             nonce: local_nonce,
-                                            user_agent: self.user_agent(open_at_handshake),
+                                            user_agent: self.user_agent(
+                                                network,
+                                                height,
+                                                open_at_handshake,
+                                            ),
                                             start_height: height,
                                         },
                                     });
@@ -6373,6 +6390,9 @@ impl Node {
                                         local_nonce,
                                         remote_nonce: p.remote_nonce.unwrap_or(0),
                                         splices: crate::wire::user_agent_advertises_splices(
+                                            &p.user_agent,
+                                        ),
+                                        seals: crate::wire::user_agent_advertises_seals(
                                             &p.user_agent,
                                         ),
                                     });
@@ -7886,6 +7906,7 @@ impl Node {
                                 local_nonce,
                                 remote_nonce: p.remote_nonce.unwrap_or(0),
                                 splices: crate::wire::user_agent_advertises_splices(&p.user_agent),
+                                seals: crate::wire::user_agent_advertises_seals(&p.user_agent),
                             });
                             channel_in = link.map(|l| (bytes, l));
                         }
@@ -9265,6 +9286,41 @@ mod tests {
         assert!(channel_capable(Network::Testnet, v, &ua));
         let older = format!("q21:0.4{}", crate::wire::CHANNELS_CAPABILITY);
         assert!(channel_capable(Network::Testnet, v, &older));
+    }
+
+    /// The word of sealed channels is said by a node whose channels offer them,
+    /// where its own tip lets one open, and by no other: a peer that reads it
+    /// sends what an older one takes for a fault.
+    #[test]
+    fn sealed_channels_are_announced_only_where_one_may_open() {
+        struct Offers(bool);
+        impl ChannelSink for Offers {
+            fn deliver(&self, _: u64, _: &ChannelLink, _: &[u8]) -> ChannelOutcome {
+                ChannelOutcome::default()
+            }
+            fn offers_seals(&self) -> bool {
+                self.0
+            }
+        }
+        use crate::wire::user_agent_advertises_seals as announced;
+        let gate = crate::consensus::FORFEIT_ACTIVATION_TESTNET + crate::seal::MARGIN;
+        let (a, b) = node_pair();
+        let says = |n: &Node, net, tip| announced(&n.user_agent(net, tip, true));
+        assert!(!says(&a, Network::Regtest, 5), "no channels at all");
+        a.set_channel_sink(Arc::new(Offers(true)));
+        b.set_channel_sink(Arc::new(Offers(false)));
+        assert!(says(&a, Network::Regtest, 5));
+        assert!(!says(&b, Network::Regtest, 5));
+        assert!(!says(&a, Network::Testnet, gate - 1));
+        assert!(says(&a, Network::Testnet, gate));
+        assert!(!says(&a, Network::Mainnet, u64::MAX));
+        let whole = a.user_agent(Network::Regtest, 5, true);
+        assert!(whole.ends_with("+chanv3+splice1+seal1"), "{whole}");
+        assert!(whole.len() <= crate::wire::MAX_USER_AGENT);
+        assert_eq!(shown_agent(&whole), format!("\"{whole}\""));
+        assert!(!announced(&a.user_agent(Network::Regtest, 5, false)));
+        // The word alone, without channels, is nothing.
+        assert!(!announced("q21:0.6.12+seal1"));
     }
 
     /// A channel peer advertises the channel protocol 3 and, on testnet,
