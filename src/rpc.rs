@@ -37,12 +37,6 @@ use crate::utxo::UtxoView;
 use crate::wallet::Wallet;
 use std::sync::{Arc, Mutex};
 
-/// The atomic swap methods, the Q21 side (see [`crate::swap`]).
-#[cfg(feature = "mldsa")]
-mod swaps;
-#[cfg(feature = "mldsa")]
-pub use swaps::{NO_SWAP_RECORDS, SWAP_MAINNET_REFUSAL, SWAP_TOOLS_ONLY};
-
 /// JSON-RPC 2.0 error codes.
 pub const ERR_PARSE: i64 = -32700;
 
@@ -972,13 +966,6 @@ pub struct RpcContext {
     /// Absent off regtest and wherever channels are not wired.
     #[cfg(feature = "mldsa")]
     pub channels: Option<Arc<crate::channel::manager::ChannelManager>>,
-    /// The atomic swap records (see [`crate::swap`]): on regtest, where the
-    /// swap methods are tools for a chain on this computer, and on a public
-    /// test network only when an earlier version left some in the folder of
-    /// this wallet. Absent otherwise: no swap method does anything then, and
-    /// no folder exists.
-    #[cfg(feature = "mldsa")]
-    pub swaps: Option<Arc<crate::swap::SwapBook>>,
     /// The backup-code checks of the last minute (see [`BackupChecks`]).
     pub backup_checks: BackupChecks,
     /// The payments the wallet holds until the network lets them in (see
@@ -1643,8 +1630,6 @@ impl RpcContext {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
-            #[cfg(feature = "mldsa")]
-            swaps: None,
             backup_checks: BackupChecks::default(),
             held: Default::default(),
         }
@@ -2621,30 +2606,6 @@ impl RpcContext {
             (
                 "channelrefuse",
                 "[wallet] Refuse a channel asked for (connection, as in channelasks)",
-            ),
-            (
-                "swapprepare",
-                "[wallet] [regtest only] Atomic swap, claimer side: a fresh claim key to give the counterparty, and with secret true a secret this wallet makes and keeps ([secret])",
-            ),
-            (
-                "swaplock",
-                "[wallet] [regtest only] Atomic swap: lock coins claimable with the secret and the counterparty's key, refundable from a height (claim_key, units, [hash], [timeout_blocks] or [timeout_height], [priority], [preview], [max_fee])",
-            ),
-            (
-                "swapimport",
-                "[wallet] [regtest only] Atomic swap, claimer side: check the counterparty's lock and attach it to a prepared swap (id, txid, vout, policy, [units])",
-            ),
-            (
-                "swapclaim",
-                "[wallet] [regtest, or a swap an earlier version left] Atomic swap: claim a lock with the secret, before the refund height (id, [preimage], [priority, fast by default], [preview], [max_fee], [race])",
-            ),
-            (
-                "swaprefund",
-                "[wallet] [regtest, or a swap an earlier version left] Atomic swap: take a lock back, from its refund height (id, [priority, fast by default], [preview], [max_fee])",
-            ),
-            (
-                "swapstatus",
-                "[wallet] [regtest, or a swap an earlier version left] Atomic swaps: where each stands, the secret a claim revealed, what to do next; sends again what a crash interrupted ([id], [reveal_secret])",
             ),
         ]);
         m.extend([
@@ -4363,9 +4324,6 @@ impl RpcContext {
                 | "channelclose"
                 | "nameregister"
                 | "identitysweep"
-                | "swaplock"
-                | "swapclaim"
-                | "swaprefund"
         )
     }
 
@@ -4495,18 +4453,6 @@ impl RpcContext {
             "channelasks" => self.channelasks(),
             #[cfg(feature = "mldsa")]
             "channelrefuse" => self.channelrefuse(params),
-            #[cfg(feature = "mldsa")]
-            "swapprepare" => self.swap_new().and_then(|()| self.swapprepare(params)),
-            #[cfg(feature = "mldsa")]
-            "swaplock" => self.swap_new().and_then(|()| self.swaplock(params)),
-            #[cfg(feature = "mldsa")]
-            "swapimport" => self.swap_new().and_then(|()| self.swapimport(params)),
-            #[cfg(feature = "mldsa")]
-            "swapclaim" => self.swap_known().and_then(|()| self.swapclaim(params)),
-            #[cfg(feature = "mldsa")]
-            "swaprefund" => self.swap_known().and_then(|()| self.swaprefund(params)),
-            #[cfg(feature = "mldsa")]
-            "swapstatus" => self.swapstatus_tool(params),
             "namecheck" => self.namecheck(params),
             "namelookup" => self.namelookup(params),
             // A public explorer does not say back what a visitor sent: its
@@ -7632,9 +7578,6 @@ impl RpcContext {
 
     fn getbalance(&self) -> Result<Json, Json> {
         let w = self.require_wallet()?;
-        // Read before the wallet is taken: the swap records come first.
-        #[cfg(feature = "mldsa")]
-        let in_swaps = self.in_swaps();
         // --- Do not copy the whole UTXO set at every call.
         //
         // `c.utxo.clone()` duplicated the entire UTXO set - hundreds of
@@ -7719,12 +7662,6 @@ impl RpcContext {
             .set("spendable_outputs", Json::u64(n_spendable as u64))
             .set("derived_addresses", Json::u64(g.next_index() as u64))
             .set("height", Json::u64(height));
-        // What this wallet's own swap locks hold: said only where there are
-        // swap records.
-        #[cfg(feature = "mldsa")]
-        if let Some(units) = in_swaps {
-            response = response.set("in_swaps", amount_json(Amount::from_units(units)));
-        }
         if frozen.units() > 0 {
             response = response
                 .set("frozen_by_reuse", amount_json(frozen))
@@ -9825,8 +9762,6 @@ mod tests {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
-            #[cfg(feature = "mldsa")]
-            swaps: None,
             backup_checks: BackupChecks::default(),
             held: Default::default(),
             index: None,
@@ -9876,8 +9811,6 @@ mod tests {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
-            #[cfg(feature = "mldsa")]
-            swaps: None,
             backup_checks: BackupChecks::default(),
             held: Default::default(),
             index: None,
@@ -14339,8 +14272,6 @@ mod tests {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
-            #[cfg(feature = "mldsa")]
-            swaps: None,
             backup_checks: BackupChecks::default(),
             held: Default::default(),
             index: None,
@@ -14942,8 +14873,6 @@ mod tests {
             tor: None,
             #[cfg(feature = "mldsa")]
             channels: None,
-            #[cfg(feature = "mldsa")]
-            swaps: None,
             backup_checks: BackupChecks::default(),
             held: Default::default(),
             index: None,

@@ -2529,13 +2529,6 @@ impl Wallet {
     pub fn channel_seed(&self) -> [u8; 32] {
         tagged_hash_parts(tags::WALLET_SEED, &[&self.seed, b"channels"]).0
     }
-
-    /// A seed dedicated to this wallet's atomic swaps, derived from the wallet
-    /// seed without exposing it, and apart from the channels' seed: every
-    /// swap key and every swap secret derives from it (see [`crate::swap`]).
-    pub fn swap_seed(&self) -> [u8; 32] {
-        tagged_hash_parts(tags::WALLET_SEED, &[&self.seed, b"swaps"]).0
-    }
 }
 
 /// Signing side of ML-DSA, isolated as verification is in `sig`.

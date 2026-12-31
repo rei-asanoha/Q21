@@ -62,8 +62,6 @@ fn server(with_wallet: bool, token: Option<&str>) -> ServerHandle {
         tor: None,
         #[cfg(feature = "mldsa")]
         channels: None,
-        #[cfg(feature = "mldsa")]
-        swaps: None,
         backup_checks: Default::default(),
         held: Default::default(),
         node,
@@ -185,8 +183,6 @@ fn server_and_node() -> (ServerHandle, Arc<Node>) {
         tor: None,
         #[cfg(feature = "mldsa")]
         channels: None,
-        #[cfg(feature = "mldsa")]
-        swaps: None,
         backup_checks: Default::default(),
         held: Default::default(),
     };

@@ -46,8 +46,6 @@ fn funded() -> Arc<RpcContext> {
         tor: None,
         #[cfg(feature = "mldsa")]
         channels: None,
-        #[cfg(feature = "mldsa")]
-        swaps: None,
         backup_checks: Default::default(),
         held: Default::default(),
         index: None,

@@ -6481,12 +6481,6 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             })),
             #[cfg(feature = "mldsa")]
             channels: channel_manager,
-            // Only where the wallet methods run: see `swap_records`.
-            #[cfg(feature = "mldsa")]
-            swaps: (rpc_wallet && !wallet_less)
-                .then(|| swap_records(datadir, network))
-                .flatten()
-                .map(std::sync::Arc::new),
             backup_checks: Default::default(),
             held: held_payments.clone(),
         };
@@ -6501,10 +6495,6 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     const HELD_TICK_SOONEST: std::time::Duration = std::time::Duration::from_secs(1);
     if let Some(ctx) = rpc_ready.get() {
         ctx.held_tick();
-        #[cfg(feature = "mldsa")]
-        for left in ctx.swaps_left() {
-            println!("  {left}");
-        }
     }
     let mut last_held_tick = std::time::Instant::now();
     let mut held_tip = node.with_chain(|c| c.tip_id());
@@ -7564,31 +7554,6 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // the system kill the process.
     q21_core::shutdown::shutdown_done();
     Ok(())
-}
-
-/// The atomic swap records of this wallet, in the folder `swaps` beside the
-/// channels' journals, which only this account reads.
-///
-/// On regtest, always: the swap methods are tools for a chain on this
-/// computer. On a public test network no swap begins: only the records
-/// version 0.6.8 may have left are opened, so that what one still locks is
-/// said at the start and can be taken back; without any, no folder is made.
-/// Nothing in that folder is deleted or renamed, whatever else it holds.
-#[cfg(feature = "mldsa")]
-fn swap_records(datadir: &Path, network: Network) -> Option<q21_core::swap::SwapBook> {
-    q21_core::swap::terms(network)?;
-    let dir = datadir.join("swaps");
-    let book = q21_core::swap::SwapBook::open(&dir);
-    if network != Network::Regtest && !book.has_records() {
-        return None;
-    }
-    match create_private_dir(&dir) {
-        Ok(()) => Some(book),
-        Err(e) => {
-            eprintln!("WARNING: swap records not read: {}: {e}", dir.display());
-            None
-        }
-    }
 }
 
 /// HTTP router of the node.
@@ -8866,44 +8831,6 @@ mod tests {
             assert!(e.contains("16 to 4096"), "{e}");
         }
         assert_eq!(q21_core::consensus::BODY_BUDGET_BYTES, 128 * 1024 * 1024);
-    }
-
-    /// The folder `swaps` of an earlier version: opened on a public test
-    /// network only when it holds the record of a swap, read as it is, and
-    /// never made there. On regtest it is always there; on mainnet, never.
-    #[cfg(feature = "mldsa")]
-    #[test]
-    fn an_old_swap_folder_is_read_and_a_new_one_never_made() {
-        use super::swap_records;
-        use q21_core::address::Network;
-        let d = std::env::temp_dir().join(format!("q21-swap-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let swaps = d.join("swaps");
-        for n in [Network::Testnet, Network::Mainnet] {
-            assert!(swap_records(&d, n).is_none());
-            assert!(!d.exists(), "a folder was made");
-        }
-        // What else the folder may hold is no record of this version's.
-        std::fs::create_dir_all(&swaps).unwrap();
-        let id = "5a".repeat(16);
-        for name in ["account.key", &format!("{id}.other"), "note.swap"] {
-            std::fs::write(swaps.join(name), name).unwrap();
-        }
-        assert!(swap_records(&d, Network::Testnet).is_none());
-        std::fs::write(swaps.join(format!("{id}.swap")), "damaged").unwrap();
-        assert!(swap_records(&d, Network::Mainnet).is_none());
-        let book = swap_records(&d, Network::Testnet).expect("a record is there");
-        let (records, unreadable) = book.list();
-        assert_eq!((records.len(), unreadable.len()), (0, 1));
-        for name in ["account.key", &format!("{id}.other"), "note.swap"] {
-            assert_eq!(std::fs::read_to_string(swaps.join(name)).unwrap(), name);
-        }
-        let kept = std::fs::read_to_string(swaps.join(format!("{id}.swap"))).unwrap();
-        assert_eq!(kept, "damaged");
-        let _ = std::fs::remove_dir_all(&d);
-        assert!(swap_records(&d, Network::Regtest).is_some());
-        assert!(swaps.is_dir());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A new directory records that it is catching up, and a restart keeps
