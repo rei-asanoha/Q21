@@ -1,9 +1,9 @@
 # Sixth Q21 campaign — the whole system, attacked to take it over (0.5.6 → 0.5.7)
 
-*Version 0.5.6, then the 0.5.7 candidate. Seven reviewers, each with a lab of
-three to four nodes on a private test chain, attacked one area each —
+*Version 0.5.6, then the 0.5.7 candidate. An internal review in seven passes,
+each with a lab of three to four nodes on a private test chain and one area —
 consensus and money, transaction signatures, the peer network, the wallet,
-payment channels, storage, and the operation of public servers — with one
+payment channels, storage, and the operation of public servers — and one
 goal: take control of the chain, create money, slip in false data, or send a
 payment somewhere it was not meant to go. Every fix was then attacked again,
 differently, five rounds in all, until nothing gave.*

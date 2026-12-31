@@ -530,6 +530,85 @@ fn two_nodes_open_pay_and_cooperatively_close() {
     assert_eq!(gf + ga + CLOSE_FEE, capacity, "conserved to the unit");
 }
 
+/// A payment names the state its holder reviewed: of any number of calls
+/// naming one state, one pays. The second meets the first in flight; once it
+/// settled, the state has moved and the call is refused, the balances as they
+/// were. Without a state, a payment is made as before.
+#[test]
+fn a_payment_prepared_on_another_state_is_refused() {
+    let funder_seed = [0x1bu8; 32];
+    let acceptor_seed = [0x2bu8; 32];
+    let (wallet, chain) = setup(funder_seed);
+    let dir = tmpdir("expect-state");
+    let mut p = managers(
+        funder_seed,
+        acceptor_seed,
+        wallet.clone(),
+        chain.clone(),
+        Hash256([0x5b; 32]),
+        &dir,
+    );
+    let capacity = {
+        let w = wallet.lock().unwrap();
+        let c = chain.lock().unwrap();
+        (w.balance(&c.chain.utxo, c.chain.height()).units() / 4).max(2 * MIN_OUTPUT_VALUE)
+    };
+    let hello = p.funder.open(A_PEER, capacity, None, None).unwrap();
+    p.queue.push_back((1, hello));
+    p.pump();
+    let cid = p.funder.list()[0].channel_id;
+    for _ in 0..DEPTH {
+        chain.lock().unwrap().mine(&[]);
+    }
+    let rf = p.funder.funding_confirmed(cid).unwrap();
+    let ra = p.acceptor.funding_confirmed(cid).unwrap();
+    p.queue.push_back((1, rf));
+    p.queue.push_back((0, ra));
+    p.pump();
+
+    let seen = p.funder.info(cid).unwrap().state_number;
+    let first = p.funder.pay_at(cid, 300_000, Some(seen)).unwrap();
+    // The same request again, before anything left: one is in flight.
+    let again = p.funder.pay_at(cid, 300_000, Some(seen)).unwrap_err();
+    assert!(again.contains("already in flight"), "{again}");
+    p.queue.push_back((1, first));
+    p.pump();
+    let settled = p.funder.info(cid).unwrap();
+    assert!(settled.state_number > seen && !settled.in_flight);
+    assert_eq!(settled.local_balance, capacity - 300_000);
+
+    // The same request once more, after it settled: the state has moved.
+    let late = p.funder.pay_at(cid, 300_000, Some(seen)).unwrap_err();
+    assert!(late.starts_with("the channel moved"), "{late}");
+    // So does one that names a state still to come.
+    assert!(p
+        .funder
+        .pay_at(cid, 300_000, Some(settled.state_number + 1))
+        .is_err());
+    p.pump();
+    let after = p.funder.info(cid).unwrap();
+    assert_eq!(after.state_number, settled.state_number);
+    assert!(
+        !after.in_flight,
+        "a refused payment left something in flight"
+    );
+    assert_eq!(after.local_balance, capacity - 300_000, "paid twice");
+    assert_eq!(p.acceptor.info(cid).unwrap().local_balance, 300_000);
+
+    // The state it is at, or none named: paid.
+    let now = p
+        .funder
+        .pay_at(cid, 200_000, Some(after.state_number))
+        .unwrap();
+    p.queue.push_back((1, now));
+    p.pump();
+    let plain = p.funder.pay(cid, 100_000).unwrap();
+    p.queue.push_back((1, plain));
+    p.pump();
+    assert_eq!(p.acceptor.info(cid).unwrap().local_balance, 600_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[cfg(feature = "audit")]
 fn a_revoked_broadcast_is_punished_before_the_delay() {
@@ -2433,6 +2512,89 @@ fn unfunded_channels_expire_when_nothing_is_at_stake() {
     assert!(p.acceptor.info(cid).is_none());
     assert!(p.funder.info(cid).is_none());
     assert_eq!((journals("acceptor"), journals("funder")), (0, 0));
+}
+
+/// An opening the peer never answered to the end is given up at the holder's
+/// request: before its Accept, and before its signature over our first
+/// commitment, the funding has not left. The coins held for it are free
+/// again, an answer that comes later funds nothing and is no misconduct, and
+/// the next opening goes through. Once that signature is in, the funding is
+/// out: nothing is given up any more.
+#[test]
+fn an_opening_never_answered_is_given_up_and_frees_its_coins() {
+    let funder_seed = [0xc5u8; 32];
+    let acceptor_seed = [0xc6u8; 32];
+    let (wallet, chain) = setup(funder_seed);
+    let dir = tmpdir("give-up");
+    let mut p = managers(
+        funder_seed,
+        acceptor_seed,
+        wallet.clone(),
+        chain.clone(),
+        Hash256([0x5f; 32]),
+        &dir,
+    );
+    p.reconnect();
+    p.pump();
+    let one = |r: q21_core::channel::manager::Reaction| -> Vec<u8> {
+        assert_eq!(r.penalize, 0);
+        r.frames.into_iter().next().expect("a frame")
+    };
+    let height = || chain.lock().unwrap().chain.height();
+    let held = || {
+        let (c, w) = (chain.lock().unwrap(), wallet.lock().unwrap());
+        c.chain.utxo.iter().filter(|(o, _)| w.is_locked(o)).count()
+    };
+    let kept = || {
+        std::fs::read_dir(dir.join("funder"))
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|x| x == "jrnl" || x == "peer")
+            })
+            .count()
+    };
+    let capacity = 4 * MIN_OUTPUT_VALUE * 10;
+    let start = height();
+    for answered in [false, true] {
+        let hello = p.funder.open(A_PEER, capacity, None, None).unwrap();
+        let hello_back = one(p.acceptor.deliver(F_PEER, &hello));
+        let open = one(p.funder.deliver(A_PEER, &hello_back));
+        let cid = p.funder.list()[0].channel_id;
+        let accept = one(p.acceptor.deliver(F_PEER, &open));
+        // The answer that comes too late: its Accept, or its signature.
+        let late = if answered {
+            let funding = one(p.funder.deliver(A_PEER, &accept));
+            assert!(held() > 0, "the coins of the funding are not held");
+            one(p.acceptor.deliver(F_PEER, &funding))
+        } else {
+            accept
+        };
+        assert_eq!(p.funder.info(cid).unwrap().phase, Phase::Opening);
+        // The other side has no such opening to give up.
+        assert!(!p.acceptor.give_up_opening(cid));
+        assert!(p.acceptor.info(cid).is_some());
+        assert!(p.funder.give_up_opening(cid));
+        assert!(p.funder.info(cid).is_none());
+        assert_eq!((held(), kept()), (0, 0), "answered: {answered}");
+        let r = p.funder.deliver(A_PEER, &late);
+        assert_eq!(r.penalize, 0, "a late answer is misconduct");
+        assert!(r.frames.is_empty(), "a late answer is followed");
+        assert!(p.funder.list().is_empty());
+        assert_eq!((held(), height()), (0, start), "a late answer funds it");
+        assert!(!p.funder.give_up_opening(cid), "given up twice");
+    }
+    // The next opening goes through, and nothing gives it up.
+    let hello = p.funder.open(A_PEER, capacity, None, None).unwrap();
+    p.queue.push_back((1, hello));
+    p.pump();
+    let cid = p.funder.list()[0].channel_id;
+    assert!(height() > start, "the funding did not leave");
+    assert_eq!(p.funder.info(cid).unwrap().phase, Phase::Funded);
+    assert!(!p.funder.give_up_opening(cid));
+    assert_eq!(p.funder.info(cid).unwrap().phase, Phase::Funded);
 }
 
 /// A funder that broadcast its funding keeps the channel, however long the

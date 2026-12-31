@@ -67,6 +67,139 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.8 to 0.6.9
+
+0.6.9 changes no rule of the chain and no peer-to-peer or channel message: a
+0.6.8 node and a 0.6.9 node accept the same blocks, relay the same
+transactions and pay each other over the same channels. Mining does not need
+to stop, there is no deadline, and a node that serves no wallet page has
+nothing to do. It changes the **wallet page**: on the simple screen, paying a
+person and sending over the chain are now two separate ways in. It also
+withdraws the swap module that 0.6.8 had brought for a first trial.
+
+**If a swap is under way in your 0.6.8 wallet, finish it before you upgrade.**
+See "The swap module of 0.6.8" below. If you never turned that module on, or
+if every swap shows **Done**, there is nothing to do.
+
+The testnet schedule is unchanged: payment channels open since block 4,980,
+names since block 5,200, block timestamps strictly after their parent's from
+block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.8 | 0.6.9 |
+|---|---|---|
+| For a wallet: Send | Choosing a person who can be paid instantly makes the payment instant by itself. Offline, or above what one channel holds, it goes the ordinary way | **Send** is for transfers over the chain alone: the address book, an address, a fee |
+| For a wallet: paying a person | From **Send** | From their face in the **Instant payment** block, on a screen of their own. When the channel cannot carry the payment, the screen says why and offers to send over the chain: nothing switches by itself |
+| For a wallet: money arriving | The figures change | One line under the bar, on every screen of the simple mode, until closed: an instant payment, a transfer arriving, then confirmed |
+| For a wallet: a channel opening | The blocks are counted for the side that opens | Both sides see the same count, block by block. Someone offline no longer carries the lightning bolt |
+| For a wallet: closing a channel | On the full screen | From the person's screen on the simple one as well (**Get my Q21 back**), when both wallets agree. The other side is told, and both follow the closing. Closing alone stays on the full screen |
+| For a wallet: adding a person who is not found | Says so | Also proposes the close names of your contacts |
+| For a wallet: the block **Instant payment** after a launch | Could take about a minute when the first reading came too early | Read again after a few seconds |
+| For a wallet: atomic swaps | A module for the test networks, off by default, with its card in **Info** and its page `/swap` | Withdrawn, with its card, its page, its settings and its methods. Swaps are to come back in a later version, with Bitcoin and Litecoin. The keys 0.6.8 wrote in `settings.txt` are ignored |
+| For test scripts | `getinfo` answers `swaps`; `swapmodule` and the methods of the module | Gone. `swapprepare`, `swaplock`, `swapimport`, `swapclaim`, `swaprefund` and `swapstatus` stay, for a chain on this computer (regtest), where they no longer need a switch |
+
+## The swap module of 0.6.8
+
+This concerns only a wallet of the test network whose holder turned the module
+on. Test coins have no value; the steps below matter all the same if you want
+yours back.
+
+**Before upgrading**, open **Info**, then **Swap (test)**: wait until the swap
+shows **Done**, or until your coins are back. 0.6.8 does the rest by itself as
+long as it runs.
+
+**If you upgraded in the middle of a swap**, nothing is deleted: the folder
+`swaps` stays whole in the data directory, and at each start 0.6.9 writes what
+is still locked, in its window or in `wallet.log` when it runs without one.
+But 0.6.9 finishes no swap by itself, and knows nothing of the coins of the
+other chain.
+
+- The simplest is to close the wallet and to open the same data directory with
+  0.6.8 again, to finish there. If the Q21 are locked **for you**, do it at
+  once: from the refund height on, about two days after the lock, the other
+  person can take them back.
+- Q21 that **you** locked are in no hurry: only the other person can take them
+  in your place, and only once you have collected your side. From the refund
+  height on, 0.6.9 can bring them back too, by hand, with the two calls below.
+  It never does it by itself: it cannot tell whether you were already paid.
+- Q21 locked for you can be taken with 0.6.9 if you know the secret of the
+  swap: `swapclaim`, with `id` and `preimage`.
+
+By hand, with a token of your choice alone in a file only you can read:
+
+```bash
+q21 --datadir <data directory> node --rpc 127.0.0.1:21080 --rpc-wallet --rpc-token-file <file>
+curl -s http://127.0.0.1:21080/rpc -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"swapstatus","params":{}}'
+curl -s http://127.0.0.1:21080/rpc -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"swaprefund","params":{"id":"<id>"}}'
+```
+
+The first call lists the swaps, with their `id`; the second takes one back.
+
+**Keep the folder `swaps`** as long as you may want the test coins of the
+other chain back: it holds the only copy of their key, and only 0.6.8 reads
+it.
+
+## Who should upgrade, and when
+
+Every wallet, when its holder wants, once no swap is under way: the change is
+in the wallet page. The person you pay instantly may still run 0.6.8. A miner
+or an entry point sees no difference. All versions since 0.6.0 work together.
+
+The data directory needs no conversion. Apart from a swap under way (above),
+0.6.8 opens it again as it was.
+
+## The servers
+
+Same steps as for 0.6.8. Nothing changes in the services, their ceilings or
+Caddy.
+
+---
+
+# Upgrading from 0.6.7 to 0.6.8
+
+0.6.8 changes no rule of the chain and no peer-to-peer or channel message: a
+0.6.7 node and a 0.6.8 node accept the same blocks, relay the same
+transactions and pay each other over the same channels. Mining does not need
+to stop, and there is no deadline. It brings **instant payment** to the
+simple screen of the wallet page: until now, the private channels were on the
+full screen only. It also brings a first trial of **atomic swaps**, for the
+test networks only, off until its holder turns it on; 0.6.9 withdraws it.
+
+The testnet schedule is unchanged: payment channels open since block 4,980,
+names since block 5,200, block timestamps strictly after their parent's from
+block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.7 | 0.6.8 |
+|---|---|---|
+| For a wallet: Home | The balance, the mining button, the last movements | A block **Instant payment** as well: the people you share a private channel with, in color when they can be paid now, with the amount you can send. It opens unfolded at every launch |
+| For a wallet: Send | Every payment of the simple screen goes on the chain | Choosing a person who can be paid instantly does so by itself: no fee, no speed to choose. Offline, or above what one channel holds, the page says so and the payment goes the ordinary way |
+| For a wallet: adding a person | On the full screen | On the simple screen too, in three steps: who, the six words, the amount. A person paid three times in thirty days at the same address is suggested once |
+| For a wallet: History and the last movements | The movements of the chain | The instant payments too, marked as such: they are taken from, or added to, the amount set aside in the channel |
+| For a wallet: a lost answer | A channel payment asked again after a lost answer could be made twice | The page names the state of the channel it reviewed, and the node pays at that state or not at all |
+| For a wallet: atomic swaps | — | A separate module, **off by default**, refused on the main network: test coins only, below 5 Q21, one swap at a time, between two people who pass each other three short texts. On, it keeps a folder `swaps` in the data directory, with the swaps and the key of a test account of its own: neither comes back from the backup code. Withdrawn in 0.6.9: finish a swap before going there |
+| For test scripts | `channelpay` takes `channel_id` and `amount` | It also takes `expect_state`, a whole number, optional: the `state` of the channel as `channelinfo` or `channellist` gave it. If the channel has moved since, nothing is paid and the error starts with "the channel moved since this payment was prepared". Without it, nothing changes |
+| For test scripts | `channelclose` with `force` refuses an opening that the other wallet never answered: the coins wait for its expiry, a day later | It gives that opening up at once and answers `status: "given_up"`: nothing of it had reached the chain, and its coins are free again. With `unfunded_only`, it does only that, and never closes a channel that is funded |
+
+## Who should upgrade, and when
+
+Every wallet, when its holder wants: the change is in the wallet page. The
+person you pay instantly may still run 0.6.7. A miner or an entry point sees
+no difference. All versions since 0.6.0 work together. Do not go back to
+0.6.7 while a swap is in progress: that version would neither take the coins
+nor take them back.
+
+## The servers
+
+Same steps as for 0.6.7. Nothing changes in the services, their ceilings or
+Caddy.
+
+---
+
 # Upgrading from 0.6.6 to 0.6.7
 
 0.6.7 changes no rule of the chain and no peer-to-peer or channel message: a
@@ -1242,7 +1375,7 @@ needs every node on 0.4.10 or later first.
 0.4.9 is a drop-in replacement: same protocol (4), same chain, same data
 directory, same wallet file. A 0.4.8 node and a 0.4.9 node talk to each
 other. It comes out of the two-hour endurance test of 18 October 2026: three
-agents at three payments a second each, about 23,000 payments accepted.
+test wallets at three payments a second each, about 23,000 payments accepted.
 Nothing was lost to the chain itself, but the entry points froze for minutes
 at a time, the wallets showed "no response" all at once, and about 4 % of
 the accepted payments never reached a block. A second round of local testing,

@@ -661,7 +661,7 @@ mod tests {
 
     /// A hole in the block file must not bring back an old side branch.
     ///
-    /// Seen on a testnet agent: blocks it had once mined alone were still in
+    /// Seen on a test node: blocks it had once mined alone were still in
     /// its file, a body of the real chain was missing below, and at restart
     /// the old branch passed for the best chain. The node fell back hundreds
     /// of blocks and presented that branch to its peers.

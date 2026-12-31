@@ -296,6 +296,7 @@ fn a_payment_left_out_by_a_congested_network_is_sped_up_by_its_change() {
         set_reachable: None,
         tor: None,
         channels: None,
+        swaps: None,
         backup_checks: Default::default(),
         held: Default::default(),
         index: None,

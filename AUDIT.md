@@ -28,7 +28,7 @@ zero, and got paid for it. No computation. Two uncles per block, at every
 block, indefinitely — each fake uncle having a fresh identifier, the
 anti-double-payment rule never saw it.
 
-The auditor's measurement: *"block 5 issues 725,937 instead of 345,685,
+The review's measurement: *"block 5 issues 725,937 instead of 345,685,
 ×2.10"*.
 
 **Fix**: an uncle must carry the difficulty the chain required at its height.
@@ -44,7 +44,7 @@ could therefore issue 210% of what it was due, and nothing in the code ever
 compared cumulative emission against the cap. The protocol's real maximum
 emission came to **44,099,999 Q21**, for an announced cap of 21,000,001.
 
-The auditor's measurement: *"real maximum emission 44,099,999 Q21 against an
+The review's measurement: *"real maximum emission 44,099,999 Q21 against an
 announced cap of 21,000,001"*.
 
 **Fix, in two steps.**
@@ -88,7 +88,7 @@ relearned here through an audit.
 The restore loop discarded the return value of `disconnect()`. After resuming
 from a snapshot — where the undo window is short — this loop never made
 progress: the node went around in circles, **holding the chain lock**. The
-auditor's thread never returned.
+thread of the test never returned.
 
 **Fix**: the reorg depth is checked against the undo window **before**
 touching anything, and no loop relies any more on a function that can refuse.
@@ -308,7 +308,7 @@ Two fixes do **not** have a dedicated test, and that must be said:
 
 ## Second wave — the on-disk state (phase 8b)
 
-Five auditors attacked five axes the first wave had not covered. The one that
+Five more internal passes attacked five axes the first wave had not covered. The one that
 paid off most is the most mundane: **what a node reads back at startup**. The
 chain was defended; its files were not.
 
@@ -510,7 +510,7 @@ is kept: `cargo run --release --features mldsa --example bench_sig`.
 **The proof of work has still received no external cryptanalysis.** Since
 phase 6, it has been the most important open point of the project.
 
-And this audit was carried out by auditors I instructed, on code I wrote. It
+And this audit was carried out by the project itself, on its own code. It
 found eleven real flaws, which proves its usefulness — and proves nothing about
 what it did not find. **An external human audit remains necessary before a
 single Q21 has any value.**

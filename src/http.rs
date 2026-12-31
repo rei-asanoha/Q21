@@ -538,7 +538,7 @@ where
     // It has no token: it is an explorer, made to be read by anyone. But this
     // server handles one connection per thread, sixty-four at most: exposed
     // directly, it falls to a handful of connections opened and never
-    // finished - the Slowloris attack, which a penetration audit reproduced
+    // finished - the Slowloris attack, which our penetration audit reproduced
     // here in two lines.
     //
     // The front server, on the other hand, is built for that. So we require
@@ -1468,7 +1468,7 @@ fn read_request(
     // smuggling, and it is the kind of leniency that becomes a vulnerability
     // the day connection reuse is added.
     //
-    // A penetration audit flagged it before this went live. We refuse.
+    // Our own penetration audit flagged it before this went live. We refuse.
     let mut end_of_headers = false;
     for _ in 0..MAX_HEADERS {
         let mut l = String::new();
@@ -1954,7 +1954,7 @@ mod tests {
     /// `Host: explorer.example.org` therefore passed the guard, whereas an
     /// intermediary would have read the first one. Two machines that do not
     /// read the same value for the same field: that is the definition of
-    /// request smuggling. Flagged by the penetration audit before going live.
+    /// request smuggling. Flagged by our own penetration audit before going live.
     #[test]
     fn a_duplicate_host_is_refused_in_both_orders() {
         let h = serve_public_web("127.0.0.1:0", "explorer.example.org".to_string(), echo())

@@ -405,8 +405,8 @@ The page opens on a **simple screen** of four tabs. **Home** has the mining
 button, which is the Q21 logo: its ring turns while the computer mines, and
 a press starts or stops it; the balance, with what is still maturing; the
 last three movements; and the reminder to check the backup code once.
-**Send** puts the contacts in one click, takes an address or a `@name`,
-offers three speeds (Economy, Normal, Fast), and shows the exact figures the
+**Send** puts the contacts in one click, takes an address or a `@name`, for a
+transfer over the chain, offers three speeds (Economy, Normal, Fast), and shows the exact figures the
 node will use (amount, fee, total) before anything is sent; the fee shown is
 the most the node may take. **Receive** shows the address to give, its QR
 code, drawn in the page (no image comes from outside), and Copy, Share and
@@ -458,6 +458,70 @@ sent again by mistake.
 RPC: `holdpayment` (`preview`, or `max_fee`, `request_id` and
 `accept: true`), `listheldpayments`, `cancelheldpayment`; `getbalance`
 answers `held`.
+
+---
+
+## Instant payment on the simple screen (0.6.8, 0.6.9)
+
+Private channels existed on the full screen only. Since 0.6.8, the simple
+**Home** has a block **Instant payment**, under the balance: one face for
+each person you share a channel with, in color with a lightning bolt when
+that person is connected and can be paid now, with the amount you can send;
+in gray, without the bolt, when they are offline. The block opens unfolded at
+every launch, and folds with its arrow.
+
+**Two ways in (0.6.9).** Pressing a face opens the screen of that person, and
+of nobody else: whether they are connected and verified, what can be sent to
+them, the amount, **Review**. The review shows the exact amount and what you
+can still send them afterward; no fee, no speed to choose. The time shown
+after a payment ("Paid in 0.8 seconds") is measured, never written in
+advance. **Send** is for transfers over the chain alone: the address book, an
+address, a fee. When the person is offline, when the amount is above what one
+channel holds, or when there is nothing to send yet, their screen says why
+and offers **Send over the chain**. Nothing switches by itself: that button
+opens **Send**, with the amount, and with the address saved under the same
+name in your address book if there is one. A name proves nothing about an
+address, and the page says so.
+
+**Never twice.** The page names, in each payment, the state of the channel it
+was reviewed on, and the node pays at that state or not at all
+(`expect_state` of `channelpay`). If the answer of the node is lost, the page
+does not send again: it reads the channel, and says what it knows: paid, on
+its way, not left so far, or that the channel moved and that the last
+payments should be looked at. A review closes by itself when its channel
+moves. Before a transfer over the chain leaves while an instant payment has
+no known end, the channel is read again.
+
+**Adding a person** takes three steps: who (a contact, a `@name` or an
+identity address), the comparison of **six words** read aloud by both of you,
+with the same warnings as on the full screen, and the amount set aside, with
+the fee the node will take. Their wallet must be open: it accepts by itself.
+A name that is not found brings the close names of your contacts. The
+channel is ready after the confirmations of its opening (six blocks on the
+test network), and both sides see them counted (0.6.9). A person you paid
+three times in thirty days at the same address is suggested once; **Later**
+puts it away until the next launch.
+
+**Money arriving (0.6.9).** A line under the bar, on every screen of the
+simple mode, says what came: an instant payment and from whom; a transfer
+over the chain, first as arriving, then as confirmed; a channel closing or
+closed. It stays until you press **Close**. What had happened before the page
+was opened is not told again: it is in the latest activity.
+
+**Closing a channel (0.6.9).** **Get my Q21 back**, on the person's screen,
+shows the node's figures (what each side has in the channel, and the closing
+fee) and closes the channel together with the other wallet, which must be
+connected. Both sides are told and follow it; the money is back in the
+balance at the first block. Closing alone, with its long delay and its own
+dangers, stays on the full screen: the simple one never proposes it after a
+failure.
+
+**What stays true of a channel.** Both wallets must be open to pay. While a
+channel is open, do not leave your wallet closed for longer than the page
+says (half the dispute delay of your channels, a day with the default of the
+test network): if the other person ever put an old balance on the chain, your
+wallet must be running to correct it in time. Adding Q21 to a channel opens
+the dialog of the full screen.
 
 ---
 

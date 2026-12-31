@@ -1,16 +1,16 @@
 # Fourteenth Q21 campaign — mainnet readiness, on 0.6.1
 
-*The 0.6.1 release, deployed on the test network, reviewed as if the main network were launching
-next: the architecture, a line-by-line reading of the code cut into forty units, the channel state
+*The 0.6.1 release, deployed on the test network, in an internal review, as if the main network were
+launching next: the architecture, a line-by-line reading of the code cut into forty units, the channel state
 machine as a whole, every consensus rule end to end, the post-quantum posture, the wallet, the
-servers, and the release chain. Five cross-cutting themes were held by senior specialists — the
+servers, and the release chain. Five cross-cutting themes each had a pass of their own — the
 post-quantum posture (T1), mainnet readiness (T2), the channel state machine across restart,
 reorganization and restore (T3), consensus invariants end to end (T4), and the attacker who also
-uses AI tools (T5) — and each finding was verified against the real code by a second, independent
-reader before any fix.*
+uses AI tools (T5) — and each finding was verified against the real code in a second pass before any
+fix.*
 
-*The rule of this campaign: every flaw is measured, fixed, re-tested, and then attacked again by
-specialists whose only task is to get around the fix. Four such rounds were run. The adversary to
+*The rule of this campaign: every flaw is measured, fixed, re-tested, and then attacked again in a
+pass whose only aim is to get around the fix. Four such rounds were run. The adversary to
 imagine was always the same: a skilled human who also masters AI — who generates look-alike names
 and fake guides at scale, automates fuzzing and exploit iteration, runs many cheap nodes, reads our
 public repository and our red-team reports, and talks users, operators and their assistants into
@@ -139,7 +139,7 @@ must take before it exists (below, "Before the main network").
 
 *A last, time-boxed pass on the fixed code with one question only: is there any circumstance in
 which money is created, or the same money is spent or credited twice — on the chain, in a wallet,
-or in a channel? Six specialists, six angles: emission and inflation in the consensus; double
+or in a channel? Six passes, six angles: emission and inflation in the consensus; double
 spending on the chain across reorganizations, restarts, snapshots and pruning; value conservation
 inside a channel; replay and re-spending inside a channel; the wallet; signatures, encodings and
 amounts. Then the same rule as the rest of the campaign: each fix attacked again.*

@@ -1,9 +1,9 @@
 # Q21 attack simulation — severity report
 
-*Phase 8b, adversarial campaign. A team of six analysts read the code thinking
-like attackers, each on one surface: consensus, transaction and block
-validation, the peer-to-peer network, the wallet and keys, the API/explorer,
-and proof of work. The major flaw was **written as attack code and thrown at
+*Phase 8b, adversarial campaign, an internal review: the project attacked its
+own code. Six passes read it as an attacker would, each on one surface:
+consensus, transaction and block validation, the peer-to-peer network, the
+wallet and keys, the API/explorer, and proof of work. The major flaw was **written as attack code and thrown at
 the real program** — not just described. It is fixed, and the fix is proven by
 the same test that demonstrated the flaw.*
 

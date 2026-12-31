@@ -1899,7 +1899,7 @@ pub const FLOOD_INPUT_THRESHOLD: u64 = 16;
 /// two inputs) is still served unhindered.
 ///
 /// Sixteen since 0.4.9, eight before. In the endurance test, an entry point
-/// relaying three agents to a wallet passed on nine payments a second, about
+/// relaying three test wallets to another passed on nine payments a second, about
 /// twelve verifications: more than one peer's budget, for a peer doing nothing
 /// but its job. Sixteen covers that with room to spare, and still bounds what
 /// one peer can impose to about five milliseconds of verification a second.
@@ -3689,7 +3689,7 @@ impl Node {
 
     /// A stable, sorted view of every connected peer, for the RPC. The `id` is
     /// the one [`Node::send_channel`] and `channelopen` take: it is fixed for
-    /// the life of the connection, so an agent can read it here and name it.
+    /// the life of the connection, so a caller can read it here and name it.
     pub fn peer_list(&self) -> Vec<PeerInfo> {
         let g = self.shared.lock().unwrap();
         let mut v: Vec<PeerInfo> = g

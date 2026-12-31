@@ -110,6 +110,9 @@ pub const PAGE: &str = r##"<!doctype html>
 
 *{box-sizing:border-box}
 html,body{height:100%}
+/* The caret belongs to the fields: a click on a text shows none. */
+html{caret-color:transparent}
+input,textarea{caret-color:auto}
 body{
   margin:0;background:var(--bg);color:var(--text);
   font-family:var(--sans);font-size:15px;line-height:1.55;
@@ -471,7 +474,7 @@ ol.words li{counter-increment:w;font-family:var(--mono);font-size:1.15rem;font-w
   background:var(--quantum-bg);color:var(--text);border-radius:10px;padding:.45rem .75rem}
 ol.words li::before{content:counter(w) ". ";color:var(--muted);font-size:.8rem}
 label.assume{display:flex;align-items:center;gap:.55rem;margin:.8rem 0 0;color:var(--text)}
-label.assume input{width:1.1rem;height:1.1rem;accent-color:var(--accent)}
+label.assume input{width:1.1rem;height:1.1rem;flex:0 0 auto;accent-color:var(--accent)}
 ul.names{list-style:none;padding:0;margin:.5rem 0}
 ul.names li{padding:.3rem 0;border-bottom:1px solid var(--border)}
 ul.names li:last-child{border-bottom:none}
@@ -738,6 +741,17 @@ body.mode-simple main{padding-bottom:5.6rem}
   .s-nav button{flex-direction:row;gap:.5rem;min-height:2.9rem;font-size:.9rem}
   body.mode-simple main{padding-bottom:0}
 }
+/* What just arrived: a line under the bar, on every screen, that stays in view
+   when the page is scrolled and never goes under the bar. Empty, it takes no
+   place, but stays there for a screen reader to be told of what comes. */
+.s-strips{position:sticky;top:0;z-index:15;display:flex;flex-direction:column;gap:.6rem;max-height:60vh;overflow:auto}
+.s-strips:empty{margin-top:-1.1rem}
+.s-strip{display:flex;align-items:center;gap:.9rem;padding:.6rem .8rem .6rem 1.1rem;border:1px solid var(--accent);
+  border-radius:16px;background:var(--accent-bg);flex:0 0 auto}
+.s-strip > svg{width:1.3rem;height:1.3rem;flex:0 0 auto;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.s-strip p{margin:0;flex:1 1 auto;min-width:0;line-height:1.45;color:#cfe0d7;overflow-wrap:anywhere}
+.s-strip p b{color:var(--text);font-weight:600}
+.s-strip .s-ghost{flex:0 0 auto}
 .s-screen{display:flex;flex-direction:column;gap:1.1rem}
 .s-screen[hidden]{display:none}
 .simple .s-h{font-size:1.6rem;font-weight:600;letter-spacing:-.02em;text-transform:none;
@@ -748,11 +762,6 @@ body.mode-simple main{padding-bottom:5.6rem}
 .s-k2{font-size:.8rem;font-weight:600;color:var(--soft);margin:1rem 0 .4rem}
 .s-card > .s-k2:first-child,#s-contacts-zone .s-k2{margin-top:0}
 #s-contacts-zone{margin-bottom:1rem}
-.s-chips{display:flex;flex-wrap:wrap;gap:.45rem}
-.s-chip{min-height:2.75rem;padding:0 1rem;border:1px solid var(--border-strong);border-radius:999px;
-  background:var(--card-2);color:var(--text);font:inherit;font-size:.88rem;font-weight:600;cursor:pointer}
-.s-chip[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
-.s-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .s-who{font-size:.88rem;color:var(--accent);margin-top:.4rem}
 .s-who[hidden]{display:none}
 .s-seg{display:flex;flex-wrap:wrap;gap:.4rem}
@@ -833,6 +842,267 @@ body.hold-open header{z-index:61}
 .held-expired{color:var(--warn)}
 .held-kept p{margin:0}
 .held-kept p+p{margin-top:.7rem}
+/* ---- Instant payment, in the simple mode --------------------------------
+   The people one has a private channel with: a round face each, in color
+   with a green bolt while the person is connected, in gray otherwise. */
+.i-bolt{width:1.35rem;height:1.35rem;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;
+  stroke-linejoin:round;flex:0 0 auto}
+.i-box{background:var(--card);border:1px solid var(--border);border-radius:22px;padding:.9rem 1.4rem 1.1rem}
+.i-box.folded{padding-bottom:.9rem}
+.i-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.2rem 1rem}
+.i-head h3{margin:0}
+.i-fold{display:flex;align-items:center;gap:.6rem;min-height:2.75rem;padding:0;border:0;background:none;
+  color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.i-fold:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:8px}
+.i-fold .chev{width:1.25rem;height:1.25rem;fill:none;stroke:var(--accent);stroke-width:2.2;stroke-linecap:round;
+  stroke-linejoin:round;flex:0 0 auto;transition:transform .15s ease}
+.i-fold[aria-expanded="true"] .chev{transform:rotate(90deg)}
+@media(prefers-reduced-motion:reduce){.i-fold .chev{transition:none}}
+.i-fold .w{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 .6rem}
+.i-fold .t{font-size:1.2rem;font-weight:600;letter-spacing:-.01em}
+.i-fold .n{font-size:.88rem;font-weight:500;color:var(--accent)}
+.i-lead{margin:0;font-size:.88rem;color:var(--soft)}
+.i-people{display:grid;grid-template-columns:repeat(auto-fill,minmax(5.6rem,1fr));gap:1.1rem .5rem;margin:1rem 0 0}
+@media(min-width:700px){.i-people{grid-template-columns:repeat(auto-fill,6.4rem);gap:1.2rem 1rem}}
+.i-person{display:flex;flex-direction:column;align-items:center;gap:.5rem;min-width:0;padding:.2rem 0;border:0;
+  background:none;color:var(--muted);font:inherit;font-size:.78rem;line-height:1.35;text-align:center;cursor:pointer}
+.i-person:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:14px}
+.i-face{position:relative;width:4.25rem;height:4.25rem;border:2px solid #26322c;border-radius:50%;
+  background:#121715;color:#5e7268;display:grid;place-items:center;font-size:1.75rem;font-weight:700;flex:0 0 auto}
+.i-face .i-tag{position:absolute;right:-.25rem;bottom:-.25rem;width:1.65rem;height:1.65rem;border-radius:50%;
+  background:#5e7268;border:2px solid var(--card);display:grid;place-items:center}
+.i-face .i-bolt{width:.85rem;height:.85rem;stroke:#04140b;stroke-width:2.4}
+.i-person.on .i-face{border-color:var(--accent);background:#13211a;color:var(--accent)}
+.i-person.on .i-tag{background:var(--accent)}
+/* Not there: gray, and without the bolt, which means "right away". */
+.i-person:not(.on) .i-tag{display:none}
+.i-person:hover .i-face{filter:brightness(1.15)}
+.i-person .sub + .sub{margin-top:-.05rem;color:var(--muted)}
+.i-person .who{display:flex;flex-direction:column;gap:.1rem;width:100%;min-width:0}
+.i-person b{font-size:.94rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.i-person.on b{color:var(--text)}
+.i-person.on .sub{color:var(--accent)}
+.i-person.add .i-face{border:1.5px dashed #3a5446;background:none}
+.i-person.add .i-face svg{width:1.6rem;height:1.6rem;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round}
+.i-person.add b{color:var(--accent)}
+.i-legend{display:flex;align-items:flex-start;gap:.5rem;margin:1.1rem 0 0;font-size:.8rem;color:var(--muted)}
+.i-legend .i-bolt{width:.95rem;height:.95rem;margin-top:.15rem}
+/* The Send screen: one column in the middle, the people as cards. */
+.i-mid,.i-narrow{width:100%;margin-left:auto;margin-right:auto}
+.i-mid{max-width:55rem}
+.i-narrow{max-width:47.5rem}
+.i-back{display:flex;align-items:center;gap:.35rem;min-height:2.75rem;margin:-.5rem 0 0 -.3rem;padding:0 .4rem 0 0;border:0;
+  background:none;color:var(--soft);font:inherit;font-size:.9rem;cursor:pointer}
+.i-back svg{width:1.15rem;height:1.15rem;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-back:hover{color:var(--text)}
+.i-back:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+#s-send-form .s-h{margin:.1rem 0 1rem}
+.i-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr));gap:.6rem;max-height:15.6rem;overflow:auto;
+  padding:2px;margin:-2px}
+.i-card{display:flex;align-items:center;gap:.75rem;min-height:4.1rem;padding:.5rem .9rem .5rem .65rem;min-width:0;
+  border:1px solid var(--border-strong);border-radius:16px;background:none;color:var(--text);font:inherit;
+  text-align:left;cursor:pointer}
+.i-card:hover{border-color:var(--muted)}
+.i-card[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-bg)}
+.i-card:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+.i-card .who,.i-banner .who,.i-past .who,.i-withhead .who{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
+.i-card b{font-size:1rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.i-mini{width:2.5rem;height:2.5rem;border-radius:50%;background:#13211a;color:var(--accent);display:grid;
+  place-items:center;font-size:1rem;font-weight:700;flex:0 0 auto}
+.i-mini.ring{border:2px solid var(--accent)}
+.i-card .sub,.i-withhead .sub{display:flex;flex-wrap:wrap;align-items:center;gap:0 .32rem;font-size:.81rem;color:var(--muted)}
+.i-card .sub .i-bolt{width:.85rem;height:.85rem;stroke:var(--muted)}
+.i-card .sub.on .i-bolt{stroke:var(--accent)}
+.i-card .sub.on .way{color:var(--accent)}
+.i-dot{width:.5rem;height:.5rem;border-radius:50%;background:#5e7268;flex:0 0 auto}
+.on > .i-dot{background:var(--accent)}
+.i-banner{display:flex;align-items:flex-start;gap:.75rem;margin-top:1.1rem;padding:1rem 1.1rem;border-radius:16px;
+  background:var(--accent-bg);border:1px solid #2e4a3b;font-size:.88rem;line-height:1.5;color:#cfe0d7}
+.i-banner[hidden],.i-why[hidden]{display:none}
+.i-banner b{font-size:1rem;font-weight:600;color:var(--accent)}
+.i-banner .who{gap:.2rem}
+.i-why{margin-top:1.1rem;padding:.85rem 1.1rem;border-radius:16px;background:var(--card-2);border:1px solid var(--border-strong);
+  font-size:.88rem;line-height:1.5;color:var(--soft)}
+.i-why p{margin:0}
+.i-why p+p,.i-why .i-moved{margin-top:.35rem}
+.i-moved,.i-found .sub.i-moved{display:block;margin:0;color:var(--warn);font-size:.88rem;line-height:1.5}
+.i-banner .i-moved{margin-top:.35rem}
+p.i-moved{margin:0 0 .6rem}
+#s-send #s-amount,#s-pay-amount{font-family:var(--sans);font-size:1.6rem;font-weight:600;min-height:3.6rem;font-variant-numeric:tabular-nums}
+/* Paying one person: who, what can be sent, and what else can be done. */
+.i-payhead{display:flex;align-items:center;gap:1.1rem;margin:.4rem 0 0}
+.i-payhead .i-face{flex:0 0 auto;width:5.2rem;height:5.2rem;font-size:2.1rem}
+.i-payhead .i-face.on{border-color:var(--accent);background:#13211a;color:var(--accent)}
+.i-payhead .i-face.on .i-tag{background:var(--accent)}
+.i-payhead .who{min-width:0;display:flex;flex-direction:column;gap:.3rem}
+.simple .i-payhead .s-h{margin:0;font-size:clamp(1.45rem,5vw,1.9rem);line-height:1.2;overflow-wrap:anywhere}
+.i-payhead .sub{display:flex;flex-wrap:wrap;align-items:center;gap:0 .4rem;font-size:.88rem;color:var(--muted)}
+.i-payhead [tabindex="-1"]:focus{outline:none}
+#s-pay-amount-zone[hidden]{display:none}
+.i-why.i-row{display:flex;align-items:flex-start;gap:.75rem}
+.i-why.i-row[hidden]{display:none}
+.i-why.i-row > .i-bolt{flex:0 0 auto;stroke:var(--soft)}
+.i-why .who{display:flex;flex-direction:column;gap:.2rem;min-width:0}
+.i-why b{font-size:1rem;font-weight:600;color:var(--text)}
+.i-ways:empty{display:none}
+.i-ways .i-two{margin-top:1.1rem}
+.i-ways .i-over{width:100%;margin-top:1.1rem;min-height:3.2rem;border-radius:14px;color:var(--soft);font-size:.94rem;padding:.5rem .9rem}
+.i-ways .i-over:hover{color:var(--text);border-color:var(--muted)}
+.i-quiet{display:flex;flex-wrap:wrap;justify-content:center;gap:0 1.3rem;margin-top:1.3rem;padding-top:.8rem;border-top:1px solid var(--border)}
+.i-quiet .s-link{color:var(--soft)}
+.i-quiet .s-link:hover{color:var(--text)}
+.i-quiet .s-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+#s-instant-pay .i-payhead,#s-pay-close .i-payhead{margin:.4rem 0 1.2rem}
+#s-pay-close .i-why{margin:0 0 1.2rem}
+/* The review, the result and the panel beside it. */
+#s-instant-pay .s-h{margin:0}
+#s-instant-pay [tabindex="-1"]:focus{outline:none}
+.i-rows{border:1px solid var(--border);border-radius:18px}
+.i-rows .l{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.2rem .9rem;padding:.9rem 1.1rem}
+.i-rows .l+.l{border-top:1px solid var(--border)}
+.i-rows .k{font-size:.94rem;color:var(--muted)}
+.i-rows .v{display:flex;align-items:center;gap:.45rem;margin-left:auto;font-weight:600;min-width:0;overflow-wrap:anywhere}
+.i-rows .v .i-mini{width:1.9rem;height:1.9rem;font-size:.78rem}
+.i-rows .v .way{display:flex;align-items:center;gap:.45rem;color:var(--accent)}
+.i-rows .v .i-bolt{width:1.1rem;height:1.1rem}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.i-narrow > .i-lead{margin:1.1rem 0}
+.i-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));gap:.7rem}
+.i-two .s-go{display:flex;align-items:center;justify-content:center;gap:.5rem;margin:0}
+.i-two .s-go .i-bolt{width:1.1rem;height:1.1rem;stroke:#04140b}
+.i-two .s-ghost{min-height:3.2rem;border-radius:14px;color:var(--soft);font-size:.94rem}
+.i-two .s-ghost:hover{color:var(--text);border-color:var(--muted)}
+.i-done{display:flex;flex-wrap:wrap;gap:1.1rem;align-items:stretch}
+.i-end{flex:1.25 1 20rem;min-width:0;display:flex;flex-direction:column;gap:1.4rem}
+.i-with{flex:1 1 20rem;min-width:0;display:flex;flex-direction:column;gap:1.1rem}
+.i-endtext{flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1rem;
+  padding:1.6rem 0;text-align:center}
+.i-endtext p{margin:0;max-width:34rem;font-size:1.02rem;line-height:1.55;color:#cfe0d7}
+.i-seal{width:6.9rem;height:6.9rem;border-radius:50%;background:var(--accent-bg);border:2px solid var(--accent);
+  display:grid;place-items:center}
+.i-seal svg{width:3.3rem;height:3.3rem;fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.i-seal.warm{background:var(--warn-bg);border-color:var(--warn)}
+.i-seal.warm svg{stroke:var(--warn)}
+.i-seal .spinner{width:2.8rem;height:2.8rem;border-width:4px}
+.i-big{margin:0;font-size:clamp(1.6rem,4.5vw,2.1rem);font-weight:600;letter-spacing:-.02em;line-height:1.2;
+  text-transform:none;color:var(--text)}
+.i-withhead{display:flex;align-items:center;gap:.75rem}
+.i-withhead .i-mini{width:3rem;height:3rem;font-size:1.25rem}
+.i-withhead b{font-size:1.18rem;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.i-tiles{display:flex;gap:.6rem}
+.i-tiles div{flex:1 1 0;min-width:0;background:var(--card-2);border:1px solid var(--border);border-radius:14px;
+  padding:.85rem 1rem;display:flex;flex-direction:column;gap:.2rem}
+.i-tiles b{font-size:1.35rem;font-weight:500;color:var(--accent);overflow-wrap:anywhere;line-height:1.3}
+.i-tiles span{font-size:.81rem;color:var(--muted);line-height:1.4}
+.i-settling{display:flex;align-items:center;gap:.6rem;margin:0;padding:.85rem 1rem;border-radius:14px;background:var(--card-2);
+  border:1px solid var(--border);font-size:.88rem;color:var(--soft)}
+.i-gauge{height:8px;border-radius:4px;background:var(--border);overflow:hidden}
+.i-gauge i{display:block;height:100%;background:var(--accent)}
+.i-with .i-two .s-ghost{min-height:2.9rem}
+.i-h3{margin:0 0 .4rem;font-size:.94rem;font-weight:600}
+.i-past{display:flex;align-items:center;gap:.65rem;padding:.65rem 0;border-top:1px solid var(--border)}
+.i-past .i-bolt{width:1rem;height:1rem;stroke:#cfe0d7}
+.i-past.plus .i-bolt{stroke:var(--accent)}
+.i-past b{font-size:.91rem;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.i-past .when{font-size:.78rem;color:var(--muted)}
+.i-past .num{font-size:.91rem;white-space:nowrap}
+.i-past.plus .num{color:var(--accent)}
+.i-with > .help{margin:0}
+/* Adding a person: three steps in one narrow card. */
+#s-add-card .s-h{margin:.1rem 0 1.1rem}
+#s-add-card .s-h:focus{outline:none}
+.i-steps{display:flex;align-items:center;gap:.8rem;list-style:none;margin:0 0 1.2rem;padding:0;font-size:.88rem;
+  font-weight:600;color:var(--muted)}
+.i-steps li{display:flex;align-items:center;gap:.6rem;flex:0 1 auto;min-width:0}
+.i-steps li+li{flex:1 1 auto}
+.i-steps li+li::before{content:"";flex:1 1 .8rem;min-width:.5rem;height:1px;background:var(--border-strong)}
+.i-steps i{width:2rem;height:2rem;flex:0 0 auto;border-radius:50%;border:1px solid var(--border-strong);display:grid;
+  place-items:center;font-style:normal}
+.i-steps svg{width:1.05rem;height:1.05rem;fill:none;stroke:#04140b;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.i-steps .done{color:var(--soft)}
+.i-steps .done i{background:var(--accent);border-color:var(--accent)}
+.i-steps [aria-current="step"]{color:var(--text)}
+.i-steps [aria-current="step"] i{border:2px solid var(--accent);color:var(--accent);font-weight:700}
+.i-steps li:not([aria-current="step"]) span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(min-width:560px){.i-steps li:not([aria-current="step"]) span{position:static;width:auto;height:auto;overflow:visible;clip-path:none}}
+.i-find{position:relative}
+.i-find svg{position:absolute;left:1rem;top:50%;width:1.2rem;height:1.2rem;margin-top:-.6rem;fill:none;stroke:var(--muted);
+  stroke-width:2;stroke-linecap:round;pointer-events:none}
+.i-find input{padding-left:2.9rem;min-height:3.4rem;font-size:1.02rem}
+#s-add-found:not(:empty){margin-top:1.1rem}
+#s-add-who > .help{margin-top:1rem}
+#s-add-found > .help{margin:0 0 .5rem}
+#s-add-found > .help:not(:first-child){margin-top:1rem}
+.i-found{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .85rem;width:100%;min-height:4.6rem;padding:.75rem 1rem;border-radius:16px;
+  border:1px solid var(--accent);background:var(--accent-bg);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.i-found+.i-found{margin-top:.6rem}
+.i-found.still{border-color:var(--border);background:var(--card-2);cursor:default}
+.i-found:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.i-found .who{flex:1 1 9rem;min-width:0;display:flex;flex-direction:column;gap:.1rem}
+.i-found b{font-size:1.05rem;font-weight:600;overflow-wrap:anywhere}
+.i-found .sub{display:flex;flex-wrap:wrap;align-items:center;gap:0 .35rem;font-size:.81rem;color:var(--muted)}
+.i-found .go{display:flex;align-items:center;gap:.3rem;flex:0 0 auto;margin-left:auto;font-size:.92rem;font-weight:600;color:var(--accent)}
+.i-found .go svg{width:1.1rem;height:1.1rem;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.i-mini.big{width:3rem;height:3rem;font-size:1.25rem}
+.i-maybe{margin-top:1rem}
+.i-maybe .help{margin:0 0 .5rem}
+.i-near{display:flex;flex-wrap:wrap;gap:.6rem}
+.i-h2{margin:1.3rem 0 .5rem;font-size:1.25rem;font-weight:600}
+#s-add-picks .i-h2{margin-top:0}
+#s-add-check .i-lead,#s-add-picks .i-lead{margin:0 0 .5rem;line-height:1.55}
+/* The words to read aloud: in violet, as nothing else on the page is. */
+.i-words{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.4rem,1fr));gap:.6rem;list-style:none;margin:1rem 0 .7rem;
+  padding:.9rem;border-radius:18px;background:#160f2a;border:1px solid #3b2e66;counter-reset:w}
+@media(min-width:560px){.i-words{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.i-words li{counter-increment:w;padding:.7rem .85rem;border-radius:12px;background:#1f1640;color:#e4dcff;
+  font-family:var(--mono);font-size:1.15rem;overflow-wrap:anywhere}
+.i-words li::before{content:counter(w) " ";color:#a99be0}
+.i-langs{display:flex;gap:.4rem;justify-content:flex-end}
+.i-langs button.flat{min-height:2.75rem;margin:0}
+#s-add-check > .s-link{display:block;margin:.6rem auto 0}
+#s-add-check > .s-ghost{width:100%;min-height:3.2rem;border-radius:14px}
+.i-picks{margin:1rem 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(6.6rem,1fr));gap:.55rem}
+.i-picks button{min-width:0;min-height:3.2rem;font-size:1.02rem;color:var(--text)}
+.i-picks button:disabled{opacity:.4;cursor:not-allowed}
+#s-add-other-zone{margin-bottom:1rem}
+#s-add-other-zone[hidden]{display:none}
+#s-add-other{font-family:var(--sans);font-size:1.4rem;font-weight:600;min-height:3.4rem}
+.i-truths{margin:1rem 0 0;padding:0 0 0 1.1rem;font-size:.85rem;line-height:1.5;color:var(--soft)}
+.i-truths li{margin:.35rem 0}
+.i-truths li::marker{color:var(--accent)}
+.i-truths p.help{margin:0;font-size:inherit;color:inherit}
+.i-turn{display:flex;align-items:center;justify-content:center;gap:.6rem;padding:.55rem 1.1rem;line-height:1.35}
+.i-turn .i-bolt{width:1.1rem;height:1.1rem;stroke:#04140b}
+.i-wait{width:100%;max-width:42.5rem;margin:0 auto;display:flex;flex-direction:column;gap:1.2rem}
+.i-wait[hidden]{display:none}
+.i-wait .i-endtext{padding:.8rem 0 0}
+.i-wait .help{text-align:center;margin:.6rem 0 0}
+.i-wait .s-go{margin:0}
+.i-wait .i-quietnet{margin:.5rem 0 0;color:var(--warn)}
+.i-face.big{width:6rem;height:6rem;border:0;background:#13211a;color:var(--accent);font-size:2.5rem}
+.i-face.big .i-tag{right:0;bottom:0;width:2.15rem;height:2.15rem;border-width:3px;background:var(--accent-bright)}
+.i-face.big .i-bolt{width:1.15rem;height:1.15rem}
+.i-blocks{display:flex;gap:.4rem}
+.i-blocks i{flex:1 1 0;height:10px;border-radius:5px;background:var(--border)}
+.i-blocks i.on{background:var(--accent)}
+.i-tip{display:flex;align-items:flex-start;gap:.65rem;padding:.9rem 1rem;border-radius:14px;background:var(--card-2);
+  border:1px solid var(--border);font-size:.88rem;line-height:1.5;color:#cfe0d7}
+/* Instant payment offered to someone paid often. */
+.i-offer{margin:0 0 .4rem;padding:1.1rem 1.2rem;border:1px dashed #3a5446;border-radius:18px;background:var(--card-2)}
+.i-offer[hidden]{display:none}
+.i-offer h3{display:flex;align-items:center;gap:.6rem;margin:0 0 .5rem;font-size:1.08rem;font-weight:600;color:var(--text)}
+.i-offer p{margin:0 0 .9rem;font-size:.9rem;line-height:1.55;color:#cfe0d7}
+.i-offerfoot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.7rem 1rem}
+.i-offerfoot .note2{display:flex;align-items:center;gap:.5rem;font-size:.81rem;color:var(--muted)}
+.i-offerfoot .note2 svg{width:1rem;height:1rem;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;
+  stroke-linecap:round}
+.i-offerbuttons{display:flex;gap:.6rem}
+.i-offerbuttons .s-go{width:auto;min-height:2.9rem;margin:0;padding:0 1.3rem;font-size:.94rem}
+.i-offerbuttons .s-ghost{min-height:2.9rem;border-radius:14px;color:var(--soft)}
+.s-move .ic .i-bolt{width:1.05rem;height:1.05rem}
+.i-when{display:flex;flex-wrap:wrap;gap:0 .3rem}
+.i-tip svg{width:1.1rem;height:1.1rem;margin-top:.12rem;flex:0 0 auto;fill:none;stroke:var(--accent);stroke-width:2.2;
+  stroke-linecap:round;stroke-linejoin:round}
 </style>
 </head>
 <body class="mode-simple">
@@ -966,6 +1236,12 @@ body.hold-open header{z-index:61}
 
 <div id="verify-panel" hidden></div>
 
+<div id="instant-late" class="warn" role="status" hidden>
+  <h3 id="instant-late-title">A payment left after all</h3>
+  <p id="instant-late-text"></p>
+  <div class="buttons"><button type="button" class="secondary" id="instant-late-hide">Hide</button></div>
+</div>
+
 <div class="hold-veil" id="hold-veil" hidden>
   <div class="hold-box" id="hold-dialog" role="dialog" aria-modal="true" aria-labelledby="hold-title" aria-describedby="hold-question" tabindex="-1">
     <button type="button" class="hold-x" id="hold-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg></button>
@@ -990,6 +1266,8 @@ body.hold-open header{z-index:61}
     <button type="button" data-s="receive"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v13"/><path d="M6 12l6 6 6-6"/><path d="M4 20h16"/></svg><span>Receive</span></button>
     <button type="button" data-s="history"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>History</span></button>
   </nav>
+
+  <div class="s-strips" id="s-strips" role="status" aria-atomic="false"></div>
 
   <div class="s-screen" id="s-home">
     <div class="s-banner">
@@ -1029,6 +1307,16 @@ body.hold-open header{z-index:61}
         </div>
       </div>
     </div>
+    <div class="i-box" id="s-instant" role="region" aria-labelledby="s-instant-title" hidden>
+      <div class="i-head">
+        <h3><button type="button" class="i-fold" id="s-instant-fold" aria-expanded="true" aria-controls="s-instant-body"><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><svg class="i-bolt" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg><span class="w"><span class="t" id="s-instant-title">Instant payment</span> <span class="n" id="s-instant-count"></span></span></button></h3>
+        <p class="i-lead" id="s-instant-lead">Right away, with no fee, with these people.</p>
+      </div>
+      <div id="s-instant-body">
+        <div class="i-people" id="s-instant-people"></div>
+        <p class="i-legend" id="s-instant-legend"><svg class="i-bolt" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg><span>Click a person to pay them instantly. The “Send” button is for ordinary transfers, over the chain.</span></p>
+      </div>
+    </div>
     <div class="s-recent" id="s-held" hidden>
       <div class="s-recent-head"><h3>Waiting to leave</h3></div>
       <div id="s-held-list"></div>
@@ -1040,16 +1328,19 @@ body.hold-open header{z-index:61}
   </div>
 
   <div class="s-screen" id="s-send" hidden>
-    <h2 class="s-h">Send Q21</h2>
-    <form class="s-card" id="s-send-form" autocomplete="off" novalidate>
+    <form class="s-card i-mid" id="s-send-form" autocomplete="off" novalidate>
+      <button type="button" class="i-back" data-s-go="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span>Home</span></button>
+      <h2 class="s-h">Send Q21</h2>
       <div id="s-contacts-zone" hidden>
-        <div class="s-k2">My contacts</div>
-        <div class="s-chips" id="s-contacts"></div>
+        <div class="s-k2" id="s-contacts-label">In your address book</div>
+        <div class="i-cards" id="s-contacts" role="group" aria-labelledby="s-contacts-label"></div>
       </div>
-      <label for="s-to">Recipient address</label>
+      <div class="i-offer" id="s-instant-offer" aria-live="polite" hidden></div>
+      <div class="i-why" id="s-chain-note" aria-live="polite" hidden></div>
+      <label for="s-to" id="s-to-label">Recipient address</label>
       <input type="text" id="s-to" placeholder="tq21…" spellcheck="false" autocomplete="off" autocapitalize="none">
       <div class="s-who" id="s-who" hidden><span>Contact</span> <b id="s-who-name" translate="no"></b></div>
-      <div class="help">A typo? The wallet spots it and blocks the payment.</div>
+      <div class="help" id="s-typo">A typo? The wallet spots it and blocks the payment.</div>
       <label for="s-amount">Amount (Q21)</label>
       <input type="text" id="s-amount" placeholder="0.00000000" inputmode="decimal" spellcheck="false" autocomplete="off">
       <div class="help"><span>Available</span> <b id="s-avail">…</b> <span translate="no">Q21</span></div>
@@ -1062,7 +1353,7 @@ body.hold-open header{z-index:61}
       <div class="help">The fee follows the speed. When the network is busy, Fast pays more to go first.</div>
       <button type="submit" class="s-go" id="s-review">Review</button>
     </form>
-    <div class="s-card" id="s-confirm" hidden>
+    <div class="s-card i-mid" id="s-confirm" hidden>
       <h3 class="s-h3" id="s-confirm-title" tabindex="-1">Confirm the payment</h3>
       <div class="warn">
         <h3>A payment is final</h3>
@@ -1074,8 +1365,53 @@ body.hold-open header{z-index:61}
         <button type="button" class="s-go" id="s-send-now">Send now</button>
       </div>
     </div>
-    <div id="s-send-result" aria-live="polite"></div>
+    <div class="i-mid" id="s-send-result" aria-live="polite"></div>
     <button type="button" class="s-link" data-full="send">Full mode: several recipients, fee by hand</button>
+  </div>
+
+  <div class="s-screen" id="s-pay" hidden>
+    <form class="s-card i-narrow" id="s-pay-form" autocomplete="off" novalidate>
+      <button type="button" class="i-back" data-s-go="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span>Home</span></button>
+      <div class="i-payhead" id="s-pay-person"></div>
+      <div class="i-banner" id="s-instant-banner" aria-live="polite" hidden></div>
+      <div id="s-pay-amount-zone">
+        <label for="s-pay-amount">Amount (Q21)</label>
+        <input type="text" id="s-pay-amount" placeholder="0.00000000" inputmode="decimal" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="i-why i-row" id="s-instant-why" aria-live="polite" hidden></div>
+      <button type="submit" class="s-go" id="s-pay-review">Review</button>
+      <div class="i-ways" id="s-pay-ways"></div>
+    </form>
+    <div id="s-instant-pay" hidden></div>
+    <div id="s-pay-close" hidden></div>
+    <div class="i-narrow" id="s-pay-result" aria-live="polite"></div>
+  </div>
+
+  <div class="s-screen" id="s-add" hidden>
+    <div class="s-card i-narrow" id="s-add-card">
+      <button type="button" class="i-back" id="s-add-back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span id="s-add-back-text">Home</span></button>
+      <h2 class="s-h" id="s-add-title" tabindex="-1">Add a person to instant payment</h2>
+      <ol class="i-steps" id="s-add-steps"></ol>
+      <div id="s-add-who">
+        <form id="s-add-form" autocomplete="off" novalidate>
+          <label for="s-add-field">Their name, their @name or their address</label>
+          <div class="i-find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg><input type="text" id="s-add-field" spellcheck="false" autocomplete="off" autocapitalize="none" enterkeyhint="search"></div>
+        </form>
+        <div id="s-add-found" aria-live="polite"></div>
+        <p class="help">Their wallet must be open for the next step: you will compare 6 words together.</p>
+      </div>
+      <div id="s-add-words" hidden>
+        <div id="s-add-person"></div>
+        <div id="s-add-check" aria-live="polite"></div>
+      </div>
+      <div id="s-add-amount" hidden>
+        <div id="s-add-picks"></div>
+        <div id="s-add-other-zone" hidden><label for="s-add-other">Amount (Q21)</label><input type="text" id="s-add-other" inputmode="decimal" spellcheck="false" autocomplete="off"></div>
+        <div id="s-add-rows"></div>
+      </div>
+      <div id="s-add-note" aria-live="polite"></div>
+    </div>
+    <div class="s-card i-wait" id="s-add-way" aria-live="polite" hidden></div>
   </div>
 
   <div class="s-screen" id="s-receive" hidden>
@@ -1746,10 +2082,139 @@ body.hold-open header{z-index:61}
 
    Nothing leaves the page: no translation service, no request.
 */
-const I18N = {"fr": {"Result unknown": "Résultat inconnu", "The wallet did not answer: the payment may have left. Look at History before sending again.": "Le portefeuille n'a pas répondu\u00a0: le paiement est peut-être parti. Regardez l'historique avant de renvoyer.", "It may wait a few blocks before it is confirmed. You will see it in History.": "Il peut attendre quelques blocs avant d'être confirmé. Vous allez le voir dans l'historique.", "Home": "Accueil", "History": "Historique", "Receive Q21": "Recevoir du Q21", "Economy": "Économique", "Fast": "Rapide", "Share": "Partager", "QR code of your address": "QR code de votre adresse", "Full mode: several recipients, fee by hand": "Mode complet\u00a0: plusieurs destinataires, frais à la main", "Full mode: all your addresses": "Mode complet\u00a0: toutes vos adresses", "Full mode: every detail": "Mode complet\u00a0: tous les détails", "It will be confirmed in about 2 minutes, at the next block. You will see it in History.": "Il sera confirmé dans 2 minutes environ, au prochain bloc. Vous allez le voir dans l'historique.", "The network is busy right now: the wallet does not pay more on its own. Wait a few blocks, then try again.": "Le réseau est saturé en ce moment\u00a0: le portefeuille ne paie pas plus de lui-même. Attendez quelques blocs, puis réessayez.", "The fee changed after your review: nothing was sent. Check the new figures.": "Les frais ont changé depuis votre vérification\u00a0: rien n'a été envoyé. Vérifiez les nouveaux montants.", "The fee is too low for the network right now. Try again with the speed Fast.": "Les frais sont trop bas pour le réseau en ce moment. Réessayez avec la vitesse Rapide.", "Name registration": "Enregistrement d'un nom", "Nothing of this kind yet.": "Rien de ce type pour l'instant.", "Some blocks could not be read: the full mode says what to do.": "Certains blocs n'ont pas pu être lus\u00a0: le mode complet indique quoi faire.", "Simple": "Simple", "Full": "Complet", "Display": "Affichage", "Simple mode": "Mode simple", "Your backup code is your wallet. Check it once, on paper.": "Votre code de sauvegarde est votre portefeuille. Vérifiez-le une fois, sur papier.", "Check my code": "Vérifier mon code", "Start or stop mining": "Activer ou arrêter le minage", "Press to mine": "Appuyez pour miner", "On · press to stop": "Actif · appuyez pour arrêter", "One click to mine with your computer": "Un clic pour miner avec votre ordinateur", "Your computer is mining Q21": "Votre ordinateur mine du Q21", "Q21 earned since launch": "Q21 gagnés depuis le lancement", "blocks found": "blocs trouvés", "It is a lottery: nothing is promised. Each reward becomes spendable after a waiting period.": "C'est une loterie\u00a0: rien n'est promis. Chaque gain devient utilisable après un délai d'attente.", "Your balance": "Votre solde", "Q21 on the way from mining": "Q21 en route depuis le minage", "Latest activity": "Derniers mouvements", "See all": "Tout voir", "Mining reward": "Récompense de minage", "Payment sent": "Paiement envoyé", "Payment received": "Paiement reçu", "Nothing yet. Press the button to mine, or receive Q21.": "Rien pour l'instant. Appuyez sur le bouton pour miner, ou recevez du Q21.", "The other wallet asked for it. Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.": "L'autre portefeuille l'a demandée. Ne continuez que si vous connaissez cette personne et lui parlez en ce moment, en face à face ou lors d'un appel avec un numéro que vous aviez déjà. Les mots prouvent que le portefeuille appartient à la voix que vous entendez\u00a0; ils ne peuvent pas prouver à qui est cette voix\u00a0: une voix peut s'imiter. Q21 n'a pas de service d'assistance, et personne au projet ne vérifie les portefeuilles.", "I know this person, and we are face to face or on a call to or from a number I already had": "Je connais cette personne, et nous sommes face à face ou en communication avec un numéro que j'avais déjà", "Nobody needs this code but you: not someone helping you, not the project, not a website, not a program that talks with you. Anyone who asks for it wants your funds. It is only ever typed on this computer: on the first screen of a new wallet, to restore it, and in the test below.": "Personne d'autre que vous n'a besoin de ce code\u00a0: ni une personne qui vous aide, ni le projet, ni un site, ni un programme qui discute avec vous. Quiconque vous le demande veut vos fonds. Il ne se tape que sur cet ordinateur\u00a0: au premier écran d'un nouveau portefeuille, pour le restaurer, et dans le test ci-dessous.", "No website can do this test. If any other page asks for your code, close it.": "Aucun site ne peut faire ce test. Si une autre page vous demande votre code, fermez-la.", "If this wallet's folder has ever been replaced by a copy since the channel opened, do not close alone: an old copy closed alone can lose the whole channel. If someone told you to close alone or to put back a copy, wait: nobody helping you needs either, and waiting is the safe choice.": "Si, depuis l'ouverture du canal, le dossier de ce portefeuille a déjà été remplacé par une copie, ne fermez pas seul\u00a0: une ancienne copie fermée seule peut perdre tout le canal. Si quelqu'un vous a dit de fermer seul ou de remettre une copie, attendez\u00a0: personne n'a besoin de cela pour vous aider, et attendre est le choix sûr.", "Not in your contacts. Compare the whole address with the person, group by group: a program can replace a copied address with one that starts and ends the same.": "Pas dans vos contacts. Comparez toute l'adresse avec la personne, groupe par groupe\u00a0: un programme peut remplacer une adresse copiée par une autre qui commence et finit pareil.", "You did not start this verification": "Vous n'avez pas lancé cette vérification", "Tick the box first, or choose Later.": "Cochez d'abord la case, ou choisissez «\u00a0Plus tard\u00a0».", "Take turns: each of you must hear words you did not read yourself.": "Lisez chacun à votre tour\u00a0: chacun doit entendre des mots qu'il n'a pas lus lui-même.", "Show": "Voir", "Another channel with this person": "Un autre canal avec cette personne", "The other side is not connected": "L'autre côté n'est pas connecté", "There are two ways to close this channel.": "Il y a deux façons de fermer ce canal.", "1. Wait for it to reconnect": "1. Attendre qu'il se reconnecte", "2. Close alone now": "2. Fermer seul maintenant", "I will wait": "J'attends", "Your share comes back only after the channel's safety delay.": "Votre part ne revient qu'après le délai de sécurité du canal.", "Stop using Tor": "Ne plus utiliser Tor", "Use Tor": "Utiliser Tor", "Tor is on, but no connection has gone through it yet: Tor is still connecting, or this network blocks it.": "Tor est activé, mais aucune connexion n'est encore passée par lui\u00a0: Tor se connecte encore, ou ce réseau le bloque.", "Tor will be used the next time the wallet starts.": "Tor sera utilisé au prochain lancement du portefeuille.", "Tor will no longer be used the next time the wallet starts.": "Tor ne sera plus utilisé au prochain lancement du portefeuille.", "Tor is on, but no connection could be made through it: is Tor (or Tor Browser) running?": "Tor est activé, mais aucune connexion n'a pu passer par lui\u00a0: Tor (ou Tor Browser) est-il lancé\u00a0?", "Your router did not open the port: your wallet stays a client.": "Votre box n'a pas ouvert l'accès\u00a0: votre portefeuille reste un simple client.", "Your router opened the port (NAT-PMP).": "Votre box a ouvert l'accès (NAT-PMP).", "Your router opened the port (UPnP).": "Votre box a ouvert l'accès (UPnP).", "Your router opened the port.": "Votre box a ouvert l'accès.", "Syncing": "Synchronisation", "Offline": "Hors connexion", "No bootstrap address: this node is not looking for anyone": "Aucune adresse de départ : ce nœud ne cherche personne", "The program contains no server address, and that is deliberate: an address hard-coded into distributed software would become a permanent dependency on whoever controls it. It is provided separately, in a file you can edit. Create q21-data/bootstrap.txt next to the program, add the line bootstrap.q21.dev:21121 to it, then restart. JOIN.md, which ships with the program, explains this step and how to add more entry points.": "Le programme ne contient l'adresse d'aucun serveur, et c'est voulu : une adresse gravée dans un logiciel distribué deviendrait une dépendance permanente envers celui qui la tient. Elle se donne à côté, dans un fichier que vous pouvez modifier. Créez q21-data/bootstrap.txt auprès du programme, écrivez-y la ligne bootstrap.q21.dev:21121, puis relancez. JOIN.md, livré avec le programme, détaille ce geste et la façon d'ajouter d'autres points d'entrée.", "Hide the mining addresses": "Ranger les adresses de minage", "Wallet": "Portefeuille", "Connecting…": "Connexion…", "Balance": "Solde", "Mine": "Miner", "Receive": "Recevoir", "Send": "Envoyer", "Network": "Réseau", "Activity": "Activité", "Info": "Infos", "Loading…": "Chargement…", "Details": "Détail", "Close": "Fermer", "Back": "Revenir", "All": "Tout", "Received": "Reçu", "Sent": "Envoyé", "Type": "Quoi", "Date": "Date", "Reference": "Référence", "Confirmations": "Confirmations", "Block": "Bloc n°", "Available": "Disponible", "Mining": "Minage", "Chain": "Chaîne", "Your blocks": "Vos blocs", "Your addresses": "Vos adresses", "The network": "Le réseau", "Your security": "Votre sécurité", "Your machine": "Votre machine", "Measuring…": "Mesure en cours…", "Node unreachable": "Nœud injoignable", "Unlock": "Déverrouiller", "New address": "Nouvelle adresse", "Show more": "Afficher les suivantes", "+ Add a recipient": "+ Ajouter un destinataire", "Review": "Vérifier", "Send now": "Envoyer définitivement", "Close the wallet": "Fermer le portefeuille", "Send Q21": "Envoyer du Q21", "Recipient address": "Adresse du destinataire", "Amount (Q21)": "Montant, en Q21", "Confirm the payment": "Confirmer l'envoi", "A payment is final": "Un envoi est définitif", "Your machine is not mining": "Votre machine ne cherche pas", "Mining searches for the next block. It uses all CPU cores.": "Le minage cherche le prochain bloc. Il utilise tous les cœurs.", "attempts per second": "tentatives par seconde", "Earned by mining": "Gagné en minant", "since launch, including immature rewards": "depuis le lancement — maturité comprise", "Blocks found": "Blocs trouvés", "Attempts": "Tentatives", "Network hash rate": "Puissance de calcul du réseau", "measured on your machine, live": "mesurée chez vous, en direct", "Computers connected to yours": "Ordinateurs reliés au vôtre", "your direct neighbors, not the whole network": "vos voisins directs, pas le réseau entier", "The backup code is your wallet": "Le code de sauvegarde est votre portefeuille", "The file on this disk is only a working copy.": "Le fichier sur ce disque n'est qu'une copie de travail.", "Two things you must never do": "Deux choses à ne jamais faire", "For developers": "Pour les développeurs", "Chain explorer": "Explorateur de la chaîne", "Access token required": "Jeton d'accès requis", "Catching up on chain history": "Récupération de l'historique de la chaîne", "Why part of the balance is immature": "Pourquoi une part du solde est immature", "Why you have several": "Pourquoi vous en avez plusieurs", "What your machine does when this switch is on": "Ce que fait votre machine quand ce bouton est allumé", "Testnet — the Q21 mined here have no value, and never will. Research software, not externally audited.": "Réseau d'essai — les Q21 qui s'y minent n'ont aucune valeur, et n'en auront jamais. Logiciel de recherche, non audité de l'extérieur.", "Turn mining on": "Activer le minage", "Turn mining off": "Arrêter le minage", "This node cannot mine": "Ce nœud ne peut pas miner", "Connected": "Connecté", "Shutting down…": "Fermeture…", "Confirm shutdown": "Confirmer la fermeture", "Click again to stop the wallet.": "Cliquez une seconde fois pour arrêter le portefeuille.", "Blocks verified": "Blocs vérifiés", "Latest block": "Dernier bloc", "Recipient": "Destinataire", "Awaiting maturity": "En attente de maturité", "State commitment": "Empreinte de l'état", "Waiting for a computer to ask for the chain": "En attente d'un ordinateur à qui demander la chaîne", "Mining rate over the last few minutes": "Débit de minage des dernières minutes", "It uses all available cores.": "Elle utilise tous les cœurs disponibles.", "No recipient address.": "Aucune adresse de destination.", "Each amount must be greater than zero.": "Chaque montant doit être strictement positif.", "Invalid fee. Expected a number in Q21, with at most eight decimal places.": "Frais illisibles. Attendu : un nombre en Q21, huit décimales au maximum.", "The node requires a token. The launcher normally passes it in the address fragment; if you opened this page manually, enter the token given to": "Le nœud exige un jeton. Il est normalement transmis par le lanceur dans le fragment de l'adresse\u00a0; si vous avez ouvert cette page à la main, saisissez ici le jeton passé à", "If you have just restored a wallet": "Si vous venez de restaurer un portefeuille", ", your funds will reappear at the end of this step: they are in the chain, and your machine has not read them yet. The displayed balance is incomplete until then.": ", vos fonds réapparaîtront à la fin de cette étape\u00a0: ils sont dans la chaîne, et votre machine ne les a pas encore lus. Le solde affiché est incomplet jusque-là.", "A mining reward can only be spent after a long maturity period. Until it has elapsed, the amount exists and belongs to you, but no transaction can spend it. It is counted separately rather than folded into a total that would be wrong.": "Une récompense de minage n'est dépensable qu'après un long délai de maturation. Tant qu'il n'est pas écoulé, la somme existe, elle vous appartient, mais aucune transaction ne peut la dépenser. Elle est comptée séparément plutôt que fondue dans un total qui serait faux.", "It searches a two-gigabyte table in memory, hundreds of thousands of times per second, looking for a value that meets the current difficulty. It is a lottery: you do not win every time, and you win more often the faster you search.": "Elle fouille une table de deux gigaoctets en mémoire, des centaines de milliers de fois par seconde, à la recherche d'une valeur qui satisfasse la difficulté du moment. C'est une loterie\u00a0: on ne gagne pas à tous les coups, on gagne d'autant plus souvent qu'on cherche vite.", "The reward for a block found is paid to an address in this wallet. It can only be spent after the maturity period.": "La récompense d'un bloc trouvé est versée à une adresse de ce portefeuille. Elle n'est dépensable qu'après le délai de maturation.", "built": "fabriquées", "derivation": "dériver", "Why we don't tell you “how many miners”": "Pourquoi on ne vous dit pas «\u00a0combien de mineurs\u00a0»", "Because nobody can know, and a made-up figure would be worse than no figure at all. A miner does not announce itself: it just produces blocks. Nothing distinguishes a thousand machines from one person who owns a thousand.": "Parce que personne ne peut le savoir, et qu'un chiffre inventé serait pire que pas de chiffre. Un mineur ne s'annonce pas\u00a0: il pose des blocs. Rien ne distingue mille machines d'une personne qui en possède mille.", "And Q21 makes counting even harder, on purpose: your wallet uses": "Et Q21 rend le comptage encore plus impossible, volontairement\u00a0: votre portefeuille utilise", "a different address for each reward": "une adresse différente pour chaque récompense", ", so that your earnings cannot be linked together. Counting miner addresses would amount to counting blocks.": ", pour qu'on ne puisse pas relier vos gains entre eux. Compter les adresses de mineurs reviendrait donc à compter les blocs.", "What can be measured, on the other hand, cannot be faked:": "Ce qui se mesure, en revanche, ne se truque pas\u00a0:", "the work actually spent": "le travail réellement dépensé", ". It can be read from the difficulty, which adjusts so that a block is found every two minutes. Compared with what": ". Il se lit dans la difficulté, qui s'ajuste pour qu'un bloc tombe toutes les deux minutes. Comparé à ce que fait", "your": "votre", "machine does, it gives your share, shown above.": "machine, il donne la part qu'elle représente, indiquée ci-dessus.", "passphrase": "phrase secrète", "This wallet's signatures rest on ML-DSA, the lattice-based scheme standardized by NIST in 2024 as FIPS 204. Q21 uses the strongest parameter set, ML-DSA-87, whose target security matches level 5 — on the order of AES-256.": "Les signatures de ce portefeuille reposent sur ML-DSA, le schéma à réseaux euclidiens normalisé par le NIST en 2024 sous le nom FIPS\u00a0204. Q21 retient le paramétrage le plus élevé, ML-DSA-87, dont la sécurité visée correspond au niveau\u00a05 — de l'ordre d'AES-256.", "This is what sets the project apart. The ECDSA signatures that protect most chains today fall to Shor's algorithm as soon as a large enough quantum computer exists; these rest on no problem that Shor's algorithm solves. The price shows in the figures above: a 2,592-byte public key and a 4,627-byte signature, where ECDSA needs a few dozen bytes.": "C'est le point qui distingue ce projet. Les signatures ECDSA que protègent aujourd'hui la plupart des chaînes tombent devant l'algorithme de Shor dès qu'une machine quantique suffisante existe\u00a0; celles-ci ne reposent sur aucun problème que Shor résout. Le prix se lit dans les chiffres ci-dessus\u00a0: une clef publique de 2\u00a0592 octets, une signature de 4\u00a0627 octets, là où ECDSA tient en quelques dizaines.", "The core does not implement this scheme itself: writing your own lattice-based signature would be professional malpractice. It plugs in an existing, widely used implementation, which has not yet had a formal external audit.": "Le noyau n'implémente pas lui-même ce schéma\u00a0: écrire soi-même une signature à réseaux euclidiens est une faute professionnelle. Il branche une implémentation existante et largement utilisée, qui n'a pas encore fait l'objet d'un audit externe formel.", "The node serves a JSON-RPC API at": "Le nœud sert une API JSON-RPC sur", "lists the methods. The session access token is sent as": "énumère les méthodes. Le jeton d'accès de la session s'envoie en", "; it never leaves this page. Nothing else is written to the browser except the token and the language choice, both cleared when the tab closes. The explorer and the wallet are served by the same process, on the same port, with no external resource.": "; il ne quitte jamais cette page. Rien d'autre n'est écrit dans le navigateur que lui et le choix de langue, tous deux effacés à la fermeture de l'onglet. L'explorateur et le portefeuille sont servis par le même processus, sur le même port, sans aucune ressource externe.", "This wallet is served by a node running in the window the launcher opened. This button asks it to shut down cleanly: it writes out the mempool, the state snapshot and the wallet, then exits.": "Ce portefeuille est servi par un nœud qui tourne dans la fenêtre ouverte par le lanceur. Ce bouton lui demande de s'arrêter proprement\u00a0: il écrit le réservoir de transactions en attente, l'instantané de l'état et le portefeuille, puis rend la main.", "This is the recommended way to stop. Closing the launcher window also works.": "C'est la façon recommandée d'arrêter. Fermer la fenêtre du lanceur fonctionne aussi.", "works too, but Windows then asks its own question — “Terminate batch job (Y/N)?”: answer": "fonctionne également, mais Windows pose alors sa propre question — «\u00a0Terminer le programme de commandes (O/N)\u00a0?\u00a0»\u00a0: répondez", "; everything has already been saved by then.": ", tout est déjà enregistré à ce moment-là.", "— everything your node has verified, browsable without trusting anyone.": "— tout ce que votre nœud a vérifié, consultable sans faire confiance à personne.", "Copy": "Copier", "copy": "copier", "Save": "Enregistrer", "Name": "Nommer", "Rename": "Renommer", "unnamed": "sans nom", "used": "servie", "Full history": "Historique complet", "Q21 issued to date": "Q21 créés à ce jour", "Signature scheme": "Schéma de signature", "Unspent outputs": "Sommes non dépensées", "Total held": "Total détenu", "available and pending combined": "disponible et en attente réunis", "across the whole chain, all holders combined": "sur toute la chaîne, tous porteurs confondus", "Mining requires a wallet: without one, the reward would go nowhere.": "Miner demande un portefeuille : sans lui, la récompense n'irait nulle part.", "testnet": "réseau d'essai", "mining": "minage", "attempts/s": "tentatives/s", "Wallet closed": "Portefeuille fermé", "The amount must be greater than zero.": "Le montant doit être strictement positif.", "The fee cannot be negative.": "Les frais ne peuvent pas être négatifs.", "Invalid amount. Expected a number in Q21, with at most eight decimal places.": "Montant illisible. Attendu : un nombre en Q21, huit décimales au maximum.", "An additional amount is invalid. Expected a number in Q21.": "Un montant supplémentaire est illisible. Attendu : un nombre en Q21.", "An additional recipient has no address. Remove the row or fill it in.": "Un destinataire supplémentaire est sans adresse. Retirez la ligne ou remplissez-la.", "the network cannot be measured yet": "le réseau n'est pas encore mesurable", "at this rate, you produce most of the recent blocks": "à ce rythme, vous produisez l'essentiel des blocs récents", "resistant to quantum computers — see below": "résistant à l'ordinateur quantique — voir ci-dessous", "a unique fingerprint of all the money in existence: two nodes at the same height show the same value — your proof that you are on the real chain, without trusting anyone": "une signature unique de tout l'argent qui existe : deux nœuds à la même hauteur l'affichent identique — votre preuve d'être sur la vraie chaîne, sans faire confiance à personne", "incomplete figure, see the warning above": "chiffre incomplet, voir l'avertissement ci-dessus", "turn mining on to see your share": "allumez le minage pour vous situer", "measuring speed": "vitesse en cours de mesure", "time left unknown": "durée inconnue", "stopped": "à l'arrêt", "· no computer reachable": "· aucun ordinateur joignable", "the browser blocked copying": "copie refusée par le navigateur", "copied": "copié", "access token missing or rejected": "jeton d'accès manquant ou refusé", "Your machine is looking for a block": "Votre machine cherche un bloc", "Q21 — wallet": "Q21 — portefeuille", "Wallet sections": "Sections du portefeuille", "access token": "jeton d'accès", "a name, a number (#12) or part of an address": "un nom, un numéro (#12) ou un morceau d'adresse", "Also show the mining addresses": "Afficher aussi les adresses de minage", "the wallet starts.": "du portefeuille.", "Show only": "Ne montrer que", "who or what it is for — visible only to you": "pour qui, ou pourquoi — visible de vous seul", "received": "reçu", "sent": "sorti", "Amounts sent incomplete": "Sommes sorties incomplètes", "For at least one payment, the coin spent predates the window examined: its value was not found, so the amount sent cannot be established. These amounts are shown preceded by “≥” — a minimum, not a fact.": "Pour au moins un envoi, la pièce ouverte est antérieure à la fenêtre examinée\u00a0: sa valeur n'a pas été retrouvée, et la somme sortie ne peut donc pas être établie. Ces montants s'affichent précédés de «\u00a0≥\u00a0» — un minimum, pas un fait.", "Program version": "Version du programme", "the one you are running — compare it with the version announced in the release": "celle que vous exécutez — à comparer à la version annoncée par la livraison", "Single-use address": "Adresse à usage unique", "Reuse": "Réutilisation", "Scheme": "Schéma", "Requesting…": "Demande en cours…", "Address not created": "Adresse non créée", "Payment not prepared": "Envoi non préparé", "Address of another recipient": "Adresse d'un autre destinataire", "Remove": "Retirer", "Amount": "Montant", "Fee": "Frais", "Total debited": "Débité au total", "Balance after": "Solde après", "not confirmed yet": "pas encore confirmé", "Follow this transaction in the explorer": "Suivre cette transaction dans l'explorateur", "Reference:": "Référence :", "Payment rejected": "Envoi refusé", "No funds have moved.": "Aucun fonds n'a bougé.", "Sending…": "Envoi…", "pending": "en attente", "Partial history": "Historique partiel", "Your funds are not lost": "Vos fonds ne sont pas perdus", ": the balance is still correct. Close and reopen the wallet: it will request these blocks from the network again.": ": le solde reste juste. Fermez puis rouvrez le portefeuille\u00a0: il redemandera ces blocs au réseau.", "History unavailable": "Historique indisponible", "No address derived yet. The button above creates one.": "Aucune adresse pour l'instant. Le bouton ci-dessus en crée une.", "Nothing yet. Your first movements will appear here — receive Q21 from the Receive tab, or find a block from the Mine tab.": "Rien pour l'instant. Vos premiers mouvements apparaîtront ici — recevez du Q21 depuis l'onglet Recevoir, ou trouvez un bloc depuis l'onglet Miner.", "mining rewards: they belong to you, but cannot be used yet": "récompenses de minage : elles vous appartiennent, mais ne sont pas encore utilisables", "No block found yet. It is a lottery: the switch above buys attempts, and luck decides when.": "Aucun bloc trouvé pour l'instant. C'est une loterie : le bouton ci-dessus achète des tentatives, la chance décide du moment.", "Not enough blocks yet to measure anything. At least two are needed, spread out in time.": "Pas encore assez de blocs pour mesurer quoi que ce soit. Il en faut au moins deux, séparés dans le temps.", "The node has saved its state and stopped. You can close this tab; the black window will close by itself.": "Le nœud a écrit son état et s'est arrêté. Vous pouvez fermer cet onglet ; la fenêtre noire se referme d'elle-même.", "This link has already been used, or has expired. Start the wallet again to get a new one.": "Ce lien a déjà servi, ou a expiré. Relancez le portefeuille pour en obtenir un neuf.", "Could not reach the node: access token missing or rejected": "Impossible d'interroger le nœud : jeton d'accès manquant ou refusé", "Y": "O", "outgoing": "envoi", "incoming": "réception", "No movement of this type in the history searched.": "Aucun mouvement de ce type dans l'historique parcouru.", "Your address": "Votre adresse", "Which address should I give?": "Quelle adresse donner\u00a0?", "Copy the address": "Copier l'adresse", "See it in the explorer": "La voir dans l'explorateur", "Explorer": "Explorateur", "The “New address” button below creates one.": "Le bouton «\u00a0Nouvelle adresse\u00a0» ci-dessous en crée une.", "Show older movements": "Afficher les mouvements plus anciens", "INCOMPLETE history: the body of some blocks of the active chain could not be read, and what they contained does not appear here. This is not a loss of funds - the balance itself stays correct. Restart the node: it will request these blocks from the network again.": "Historique INCOMPLET\u00a0: le contenu de certains blocs de la chaîne active n'a pas pu être lu, et ce qu'ils contenaient n'apparaît pas ici. Ce n'est pas une perte de fonds\u00a0: le solde, lui, reste exact. Relancez le nœud\u00a0: il redemandera ces blocs au réseau.", "Full history: the address index covers the whole chain.": "Historique complet\u00a0: l'index d'adresses couvre toute la chaîne.", "Full history: the search went all the way back to genesis.": "Historique complet\u00a0: la recherche est remontée jusqu'au bloc de genèse.", "Partial history. This node has no index by address: the search stops at the height shown.": "Historique partiel. Ce nœud n'a pas d'index d'adresses\u00a0: la recherche s'arrête à la hauteur indiquée.", "Gather my small coins": "Regrouper mes petites pièces", "One transaction gathers up to a hundred of your smallest coins into a single one, paid to yourself. After the next block, send again; if the amount still needs too many coins, gather once more.": "Une transaction regroupe jusqu'à cent de vos plus petites pièces en une seule, payée à vous-même. Après le prochain bloc, renvoyez le paiement\u00a0; si le montant demande encore trop de pièces, regroupez une fois de plus.", "Gathering…": "Regroupement…", "Wait for the next block — about two minutes — then send your payment again.": "Attendez le prochain bloc — environ deux minutes — puis renvoyez votre paiement.", "The coins could not be gathered: ": "Les pièces n'ont pas pu être regroupées\u00a0: ", "Channels": "Canaux", "Payment channels": "Canaux de paiement", "Peer": "Pair", "Capacity": "Capacité", "Arriving": "En arrivée", "opening": "ouverture en cours", "waiting for confirmations": "en attente de confirmations", "open": "ouvert", "closing": "fermeture en cours", "funds returning after a delay": "fonds en retour après un délai", "closed: the peer cheated and lost its share": "fermé\u00a0: l'autre côté a triché et perdu sa part", "closed": "fermé", "payment settling": "paiement en cours", "not connected": "non connecté", "Pay": "Payer", "The wallet is shutting down: nothing new leaves it. Try again once it has restarted.": "Le portefeuille est en cours de fermeture\u00a0: plus rien de nouveau n'en sort. Réessayez une fois qu'il aura redémarré.", "Payment channels are not active on this network yet.": "Les canaux de paiement ne sont pas encore actifs sur ce réseau.", "This node does not run payment channels.": "Ce nœud ne fait pas fonctionner de canaux de paiement.", "A payment is already in flight in this channel. Wait a few seconds for it to settle, then pay again.": "Un paiement est déjà en cours dans ce canal. Attendez quelques secondes qu'il aboutisse, puis payez de nouveau.", "Your balance in this channel is too low for this amount.": "Votre solde dans ce canal est trop bas pour ce montant.", "Your available balance is too low for this channel and its funding fee.": "Votre solde disponible est trop bas pour ce canal et ses frais d'ouverture.", "This channel is reconnecting to its peer. Try again in a few seconds.": "Ce canal se reconnecte à l'autre portefeuille. Réessayez dans quelques secondes.", "This channel is not open: it can no longer carry payments.": "Ce canal n'est pas ouvert\u00a0: il ne peut plus transporter de paiements.", "The node already has as many channels in progress as it allows. Wait for one to open, or close one.": "Le nœud a déjà autant de canaux en cours qu'il en accepte. Attendez qu'un canal s'ouvre, ou fermez-en un.", "This channel no longer exists on the node.": "Ce canal n'existe plus sur le nœud.", "Could not reach the node. Is the wallet still running?": "Impossible de joindre le nœud. Le portefeuille tourne-t-il encore\u00a0?", "Payment channels are not active yet": "Les canaux de paiement ne sont pas encore actifs", "No activation block has been set for this network yet.": "Aucun bloc d'activation n'a encore été fixé pour ce réseau.", "Nothing to do until then: this tab offers channels by itself once they are active.": "Rien à faire d'ici là\u00a0: cet onglet proposera les canaux de lui-même dès qu'ils seront actifs.", "If the peer disappears, your funds stay recoverable: closing without it returns them after a delay.": "Si l'autre personne disparaît, vos fonds restent récupérables\u00a0: une fermeture sans elle vous les rend après un délai.", "Channels unavailable": "Canaux indisponibles", "Channel not prepared": "Canal non préparé", "Invalid capacity. Expected a number in Q21, with at most eight decimal places.": "Capacité illisible. Attendu\u00a0: un nombre en Q21, huit décimales au maximum.", "The capacity must be greater than zero.": "La capacité doit être strictement positive.", "Funding fee, on the chain": "Frais d'ouverture, sur la chaîne", "Locked in the channel": "Bloqué dans le canal", "Opening…": "Ouverture…", "✓ Opening requested": "✓ Ouverture demandée", "Channel not opened": "Canal non ouvert", "Close without the peer…": "Fermer sans l'autre…", "A channel payment is final": "Un paiement dans un canal est définitif", "It reaches the peer at once, with no fee, and cannot be taken back once settled. Re-read the amount: it is the only check you have left.": "Il arrive aussitôt chez l'autre personne, sans frais, et ne peut plus être repris. Relisez bien le montant.", "Left in the channel": "Reste dans le canal", "Pay now": "Payer définitivement", "Closing fee": "Frais de fermeture", "Your balance in the channel": "Votre solde dans le canal", "Close the channel": "Fermer le canal", "Closing ends the channel": "Fermer met fin au canal", "Both balances go back to the chain in one transaction agreed with the peer. Your share joins your available balance once a block confirms it, about two minutes later: a closing agreed with the peer has no delay.": "Les deux soldes reviennent sur la chaîne en une transaction convenue ensemble. Votre part rejoint votre solde disponible au prochain bloc, environ deux minutes plus tard\u00a0: une fermeture d'un commun accord n'a pas de délai.", "Close now": "Fermer maintenant", "Close without the peer": "Fermer sans l'autre", "Use this only if the peer is gone": "À n'utiliser que si l'autre portefeuille a disparu", "Your node puts the latest state of the channel on the chain by itself. The peer's share goes back to it; yours comes back once the delay has passed.": "Votre portefeuille publie seul le dernier état du canal sur la chaîne. La part de l'autre lui revient\u00a0; la vôtre revient une fois le délai écoulé.", "Paying…": "Paiement…", "✓ Payment settled": "✓ Paiement réglé", "It reached the peer at once, and can no longer be undone.": "Il est arrivé aussitôt chez l'autre personne, et ne peut plus être annulé.", "Payment pending": "Paiement en attente", "The peer went offline during the payment. It completes on its own when the peer reconnects.": "L'autre portefeuille s'est déconnecté pendant le paiement. Le paiement aboutira tout seul quand il se reconnectera.", "The peer has not confirmed it yet. It completes on its own, even after a reconnection: the balances above show it once it does.": "L'autre portefeuille ne l'a pas encore confirmé. Il aboutira tout seul, même après une reconnexion\u00a0: les soldes ci-dessus le montreront alors.", "Closing…": "Fermeture…", "The peer went offline during the closing. It completes on its own when the peer reconnects.": "L'autre portefeuille s'est déconnecté pendant la fermeture. Elle aboutira toute seule quand il se reconnectera.", "✓ Closing requested": "✓ Fermeture demandée", "Payment not made": "Paiement non effectué", "Channel not closed": "Canal non fermé", "Channel": "Canal", "Not a verified contact": "Contact non vérifié", "Contacts": "Contacts", "Your name for this contact": "Votre nom pour ce contact", "Found by": "Trouvé par", "Their registered name": "Son nom enregistré", "Their identity address": "Son adresse d'identité", "Add": "Ajouter", "My identity": "Mon identité", "Check": "Vérifier", "closed · funds returned": "fermé · fonds rendus", "✓ verified": "✓ vérifié", "not verified": "non vérifié", "connected": "connecté", "Verify": "Vérifier", "Connect": "Connecter", "Confirm the removal": "Confirmer la suppression", "Contact": "Contact", "Contact not added": "Contact non ajouté", "✓ Contact added": "✓ Contact ajouté", "Verify it with words read aloud before paying it: until then, nothing proves who holds this identity.": "Vérifiez-le avec des mots lus à voix haute avant de le payer\u00a0: d'ici là, rien ne prouve qui détient cette identité.", "Four words are enough between people who know each other's voice; take six for a large amount or someone you have never heard.": "Quatre mots suffisent entre personnes qui connaissent la voix l'une de l'autre\u00a0; prenez-en six pour un gros montant ou quelqu'un que vous n'avez jamais entendu.", "4 words": "4 mots", "6 words": "6 mots", "✓ Connected": "✓ Connecté", "Calling this contact…": "Appel de ce contact…", "Looking for this contact…": "Recherche de ce contact…", "Verification started": "Vérification lancée", "registered": "enregistré", "Name not checked": "Nom non vérifié", "Enter the name you want.": "Saisissez le nom souhaité.", "Names are not open yet": "Les noms ne sont pas encore ouverts", "No opening block has been set for this network yet.": "Aucun bloc d'ouverture n'a encore été fixé pour ce réseau.", "Name taken": "Nom déjà pris", "This name is already taken.": "Ce nom est déjà pris.", "Name too close to another": "Nom trop proche d'un autre", "It could be mistaken for a name already registered:": "Il pourrait être confondu avec un nom déjà enregistré\u00a0:", "The price is destroyed": "Le prix est détruit", "Registering takes two transactions, confirmed in the next blocks.": "L'enregistrement prend deux transactions, confirmées dans les prochains blocs.", "Name to register": "Nom à enregistrer", "Price, destroyed": "Prix, détruit", "Network fee": "Frais de réseau", "Register for good": "Enregistrer définitivement", "✓ Registration sent": "✓ Enregistrement envoyé", "The name shows as registered once a block confirms it, usually within a few minutes.": "Le nom apparaît comme enregistré dès qu'un bloc le confirme, en général en quelques minutes.", "With": "Avec", "The words did not match": "Les mots ne correspondaient pas", "Do not pay this peer: someone may stand between the two of you. No other verification is accepted on this connection until it reconnects.": "Ne payez pas ce portefeuille\u00a0: quelqu'un se trouve peut-être entre vous deux. Aucune autre vérification n'est acceptée sur cette connexion avant qu'elle se reconnecte.", "Hide": "Masquer", "waiting": "en attente", "Verification under way": "Vérification en cours", "The two wallets are drawing the words together. They appear here within a few seconds.": "Les deux portefeuilles tirent les mots ensemble. Ils apparaissent ici d'ici quelques secondes.", "Read these words aloud": "Lisez ces mots à voix haute", "Both screens must show the same words, in the same order, in the same language. Read them to each other by phone or face to face.": "Les deux écrans doivent afficher les mêmes mots, dans le même ordre, dans la même langue. Lisez-les-vous l'un à l'autre, par téléphone ou en face à face.", "The words differ": "Les mots diffèrent", "The words match": "Les mots correspondent", "Not saved": "Non enregistré", "Give this contact a name: the one you will see.": "Donnez un nom à ce contact\u00a0: celui que vous verrez.", "✓ Contact verified": "✓ Contact vérifié", "Payments to this contact no longer ask for the extra tick.": "Les paiements à ce contact ne demandent plus la case supplémentaire.", "This name is too close to a name already registered: it could be mistaken for it.": "Ce nom est trop proche d'un nom déjà enregistré\u00a0: on pourrait les confondre.", "This wallet already holds three names, the most allowed.": "Ce portefeuille détient déjà trois noms, le maximum autorisé.", "Names are not open on this network yet.": "Les noms ne sont pas encore ouverts sur ce réseau.", "Not a valid name: 3 to 30 characters, lowercase letters, digits and hyphens, the hyphen neither first nor last.": "Nom invalide\u00a0: 3 à 30 caractères, lettres minuscules, chiffres et tirets, le tiret ni en premier ni en dernier.", "No one has registered this name.": "Personne n'a enregistré ce nom.", "This is your own wallet.": "C'est votre propre portefeuille.", "This contact is not connected. Connect it first.": "Ce contact n'est pas connecté. Connectez-le d'abord.", "This contact runs an older version, which cannot verify contacts.": "Ce contact utilise une version plus ancienne, qui ne sait pas vérifier les contacts.", "None of your peers knows where this contact listens yet. Try again in a minute.": "Personne sur le réseau ne sait encore où joindre ce contact. Réessayez dans une minute.", "A verification is already under way with this contact.": "Une vérification est déjà en cours avec ce contact.", "Your available balance is too low for the price and its fee.": "Votre solde disponible est trop faible pour le prix et ses frais.", "The name they registered on the chain. The contact is pinned to the key that owns it, for good.": "Le nom qu'il a enregistré sur la chaîne. Le contact est lié pour toujours à la clé qui le détient.", "A peer connected right now, by the key its session proved.": "Un portefeuille connecté en ce moment, reconnu par sa clé.", "No connected peer to add: every connected peer is already a contact, or none is connected.": "Aucun portefeuille connecté à ajouter\u00a0: tous sont déjà dans vos contacts, ou aucun n'est connecté.", "The identity address they gave you, starting with the network's prefix.": "L'adresse d'identité qu'il vous a donnée, qui commence par le préfixe du réseau.", "Enter the name they registered.": "Saisissez le nom qu'il a enregistré.", "Choose a connected peer.": "Choisissez un portefeuille connecté.", "Enter their identity address.": "Saisissez son adresse d'identité.", "Contact not removed": "Contact non retiré", "Contact not connected": "Contact non connecté", "Verification not started": "Vérification non lancée", "Registering…": "Enregistrement…", "Name not registered": "Nom non enregistré", "a peer": "un portefeuille", "via Tor": "via Tor", "No peer connected: this node cannot know whether it is up to date.": "Aucun ordinateur du réseau connecté\u00a0: ce portefeuille ne peut pas savoir s'il est à jour.", "Up to date with the known peers.": "À jour avec le réseau.", "Synchronization in progress. The balances shown are incomplete.": "Synchronisation en cours. Les soldes affichés sont incomplets.", "name registration": "enregistrement de nom", "to my identity address": "vers mon adresse d'identité", "Funds on your identity address": "Des fonds sur votre adresse d'identité", "On the identity address": "Sur l'adresse d'identité", "They do not count in your balance. The next name you register uses them first; or bring them back now, less a network fee.": "Ils ne comptent pas dans votre solde. Le prochain nom que vous enregistrez les utilise en premier\u00a0; ou rapatriez-les maintenant, moins des frais de réseau.", "Bring them back to my balance": "Les rapatrier dans mon solde", "✓ On its way back": "✓ En cours de rapatriement", "It joins your balance once a block confirms it.": "Ils rejoignent votre solde dès qu'un bloc le confirme.", "Not brought back": "Non rapatrié", "Nothing is left on your identity address.": "Il ne reste rien sur votre adresse d'identité.", "What is left on your identity address is smaller than the fee to bring it back.": "Ce qui reste sur votre adresse d'identité est inférieur aux frais pour le rapatrier.", "Find someone by their name": "Trouvez quelqu'un par son nom", "Check together with words read aloud": "Vérifiez ensemble avec des mots lus à voix haute", "Pay in a second": "Payez en une seconde", "Search": "Chercher", "their name": "son nom", "Amount to set aside (Q21)": "Montant à réserver, en Q21", "You can send": "Vous pouvez envoyer", "They can send": "Il peut vous envoyer", "Set aside": "Mis de côté", "Archives": "Archives", "State": "État", "My name": "Mon nom", "Other ways to add someone": "Autres façons d'ajouter quelqu'un", "Check with words": "Vérifier avec des mots", "Type the name they gave you.": "Tapez le nom qu'on vous a donné.", "Being registered": "En cours d'enregistrement", "This name is being registered right now. Try again in a few minutes.": "Ce nom est en train d'être enregistré. Réessayez dans quelques minutes.", "Not found": "Introuvable", "No one has registered this name. Check the spelling with them.": "Personne n'a enregistré ce nom. Vérifiez l'orthographe avec la personne.", "Registered on the chain": "Enregistré sur la chaîne", "This is your own name.": "C'est votre propre nom.", "Add to my contacts": "Ajouter à mes contacts", "Next: connect, then make sure it is really them with words read aloud.": "Ensuite\u00a0: connectez-vous, puis assurez-vous que c'est bien lui avec des mots lus à voix haute.", "The words appear on both screens within a few seconds, in a box that stays in view.": "Les mots s'affichent sur les deux écrans en quelques secondes, dans un cadre qui reste visible.", "My identity address": "Mon adresse d'identité", "The long form of your names, for those who add you without them. It is not an address to pay: funds sent to it do not show in your balance.": "La forme longue de vos noms, pour qui vous ajoute sans eux. Ce n'est pas une adresse de paiement\u00a0: les fonds qui y sont envoyés n'apparaissent pas dans votre solde.", "Change, in grey": "La monnaie, en gris", "A payment almost never spends a coin of the exact size: the wallet spends a bigger one, and the difference comes back to it as change, like a bill handed back. On a payment, the grey amount under Received is that change: your own money coming back, not money received. Sent is what actually left the wallet, fee included.": "Un paiement ne dépense presque jamais une pièce de la taille exacte\u00a0: le portefeuille en dépense une plus grosse, et la différence lui revient en monnaie, comme un billet qu'on vous rend. Sur un paiement, le montant gris sous Reçu est cette monnaie\u00a0: votre propre argent qui revient, pas un gain. Envoyé, c'est ce qui a vraiment quitté le portefeuille, frais compris.", "change back": "monnaie rendue", "Later": "Plus tard", "Private channel": "Canal privé", "Pay the people close to you in a second, almost without fees.": "Payez vos proches en une seconde, presque sans frais.", "My names": "Mes noms", "Your name": "Votre nom", "Funds set aside for this channel": "Fonds mis de côté pour ce canal", "Open the channel": "Ouvrir le canal", "All my channels": "Tous mes canaux", "Every channel in use, also with peers who are not in your contacts.": "Tous les canaux en cours, y compris avec des portefeuilles qui ne sont pas dans vos contacts.", "Month": "Mois", "Year": "Année", "Closed on": "Fermé le", "Put in": "Placé", "Paid or received": "Payé ou reçu", "Came back": "Revenu", "Closed channels, kept for good. Their funds are back in your balance; each close also shows in the Activity.": "Les canaux fermés, conservés pour toujours. Leurs fonds sont revenus dans votre solde ; chaque fermeture figure aussi dans l'Activité.", "What is a private channel?": "Qu'est-ce qu'un canal privé ?", "Opening fee": "Frais d'ouverture", "Ready after": "Prêt après", "This copy of the wallet is older than the channel": "Cette copie du portefeuille est plus ancienne que le canal", "It was probably restored from an older backup. Nothing can be paid or closed from it: that would risk your funds.": "Elle a sans doute été restaurée depuis une sauvegarde plus ancienne. Rien ne peut être payé ni fermé depuis cette copie : cela mettrait vos fonds en danger.", "Reconnecting with the other side: payments resume in a few seconds.": "Reconnexion avec l'autre côté : les paiements reprennent dans quelques secondes.", "They can send you": "Peut vous envoyer", "In the channel": "Placé dans le canal", "If the closing was interrupted by a lost connection, this finishes it.": "Si la fermeture a été interrompue par une connexion perdue, ceci la termine.", "Then it moves to the Archives, below.": "Ensuite, il passe dans les Archives, plus bas.", "This contact cannot be reached right now: their wallet must be open.": "Ce contact n'est pas joignable pour l'instant : son portefeuille doit être ouvert.", "Is it really them? Call them, or meet them: both screens show the same words. Read them to each other, then say whether they match.": "Est-ce bien cette personne ? Appelez-la, ou retrouvez-la : les deux écrans affichent les mêmes mots. Lisez-les-vous, puis dites s'ils sont identiques.", "Never compare them by a message sent from this computer. Four words are enough between people who know each other's voice; take six for a large amount or someone you have never heard.": "Ne les comparez jamais par un message envoyé depuis cet ordinateur. Quatre mots suffisent entre personnes qui connaissent la voix l'une de l'autre ; prenez-en six pour un gros montant ou quelqu'un que vous n'avez jamais entendu.", "The connection with this contact is not ready for a channel yet. Try again in a few seconds.": "La connexion avec ce contact n'est pas encore prête pour un canal. Réessayez dans quelques secondes.", "How much to set aside? It is the most you can send them; what you do not send comes back to you when the channel closes.": "Combien mettre de côté ? C'est le maximum que vous pourrez lui envoyer ; ce que vous n'envoyez pas vous revient à la fermeture du canal.", "Choose a contact, or find someone by their name: a channel opens with a person you have checked.": "Choisissez un contact, ou trouvez quelqu'un par son nom : un canal s'ouvre avec une personne que vous avez vérifiée.", "Remove this contact": "Retirer ce contact", "In this channel": "Dans ce canal", "No payment yet.": "Aucun paiement pour l'instant.", "you paid": "vous avez payé", "you received": "vous avez reçu", "All months": "Tous les mois", "All years": "Toutes les années", "No channel closed in this period.": "Aucun canal fermé sur cette période.", "No closed channel yet.": "Aucun canal fermé pour l'instant.", "To": "À", "Closing fee, high so that it gets through": "Frais de fermeture, élevés pour qu'elle passe", "paid by the side that opened the channel": "payés par le côté qui a ouvert le canal", "A closing agreed with the peer is faster and costs less: if it may come back, wait for it.": "Une fermeture d'un commun accord est plus rapide et coûte moins\u00a0: si l'autre peut revenir, attendez-le.", "to verify": "à vérifier", "no channel": "pas de canal", "No contact yet. Find someone by their name, then check with them that it is really them.": "Aucun contact pour l'instant. Trouvez quelqu'un par son nom, puis vérifiez avec lui que c'est bien lui.", "Already in your contacts.": "Déjà dans vos contacts.", "+ Create my name": "+ Créer mon nom", "+ Another name": "+ Un autre nom", "Bring them back to my balance…": "Les ramener dans mon solde…", "Back to your balance": "Retour dans votre solde", "Bring them back": "Les ramener", "This copy of the wallet is older than the channel: nothing can be paid or closed from it. The other side closes the channel, and your share comes back by itself.": "Cette copie du portefeuille est plus ancienne que le canal : rien ne peut être payé ni fermé depuis elle. L'autre côté ferme le canal, et votre part revient d'elle-même.", "The network fee rose since you confirmed it: nothing was sent. Check the new fee, then confirm again.": "Les frais de réseau ont augmenté depuis votre confirmation : rien n'a été envoyé. Vérifiez les nouveaux frais, puis confirmez à nouveau.", "Closed without the other side: your share comes back after the safety delay. Nothing to do.": "Fermé sans l'autre côté : votre part revient après le délai de sécurité. Rien à faire.", "The other side broadcast an old state of the channel: the whole channel comes back to you once this is confirmed.": "L'autre côté a diffusé un ancien état du canal : la totalité du canal vous revient une fois ceci confirmé.", "The channel is closing. Your share comes back to your balance by itself: nothing to do.": "Le canal se ferme. Votre part revient d'elle-même dans votre solde : rien à faire.", "Closing in progress": "Fermeture en cours", "Open a private channel": "Ouvrir un canal privé", "Open this wallet regularly while the channel is open: it checks that the other side plays fair.": "Ouvrez ce portefeuille régulièrement tant que le canal est ouvert : il vérifie que l'autre côté joue franc jeu.", "This copy of the wallet is older than the channel: nothing can be paid from it.": "Cette copie du portefeuille est plus ancienne que le canal : rien ne peut être payé depuis elle.", "Your node has put the latest state on the chain. This panel shows the closing until your share is back in your wallet.": "Votre nœud a mis le dernier état sur la chaîne. Ce panneau suit la fermeture jusqu'à ce que votre part soit revenue dans votre portefeuille.", "The peer has the closing to sign. The closing transaction then waits for a block, and this panel follows it until the funds are back.": "L'autre portefeuille doit signer la fermeture. La transaction attend ensuite un bloc, et ce panneau la suit jusqu'au retour des fonds.", "The people close to you find you by typing one of these names.": "Vos proches vous trouvent en tapant l'un de ces noms.", "Choose your name: it is what the people close to you will type to find you. It is yours for life.": "Choisissez votre nom : c'est lui que vos proches taperont pour vous trouver. Il est à vous pour toujours.", "This computer's clock seems late": "L'horloge de cet ordinateur semble en retard", "Several peers sent blocks dated in this computer's future, and they were refused. A clock running late cuts the wallet off from the network. Set this computer to the right time (automatic time), then restart the wallet.": "Plusieurs ordinateurs du réseau ont envoyé des blocs datés dans le futur de cet ordinateur, et ils ont été refusés. Une horloge en retard coupe le portefeuille du réseau. Mettez cet ordinateur à l'heure (heure automatique), puis relancez le portefeuille.", "Type the code from your sheet.": "Tapez le code de votre feuille.", "Not checked": "Non vérifié", "Coins gathered": "Pièces regroupées", "Back to you, in one coin": "Vous revient, en une seule pièce", "Gather them": "Les regrouper", "When the other side reconnects, or when its holder closes it, the channel closes with its latest balances, and your share comes back to your balance by itself. Leave this wallet open until then.": "Quand l'autre côté se reconnecte, ou quand son détenteur le ferme, le canal se ferme avec ses derniers soldes, et votre part revient d'elle-même dans votre solde. Laissez ce portefeuille ouvert jusque-là.", "The other side seems to run an older copy of this channel": "L'autre côté semble utiliser une copie plus ancienne de ce canal", "older copy": "copie plus ancienne", "The other side is not reachable right now": "L'autre côté n'est pas joignable pour l'instant", "Its wallet must be open and connected: a computer asleep or closed drops the connection. Your funds stay in the channel, safe; you pay as soon as it is back.": "Son portefeuille doit être ouvert et connecté : un ordinateur en veille ou fermé coupe la connexion. Vos fonds restent dans le canal, en sécurité ; vous payez dès qu'il revient.", "Connect again": "Se reconnecter", "The other side is not reachable right now: its wallet must be open and connected. Nothing was sent; pay again once it is back.": "L'autre côté n'est pas joignable pour l'instant : son portefeuille doit être ouvert et connecté. Rien n'est parti ; payez de nouveau dès qu'il revient.", "Coins are being added to this channel: payments and closes resume once the addition is buried in the chain, a few blocks.": "Des Q21 sont en cours d'ajout dans ce canal : les paiements et la fermeture reprennent dès que l'ajout est enfoui dans la chaîne, quelques blocs.", "The other side's wallet cannot take an addition yet: it needs version 0.5.5 or later.": "Le portefeuille de l'autre côté ne peut pas encore recevoir d'ajout : il lui faut la version 0.5.5 ou plus récente.", "The other side made a payment at the same moment, which went first. Nothing was added: add again.": "L'autre côté a payé au même moment, et son paiement est passé d'abord. Rien n'a été ajouté : recommencez l'ajout.", "A payment is still settling in this channel. Try again in a few seconds.": "Un paiement est encore en cours dans ce canal. Réessayez dans quelques secondes.", "adding Q21": "ajout de Q21 en cours", "Your last addition crossed a payment from the other side and was not made. You can add again.": "Votre dernier ajout a croisé un paiement de l'autre côté et n'a pas été fait. Vous pouvez recommencer.", "Add Q21": "Ajouter des Q21", "Adding Q21 to the channel": "Ajout de Q21 dans le canal", "The other side is adding Q21 to the channel": "L'autre côté ajoute des Q21 dans le canal", "Waiting for the other side to sign it.": "En attente de la signature de l'autre côté.", "Signed by both sides. Waiting for a block to include it.": "Signé des deux côtés. En attente d'un bloc qui l'inclue.", "Payments in this channel pause until it is buried in the chain, then resume by themselves. Nothing to do.": "Les paiements de ce canal sont en pause jusqu'à ce qu'il soit enfoui dans la chaîne, puis reprennent d'eux-mêmes. Rien à faire.", "you added to the channel": "vous avez ajouté au canal", "the other side added to the channel": "l'autre côté a ajouté au canal", "Add Q21 to this channel": "Ajouter des Q21 dans ce canal", "Amount to add (Q21)": "Montant à ajouter (Q21)", "It comes from your available balance. Once the addition is buried in the chain, a few blocks, you can send that much more in this channel; payments pause until then.": "Il est pris sur votre solde disponible. Une fois l'ajout enfoui dans la chaîne, quelques blocs, vous pouvez envoyer d'autant plus dans ce canal ; d'ici là, les paiements sont en pause.", "Addition not prepared": "Ajout non préparé", "This copy of the wallet is older than the channel: nothing can be added from it.": "Cette copie du portefeuille est plus ancienne que le canal : rien ne peut y être ajouté depuis elle.", "Coins are being added to this channel already. Wait until the addition is buried.": "Des Q21 sont déjà en cours d'ajout dans ce canal. Attendez que l'ajout soit enfoui.", "Your available balance is too low for this amount and the fee.": "Votre solde disponible est trop bas pour ce montant et les frais.", "Confirm the addition": "Confirmer l'ajout", "An addition goes through the chain": "Un ajout passe par la chaîne", "Its coins leave your available balance now. Payments in this channel pause until it is buried in the chain, a few blocks; the channel stays the same, with the same person.": "Ses Q21 quittent votre solde disponible dès maintenant. Les paiements de ce canal sont en pause jusqu'à ce qu'il soit enfoui dans la chaîne, quelques blocs ; le canal reste le même, avec la même personne.", "Amount added": "Montant ajouté", "Fee, on the chain": "Frais, sur la chaîne", "In the channel afterwards": "Dans le canal ensuite", "You can send afterwards": "Vous pourrez envoyer ensuite", "Add now": "Ajouter maintenant", "Adding…": "Ajout…", "✓ Addition under way": "✓ Ajout en cours", "Both sides signed it; it now waits for the chain. This panel follows it until payments resume.": "Les deux côtés l'ont signé ; il attend maintenant la chaîne. Ce panneau le suit jusqu'à la reprise des paiements.", "✓ Addition sent": "✓ Ajout envoyé", "The other side has not signed it yet: it completes on its own when it does.": "L'autre côté ne l'a pas encore signé : il se termine tout seul quand il le fera.", "Nothing added": "Rien n'a été ajouté", "Kept to close it alone, comes back to you": "Gardé pour pouvoir fermer seul, il vous revient", "You can send in it": "Vous pourrez y envoyer", "The side that opened the channel keeps a tiny amount in it to be able to close it alone: send a little less.": "Le côté qui a ouvert le canal y garde une toute petite somme pour pouvoir le fermer seul : envoyez un peu moins.", "Number of tries your computer made to find a block": "Nombre d'essais faits par votre ordinateur pour trouver un bloc", "Last block": "Dernier bloc", "Mining memory": "Mémoire du minage", "Memory that mining uses; it grows a little about every 2 months": "Mémoire que le minage utilise\u00a0; elle augmente un peu tous les 2 mois environ", "Catching up with the network": "Rattrapage du réseau en cours", "just now": "à l'instant", "since launch": "depuis le lancement", "Tor is off": "Tor est éteint", "Other computers on the network see your internet address. Turn Tor on to stay anonymous.": "Les autres ordinateurs du réseau voient votre adresse internet. Allumez Tor pour rester anonyme.", "You are anonymous with Tor": "Vous êtes anonyme grâce à Tor", "Your connection goes through Tor: no one can see your internet address or know where you are.": "Votre connexion passe par Tor\u00a0: personne ne peut voir votre adresse internet ni savoir où vous êtes.", "Tor is already included in the wallet: nothing to install, it starts by itself.": "Tor est déjà inclus dans le portefeuille\u00a0: rien à installer, il démarre tout seul.", "On this computer, the wallet uses the Tor already installed: the Tor service, or Tor Browser left open.": "Sur cet ordinateur, le portefeuille utilise le Tor déjà installé\u00a0: le service Tor, ou Tor Browser laissé ouvert.", "The change applies the next time the wallet starts.": "Le changement s'applique au prochain lancement.", "You use the network": "Vous utilisez le réseau", "Your wallet connects to others to work. That is all it needs.": "Votre portefeuille se connecte aux autres pour fonctionner. C'est suffisant pour tout faire.", "A node is a computer that welcomes the others. The more there are, the stronger and more independent Q21 is.": "Un nœud, c'est un ordinateur qui accueille les autres. Plus il y en a, plus Q21 est solide et indépendant.", "Your internet address will be visible: turn Tor on just above to hide it.": "Votre adresse internet sera visible\u00a0: allumez Tor juste au-dessus pour la cacher.", "With Tor, no one knows where you are. The change applies the next time the wallet starts.": "Avec Tor, personne ne sait où vous êtes. Le changement s'applique au prochain lancement.", "You are a hidden node": "Vous êtes un nœud caché", "You are a node": "Vous êtes un nœud", "Others can also connect to you: you make the network stronger while staying anonymous. Thank you!": "Les autres peuvent aussi se connecter à vous\u00a0: vous renforcez le réseau tout en restant anonyme. Merci\u00a0!", "Others can also connect to you: you make the network stronger. Thank you!": "Les autres peuvent aussi se connecter à vous\u00a0: vous renforcez le réseau. Merci\u00a0!", "Become a node": "Devenir un nœud", "Stop being a node": "Ne plus être un nœud", "Your wallet will be a node the next time it starts.": "Votre portefeuille sera un nœud au prochain lancement.", "Your wallet will stop being a node the next time it starts.": "Votre portefeuille ne sera plus un nœud au prochain lancement.", "Your blocks leave from your internet address. Turn Tor on to mine discreetly.": "Vos blocs partent de votre adresse internet. Allumez Tor pour miner en toute discrétion.", "Connected to 1 node through Tor": "Connecté à 1 nœud via Tor", "With this code, you get your whole wallet back — addresses and funds — on any computer: Windows, Mac, Linux or Raspberry Pi. Just choose “I already have a backup code”.": "Avec ce code, vous retrouvez tout votre portefeuille, adresses et fonds, sur n'importe quel ordinateur\u00a0: Windows, Mac, Linux ou Raspberry Pi. Choisissez simplement «\u00a0I already have a backup code\u00a0» (J'ai déjà un code de sauvegarde).", "If a private channel was open, your share comes back to your balance when the other person closes it. They close at the state they choose: a restored wallet can no longer contest an older one.": "Si un canal privé était ouvert, votre part revient dans votre solde quand l'autre personne le ferme. Elle le ferme sur l'état de son choix\u00a0: un portefeuille restauré ne peut plus en contester un plus ancien.", "Never take a photo of this code and never save it online: anyone who reads it can take your funds. Do not confuse it with your": "Ne prenez jamais ce code en photo et ne l'enregistrez pas en ligne\u00a0: quiconque le lit peut prendre vos fonds. Ne le confondez pas avec votre", ", which only protects the wallet on this computer.": ", qui protège seulement le portefeuille sur cet ordinateur.", "Test my backup code": "Tester mon code de sauvegarde", "The code stays on your computer and is never saved.": "Le code reste sur votre ordinateur et n'est jamais enregistré.", "Code from your sheet": "Code de votre feuille", "Test my code": "Tester mon code", "✓ Your sheet is good!": "✓ Votre feuille est bonne\u00a0!", "It gets this wallet back. Keep it somewhere safe, away from the computer.": "Elle permet de retrouver ce portefeuille. Rangez-la en lieu sûr, loin de l'ordinateur.", "Why Q21 resists quantum computers": "Pourquoi Q21 résiste aux ordinateurs quantiques", "Give this address to the person who wants to send you Q21. It is a bit like your bank details.": "Donnez cette adresse à la personne qui veut vous envoyer des Q21. C'est un peu votre RIB.", "The one above. Your older addresses stay valid forever: nothing gets lost.": "Celle du dessus. Vos anciennes adresses restent valables pour toujours\u00a0: rien ne se perd.", "Tip: create a new address for each person. It is free, and no one can link your payments together.": "Astuce\u00a0: créez une nouvelle adresse pour chaque personne. C'est gratuit, et personne ne peut relier vos paiements entre eux.", "All your addresses come from your backup code: it is enough to get them all back. Your balance is their total. Mining creates one per block found: they are tidied away below.": "Toutes vos adresses viennent de votre code de sauvegarde\u00a0: il suffit à les retrouver toutes. Votre solde, c'est leur total. Le minage en crée une par bloc trouvé\u00a0: elles sont rangées plus bas.", "Search your addresses": "Rechercher une de vos adresses", "A typo? The wallet spots it and blocks the payment.": "Une faute de frappe\u00a0? Le portefeuille la repère et bloque l'envoi.", "Up to 8 digits after the decimal point.": "Jusqu'à 8 chiffres après la virgule.", "Pay several people in one payment, and pay the fee only once.": "Payez plusieurs personnes en un seul envoi, et ne payez les frais qu'une fois.", "Network fee (Q21)": "Frais du réseau (Q21)", "Calculated automatically. You can change it.": "Calculés automatiquement. Vous pouvez les modifier.", "Fee setting (advanced)": "Réglage des frais (avancé)", "Leave 2. If the payment is refused for “fee too low”, put 3 or 4, then Recalculate the fee.": "Laissez 2. Si l'envoi est refusé pour «\u00a0frais trop bas\u00a0», mettez 3 ou 4, puis Recalculer les frais.", "Recalculate the fee": "Recalculer les frais", "Read the address carefully: no one will be able to undo a mistake.": "Relisez bien l'adresse\u00a0: personne ne pourra annuler une erreur.", "✓ Payment sent!": "✓ Paiement envoyé\u00a0!", "It will be confirmed in about 2 minutes, at the next block. You will see it in Activity.": "Il sera confirmé dans 2 minutes environ, au prochain bloc. Vous allez le voir dans Activité.", "The fee had to rise slightly: what would come back to you as change is too small to keep. Raise the fee to the amount shown, or change the amount slightly.": "Les frais doivent augmenter un peu\u00a0: la monnaie qui vous reviendrait est trop petite pour être gardée. Montez les frais au montant indiqué, ou changez légèrement le montant.", "This address belongs to another network: nothing can be sent to it from here.": "Cette adresse appartient à un autre réseau\u00a0: rien ne peut lui être envoyé d'ici.", "Invalid address: a character is probably mistyped.": "Adresse invalide\u00a0: un caractère est sans doute mal recopié.", "Your balance is too low for this amount and the fee.": "Solde insuffisant pour ce montant et les frais.", "A previous payment is not confirmed yet. Wait for the next block (about 2 minutes), then try again.": "Un envoi précédent n'est pas encore confirmé. Attendez le prochain bloc (2 minutes environ), puis réessayez.", "This amount needs too many small coins at once. Gather your small coins with the button below, then send again.": "Ce montant demande trop de petites pièces à la fois. Rassemblez vos petites pièces avec le bouton ci-dessous, puis renvoyez.", "The minimum amount is 0.0001 Q21.": "Le montant minimum est de 0,0001 Q21.", "The fee is too low. In “Fee setting (advanced)”, put 3 or 4, then Recalculate the fee.": "Les frais sont trop bas. Dans «\u00a0Réglage des frais (avancé)\u00a0», mettez 3 ou 4, puis Recalculer les frais.", "No one receives it, not even a miner: it leaves the supply for good. The name is then yours for life, tied to this wallet's backup code. No one can take it from you, nor register a name that looks like it.": "Personne ne le reçoit, pas même un mineur\u00a0: il quitte la masse monétaire pour toujours. Le nom est alors à vous à vie, lié au code de sauvegarde de ce portefeuille. Personne ne peut vous le prendre, ni enregistrer un nom qui lui ressemble.", "This wallet has no identity yet: it needs a backup code and the post-quantum signer.": "Ce portefeuille n'a pas encore d'identité\u00a0: il lui faut un code de sauvegarde et le signataire post-quantique.", "3 to 30 characters: lowercase letters, digits and hyphens. This name is yours forever, tied to your backup code. 3 names at most.": "3 à 30 caractères\u00a0: lettres minuscules, chiffres et tirets. Ce nom est à vous pour toujours, lié à votre code de sauvegarde. 3 noms maximum.", "My verified contacts": "Mes contacts vérifiés", "A wallet connected right now": "Un portefeuille connecté en ce moment", "This amount is set aside for this channel. You pay this person with it, and what remains comes back to your balance when the channel closes.": "Ce montant est réservé à ce canal. Vous payez cette personne avec, et ce qui reste revient dans votre solde à la fermeture.", "Nothing proves who is behind it. Check together first with the words read aloud.": "Rien ne prouve qui est derrière. Vérifiez d'abord ensemble avec les mots lus à voix haute.", "I know who it is": "Je sais qui c'est", "“Arriving” is a payment you received: it becomes final in about a second.": "«\u00a0En cours d'arrivée\u00a0»\u00a0: un paiement reçu, définitif en une seconde environ.", "You set an amount aside for one person. Then you pay each other instantly and almost for free. When it closes, each one gets their share back.": "Vous mettez une somme de côté pour une personne. Ensuite, vous vous payez l'un l'autre instantanément et presque gratuitement. À la fermeture, chacun récupère sa part.", "Amount too high: send at most what “You can send” shows.": "Montant trop élevé\u00a0: envoyez au maximum ce qui est indiqué dans «\u00a0Vous pouvez envoyer\u00a0».", "Only recent movements are shown. Older ones are not lost: they are in your balance.": "Seuls les mouvements récents sont affichés. Les plus anciens ne sont pas perdus\u00a0: ils sont bien dans votre solde.", "Confirmations: the number of blocks added since the payment. From 1, it is confirmed.": "Confirmations\u00a0: nombre de blocs ajoutés depuis votre paiement. Dès 1, il est validé.", "My contacts": "Mes contacts", "Choose a contact and the address fills in by itself.": "Choisissez un contact\u00a0: l'adresse se remplit toute seule.", "Choose a contact…": "Choisir un contact…", "Save the addresses you send to under a name: Mum, Dad, an exchange… Each address is checked before it is saved.": "Enregistrez les adresses auxquelles vous envoyez sous un nom\u00a0: Maman, Papa, une plateforme d'échange… Chaque adresse est vérifiée avant d'être enregistrée.", "Add a contact": "Ajouter un contact", "Contact name": "Nom du contact", "Address": "Adresse", "What is it for? (optional)": "À quoi correspond-elle\u00a0? (facultatif)", "What is it for?": "À quoi correspond-elle\u00a0?", "No contact yet. Add the addresses you send to, to find them again in one click.": "Aucun contact pour l'instant. Ajoutez les adresses auxquelles vous envoyez, pour les retrouver en un clic.", "Give this contact a name.": "Donnez un nom à ce contact.", "Paste the address of this contact.": "Collez l'adresse de ce contact.", "Save this contact?": "Enregistrer ce contact\u00a0?", "Check the address character by character: a payment to a wrong address cannot be undone.": "Vérifiez l'adresse caractère par caractère\u00a0: un paiement vers une mauvaise adresse ne peut pas être annulé.", "Save this contact": "Enregistrer ce contact", "✓ Contact saved": "✓ Contact enregistré", "Contact not saved": "Contact non enregistré", "Remove this contact? The address itself is not affected.": "Retirer ce contact\u00a0? L'adresse elle-même n'est pas touchée.", "Yes, remove": "Oui, retirer", "✓ Contact removed": "✓ Contact retiré", "Save this address in My contacts": "Enregistrer cette adresse dans Mes contacts", "This address belongs to another network.": "Cette adresse appartient à un autre réseau.", "Your contacts are full: remove one first.": "Vos contacts sont pleins\u00a0: retirez-en un d'abord.", "This contact no longer exists.": "Ce contact n'existe plus.", "Each amount must be at least 0.0001 Q21.": "Chaque montant doit être d'au moins 0,0001 Q21.", "Another contact already has this name, or one that looks just like it.": "Un autre contact porte déjà ce nom, ou un nom qui lui ressemble à s'y méprendre.", "Another contact already has this name.": "Un autre contact porte déjà ce nom.", "The other side says this copy is old": "L'autre côté dit que cette copie est ancienne", "It never proved it. If you restored this wallet from a backup, do not close alone: an old copy closed alone can lose the whole channel. If you did not, you can go on.": "Il ne l'a jamais prouvé. Si vous avez restauré ce portefeuille depuis une sauvegarde, ne fermez pas seul\u00a0: une ancienne copie fermée seule peut perdre tout le canal. Sinon, vous pouvez continuer.", "I did not restore this wallet from a backup": "Je n'ai pas restauré ce portefeuille depuis une sauvegarde", "Tick the box first, only if this wallet was not restored from a backup.": "Cochez d'abord la case, seulement si ce portefeuille n'a pas été restauré depuis une sauvegarde.", "The other side said this copy is older, without proving it. Close alone only if this wallet was not restored from a backup.": "L'autre côté a dit que cette copie est plus ancienne, sans le prouver. Fermez seul uniquement si ce portefeuille n'a pas été restauré depuis une sauvegarde.", "This name cannot be used: it looks like another contact's, or imitates letters. Choose another.": "Ce nom ne peut pas être utilisé\u00a0: il ressemble à celui d'un autre contact, ou imite des lettres. Choisissez-en un autre.", "This name is written with characters that imitate letters: write it with ordinary letters.": "Ce nom est écrit avec des caractères qui imitent des lettres\u00a0: écrivez-le avec des lettres ordinaires.", "⚠ Looks like another contact:": "⚠ Ressemble à un autre contact\u00a0:", ". Check the address before paying.": ". Vérifiez l'adresse avant de payer.", "This name looks like another contact's. Check the address character by character.": "Ce nom ressemble à celui d'un autre contact. Vérifiez l'adresse caractère par caractère.", "This wallet signs with a different signature than the default one, and payment channels need the default one. To open channels, create a new wallet with the default signature.": "Ce portefeuille signe avec une autre signature que celle par défaut, et les canaux de paiement ont besoin de celle par défaut. Pour ouvrir des canaux, crée un nouveau portefeuille avec la signature par défaut.", "This wallet signs with a different signature than the default one: a closing agreed with the other side would pay it an address it cannot spend. Close the channel alone: your share comes back to your identity address, where a button brings it back to your balance.": "Ce portefeuille signe avec une autre signature que celle par défaut\u00a0: une fermeture d'un commun accord lui paierait une adresse qu'il ne peut pas dépenser. Fermez le canal seul\u00a0: votre part revient sur votre adresse d'identité, où un bouton la ramène dans votre solde.", "Close this channel alone": "Fermer ce canal seul", "The channel closes from this wallet, without the other side. Your share comes back after the delay agreed at the opening.": "Le canal se ferme depuis ce portefeuille, sans l'autre côté. Votre part revient après le délai convenu à l'ouverture.", "You can now open a channel with this contact, or verify it.": "Vous pouvez maintenant ouvrir un canal avec ce contact, ou le vérifier.", "Through Tor, this takes up to a minute.": "Par Tor, cela prend jusqu'à une minute.", "The computers you are connected to are asked where it is.": "On demande aux ordinateurs connectés où il se trouve.", "Opening in progress": "Ouverture en cours", "Waiting for a block to include the funding.": "En attente d'un bloc qui inclut le financement.", "The channel opens once the last block is in: payments can start then.": "Le canal s'ouvre dès que le dernier bloc est arrivé\u00a0: les paiements peuvent alors commencer.", "Trying to reach this contact…": "On essaie de joindre ce contact…", "Their computer may have just woken up or been updated: this can take a few minutes. The wallet tries again by itself.": "Son ordinateur vient peut-être de se réveiller ou d'être mis à jour\u00a0: cela peut prendre quelques minutes. Le portefeuille réessaie tout seul.", "This contact cannot receive calls yet": "Ce contact ne peut pas encore recevoir d'appel", "But they can call you: ask them to press Connect on their side. Meanwhile, the wallet keeps looking for them.": "Mais il peut vous appeler\u00a0: demandez-lui d'appuyer sur Connecter de son côté. En attendant, le portefeuille continue de le chercher.", "This contact cannot be reached for now": "Ce contact n'est pas joignable pour l'instant", "Their wallet is probably closed, or their computer asleep. Nothing is lost: press Connect again later, or ask them to call you.": "Son portefeuille est sans doute fermé, ou son ordinateur en veille. Rien n'est perdu\u00a0: appuyez de nouveau sur Connecter plus tard, ou demandez-lui de vous appeler.", "But they can call you: ask them to press Connect on their side.": "Mais il peut vous appeler\u00a0: demandez-lui d'appuyer sur Connecter de son côté.", "Tor is preparing your address: your contacts can call you in a few minutes.": "Tor prépare votre adresse\u00a0: vos contacts pourront vous appeler dans quelques minutes.", "Your contacts can call you: your address answers.": "Vos contacts peuvent vous appeler\u00a0: votre adresse répond.", "Your address does not answer right now. The wallet starts Tor again by itself: nothing to do for now.": "Votre adresse ne répond pas pour le moment. Le portefeuille relance Tor tout seul\u00a0: rien à faire pour l'instant.", "Your address is being set up on the network, a few minutes after the wallet opens or the computer wakes: your contacts can call you in a moment.": "Votre adresse se met en place sur le réseau, quelques minutes après l'ouverture du portefeuille ou le réveil de l'ordinateur\u00a0: vos contacts pourront vous appeler dans un instant.", "Your contacts cannot call this wallet for now: on the Network page, turn on “Become a node” (with Tor, your address stays hidden). You can still call them.": "Vos contacts ne peuvent pas appeler ce portefeuille pour l'instant\u00a0: sur la page Réseau, activez «\u00a0Devenir un nœud\u00a0» (avec Tor, votre adresse reste cachée). Vous pouvez toujours les appeler, vous.", "It was probably restored from a backup, and can no longer pay or close safely. If you did not restore this wallet from a backup either, close the channel now: the other side gets its share back, and yours comes back after the delay.": "Elle a sans doute été restaurée depuis une sauvegarde, et ne peut plus payer ni fermer sans risque. Si vous n'avez pas non plus restauré ce portefeuille depuis une sauvegarde, fermez le canal maintenant\u00a0: l'autre côté récupère sa part, et la vôtre revient après le délai.", "The other side seems to run an older copy": "L'autre côté semble utiliser une copie plus ancienne", "Close alone only if this wallet was not restored from a backup: if it was, its latest state is an old one, and closing alone could lose the whole channel.": "Ne fermez seul que si ce portefeuille n'a pas été restauré depuis une sauvegarde\u00a0: s'il l'a été, son dernier état est ancien, et fermer seul pourrait faire perdre tout le canal.", "The other side seems to run an older copy of the channel. Close alone only if this wallet was not restored from a backup.": "L'autre côté semble utiliser une copie plus ancienne du canal. Ne fermez seul que si ce portefeuille n'a pas été restauré depuis une sauvegarde.", "The words changed on the screen: read the new words aloud together, then answer again.": "Les mots ont changé à l'écran\u00a0: lisez ensemble les nouveaux mots à voix haute, puis répondez de nouveau.", "The wallet has stopped": "Le portefeuille est arrêté", "This page no longer shows anything. Start Q21 Wallet again: it opens a new page. You can close this one.": "Cette page n'affiche plus rien. Relancez Q21 Wallet\u00a0: il ouvre une nouvelle page. Vous pouvez fermer celle-ci.", "The chain was reorganized and this channel's funding must confirm again. Nothing is lost: payments resume by themselves once it does, usually within a few blocks.": "La chaîne s'est réorganisée et le financement de ce canal doit être confirmé à nouveau. Rien n'est perdu\u00a0: les paiements reprennent tout seuls dès qu'il l'est, en général en quelques blocs.", "You already have many recent channels with this contact. Closed channels stay watched for about a day for your safety; you can open a new one tomorrow.": "Vous avez déjà beaucoup de canaux récents avec ce contact. Les canaux fermés restent surveillés environ un jour pour votre sécurité\u00a0; vous pourrez en ouvrir un nouveau demain.", "the wallet has stopped": "le portefeuille s'est arrêté", "the wallet does not answer": "le portefeuille ne répond pas", "The last addition to this channel is still being secured: you can add again in about a day. Payments go on meanwhile.": "Le dernier ajout à ce canal est encore en cours de sécurisation\u00a0: vous pourrez en faire un autre dans environ un jour. Les paiements continuent pendant ce temps.", "The last 10 blocks came about every minute": "Les 10 derniers blocs sont arrivés environ toutes les minutes", "The last 10 blocks came about every 2 minutes": "Les 10 derniers blocs sont arrivés environ toutes les 2 minutes", "This addition can no longer happen: a coin it was to add was spent elsewhere. Close the channel without the other side: your share comes back after the channel's delay.": "Cet ajout ne peut plus se faire\u00a0: une pièce qu'il devait ajouter a été dépensée ailleurs. Fermez le canal sans l'autre côté\u00a0: votre part vous revient après le délai du canal.", "This addition can no longer happen": "Cet ajout ne peut plus se faire", "A coin it was to add has been spent elsewhere, so it will never be in a block. Payments in this channel cannot resume: close it without the other side, below. Your share comes back to your balance after the channel's delay.": "Une pièce qu'il devait ajouter a été dépensée ailleurs\u00a0: il n'entrera jamais dans un bloc. Les paiements de ce canal ne peuvent pas reprendre\u00a0: fermez-le sans l'autre côté, ci-dessous. Votre part revient dans votre solde après le délai du canal.", "given up": "abandonné", "nothing": "rien", "its name now belongs to someone else": "son nom appartient désormais à quelqu'un d'autre", "Once the closing fee is paid, your share of this channel would be too small for the chain to keep, and would be lost. Let the other side close it.": "Une fois les frais de fermeture payés, votre part de ce canal serait trop petite pour que la chaîne la garde, et serait perdue. Laissez l'autre côté le fermer.", "Fee to bring your share to your wallet": "Frais pour ramener votre part dans votre portefeuille", "Most it could be, if a tiny leftover can't be returned": "Au plus, si une petite monnaie ne peut pas être rendue", "Check that the code written on your sheet is right, without changing anything in your wallet.": "Vérifiez que le code noté sur votre feuille est juste, sans rien changer à votre portefeuille.", "Type it from your sheet: pasting is not accepted here. Only its beginning and its last four characters stay visible.": "Tapez-le depuis votre feuille\u00a0: le coller n'est pas accepté ici. Seuls son début et ses quatre derniers caractères restent visibles.", "This code is not right.": "Ce code n'est pas bon.", "Type the code from your sheet: pasting is not accepted here.": "Tapez le code depuis votre feuille\u00a0: le coller n'est pas accepté ici.", "Erased after two minutes without typing.": "Effacé après deux minutes sans saisie.", "Too many attempts. Wait a minute.": "Trop d'essais. Attendez une minute.", "No peer connected: an entry point refused this connection because too many nodes from your network are already connected to it (at most 4 per home connection).": "Aucun ordinateur du réseau connecté\u00a0: un point d'entrée a refusé cette connexion, car trop de nœuds de votre réseau y sont déjà reliés (4 au plus par connexion internet).", "Starting…": "Démarrage…", "Speed": "Vitesse", "Economy: may wait several blocks": "Économique\u00a0: peut attendre plusieurs blocs", "Normal": "Normale", "Fast: next block, pays more": "Rapide\u00a0: bloc suivant, coûte plus", "The fee follows the speed. When the network is busy, Fast pays more to go first.": "Les frais suivent la vitesse. Quand le réseau est chargé, Rapide paie plus pour passer en premier.", "Accelerate": "Accélérer", "Accelerate this payment": "Accélérer ce paiement", "A new transaction from your wallet to itself spends the change of this payment and pays for both: miners take them together, in one of the next blocks.": "Une nouvelle transaction de votre portefeuille vers lui-même dépense la monnaie de ce paiement et paie pour les deux\u00a0: les mineurs les prennent ensemble, dans un des prochains blocs.", "Extra fee": "Frais en plus", "Accelerating…": "Accélération…", "✓ Payment accelerated": "✓ Paiement accéléré", "Both should be confirmed in one of the next blocks.": "Les deux devraient être confirmés dans un des prochains blocs.", "This payment could not be accelerated": "Ce paiement n'a pas pu être accéléré", "The network is full: getting in now costs more than the wallet pays on its own. Wait a few blocks, or type a fee yourself.": "Le réseau est plein\u00a0: y entrer maintenant coûte plus que ce que le portefeuille paie de lui-même. Attendez quelques blocs, ou tapez vous-même des frais.", "Your share of this channel is too small to pay the closing fee. Let the other side close it, or close it without the other side.": "Votre part de ce canal est trop petite pour payer les frais de fermeture. Laissez l'autre côté le fermer, ou fermez-le sans l'autre côté.", "The network is full": "Le réseau est plein", "Yes, I accept": "Oui, j'accepte", "No, I cancel": "Non, j'annule", "Your payment is kept waiting; it will leave as soon as possible. Leave the wallet open.": "Votre paiement est gardé en attente, il partira dès que possible. Laissez le portefeuille ouvert.", "Cancel this payment": "Annuler ce paiement", "Payment canceled. Nothing was sent or debited.": "Paiement annulé. Rien n'a été envoyé ni débité.", "Your payment could not leave in 24 hours. Nothing was sent or debited.": "Votre paiement n'a pas pu partir en 24 heures. Rien n'a été envoyé ni débité.", "Waiting to leave": "En attente d'envoi", "Maximum fee (Q21)": "Frais maximum (Q21)", "Maximum fee": "Frais maximum", "including": "dont", "Q21 waiting to leave": "Q21 en attente d'envoi", "Leaving now": "Départ en cours", "It is leaving right now and can no longer be canceled.": "Il part en ce moment et ne peut plus être annulé.", "Your payment has left.": "Votre paiement est parti.", "The maximum fee cannot be lower than the one proposed.": "Les frais maximum ne peuvent pas être inférieurs à ceux proposés.", "The wallet did not answer. You can press “Yes, I accept” again: the payment is never kept twice.": "Le portefeuille n'a pas répondu. Vous pouvez appuyer de nouveau sur «\u00a0Oui, j'accepte\u00a0»\u00a0: le paiement n'est jamais gardé deux fois.", "Look at “Waiting to leave”: if the payment is there, you can cancel it.": "Regardez «\u00a0En attente d'envoi\u00a0»\u00a0: si le paiement y figure, vous pouvez l'annuler.", "The list of payments kept waiting could not be read: none of them will leave. Look at your history before sending again.": "La liste des paiements gardés en attente n'a pas pu être lue\u00a0: aucun d'eux ne partira. Regardez votre historique avant de renvoyer un paiement."}, "ja": {"Result unknown": "結果不明", "The wallet did not answer: the payment may have left. Look at History before sending again.": "ウォレットが応答しませんでした。送金はすでに出ている可能性があります。もう一度送る前に「履歴」を確認してください。", "It may wait a few blocks before it is confirmed. You will see it in History.": "確定まで数ブロック待つことがあります。「履歴」に表示されます。", "Home": "ホーム", "History": "履歴", "Receive Q21": "Q21 を受け取る", "Economy": "エコノミー", "Fast": "高速", "Share": "共有", "QR code of your address": "あなたのアドレスのQRコード", "Full mode: several recipients, fee by hand": "詳細モード：複数の宛先、手数料の手動指定", "Full mode: all your addresses": "詳細モード：すべてのアドレス", "Full mode: every detail": "詳細モード：すべての詳細", "It will be confirmed in about 2 minutes, at the next block. You will see it in History.": "約 2 分後、次のブロックで確定します。「履歴」に表示されます。", "The network is busy right now: the wallet does not pay more on its own. Wait a few blocks, then try again.": "現在ネットワークが混雑しています。ウォレットが自動で手数料を上げることはありません。数ブロック待ってから、もう一度お試しください。", "The fee changed after your review: nothing was sent. Check the new figures.": "確認のあとで手数料が変わりました。何も送られていません。新しい金額を確認してください。", "The fee is too low for the network right now. Try again with the speed Fast.": "現在のネットワークには手数料が低すぎます。速度「高速」でもう一度お試しください。", "Name registration": "名前の登録", "Nothing of this kind yet.": "この種類の履歴はまだありません。", "Some blocks could not be read: the full mode says what to do.": "一部のブロックを読めませんでした。対処法は詳細モードにあります。", "Simple": "シンプル", "Full": "詳細", "Display": "表示", "Simple mode": "シンプル表示", "Your backup code is your wallet. Check it once, on paper.": "バックアップコードがあなたのウォレットです。一度、紙で確認してください。", "Check my code": "コードを確認", "Start or stop mining": "マイニングを開始または停止", "Press to mine": "押してマイニング", "On · press to stop": "稼働中 · 押すと停止", "One click to mine with your computer": "ワンクリックで、このコンピューターでマイニング", "Your computer is mining Q21": "このコンピューターがQ21をマイニング中", "Q21 earned since launch": "起動以来に得たQ21", "blocks found": "発見ブロック", "It is a lottery: nothing is promised. Each reward becomes spendable after a waiting period.": "これは抽選です。何も約束されません。報酬は待機期間のあとに使えるようになります。", "Your balance": "残高", "Q21 on the way from mining": "Q21 がマイニングから確定待ち", "Latest activity": "最近の履歴", "See all": "すべて表示", "Mining reward": "マイニング報酬", "Payment sent": "送金", "Payment received": "受け取り", "Nothing yet. Press the button to mine, or receive Q21.": "まだ何もありません。ボタンを押してマイニングするか、Q21を受け取ってください。", "The other wallet asked for it. Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.": "相手のウォレットが求めてきた確認です。この人を知っていて、いま対面で、または以前から知っている番号との通話で話している場合にだけ続けてください。単語が証明するのは、聞こえている声の主のウォレットであることだけで、その声が誰のものかは証明できません。声はまねできます。Q21にはサポート窓口がなく、プロジェクトの誰もウォレットを確認しません。", "I know this person, and we are face to face or on a call to or from a number I already had": "この人を知っていて、対面しているか、以前から知っている番号で通話している", "Nobody needs this code but you: not someone helping you, not the project, not a website, not a program that talks with you. Anyone who asks for it wants your funds. It is only ever typed on this computer: on the first screen of a new wallet, to restore it, and in the test below.": "このコードが必要なのはあなただけです。手伝ってくれる人も、プロジェクトも、ウェブサイトも、会話するプログラムも必要としません。これを求める人はあなたの資金を狙っています。入力するのはこのコンピューター上だけです。新しいウォレットの最初の画面（復元のため）と、下のテストです。", "No website can do this test. If any other page asks for your code, close it.": "このテストができるウェブサイトはありません。ほかのページがコードを求めてきたら、閉じてください。", "If this wallet's folder has ever been replaced by a copy since the channel opened, do not close alone: an old copy closed alone can lose the whole channel. If someone told you to close alone or to put back a copy, wait: nobody helping you needs either, and waiting is the safe choice.": "チャネルを開いてから、このウォレットのフォルダーを一度でもコピーで置き換えたことがあるなら、単独で閉じないでください。古いコピーを単独で閉じると、チャネル全体を失うことがあります。誰かに単独で閉じるよう、またはコピーを戻すよう言われたなら、待ってください。手伝う人がそのどちらかを必要とすることはありません。待つのが安全な選択です。", "Not in your contacts. Compare the whole address with the person, group by group: a program can replace a copied address with one that starts and ends the same.": "連絡先にないアドレスです。相手と一緒に、アドレス全体をグループごとに照合してください。コピーしたアドレスを、最初と最後が同じ別のアドレスにすり替えるプログラムがあります。", "You did not start this verification": "この確認はあなたが始めたものではありません", "Tick the box first, or choose Later.": "先にチェックを入れるか、「後で」を選んでください。", "Take turns: each of you must hear words you did not read yourself.": "交互に読んでください。お互いに、自分で読んでいない単語を聞く必要があります。", "Show": "表示", "Another channel with this person": "この相手との別のチャネル", "The other side is not connected": "相手が接続していません", "There are two ways to close this channel.": "このチャネルを閉じる方法は2つあります。", "1. Wait for it to reconnect": "1. 相手の再接続を待つ", "2. Close alone now": "2. 今すぐ単独で閉じる", "I will wait": "待つ", "Your share comes back only after the channel's safety delay.": "あなたの分は、チャネルの安全のための待機期間の後にしか戻りません。", "Stop using Tor": "Torの使用をやめる", "Use Tor": "Torを使う", "Tor is on, but no connection has gone through it yet: Tor is still connecting, or this network blocks it.": "Torは有効ですが、まだTor経由の接続がありません。Torが接続中か、このネットワークがTorを遮断しています。", "Tor will be used the next time the wallet starts.": "次回ウォレット起動時からTorを使用します。", "Tor will no longer be used the next time the wallet starts.": "次回ウォレット起動時からTorを使用しなくなります。", "Tor is on, but no connection could be made through it: is Tor (or Tor Browser) running?": "Torは有効ですが、Tor経由の接続ができませんでした。Tor（またはTor Browser）は起動していますか？", "Your router did not open the port: your wallet stays a client.": "ルーターはポートを開きませんでした。ウォレットはクライアントのままです。", "Your router opened the port (NAT-PMP).": "ルーターがポートを開きました（NAT-PMP）。", "Your router opened the port (UPnP).": "ルーターがポートを開きました（UPnP）。", "Your router opened the port.": "ルーターがポートを開きました。", "Syncing": "同期中", "Offline": "オフライン", "No bootstrap address: this node is not looking for anyone": "開始アドレスがありません：このノードは誰も探していません", "The program contains no server address, and that is deliberate: an address hard-coded into distributed software would become a permanent dependency on whoever controls it. It is provided separately, in a file you can edit. Create q21-data/bootstrap.txt next to the program, add the line bootstrap.q21.dev:21121 to it, then restart. JOIN.md, which ships with the program, explains this step and how to add more entry points.": "プログラムにはサーバーのアドレスが含まれていません。これは意図的です：配布されるソフトウェアに刻まれたアドレスは、それを保持する者への恒久的な依存になります。アドレスは隣に置かれた、編集可能なファイルで与えます。プログラムの隣に q21-data/bootstrap.txt を作成し、bootstrap.q21.dev:21121 の行を書いてから、再起動してください。プログラムに同梱の JOIN.md（英語）に、この手順と他の入口の追加方法が書かれています。", "Hide the mining addresses": "マイニング用アドレスを畳む", "Wallet": "ウォレット", "Connecting…": "接続中…", "Balance": "残高", "Mine": "マイニング", "Receive": "受け取る", "Send": "送る", "Network": "ネットワーク", "Activity": "履歴", "Info": "情報", "Loading…": "読み込み中…", "Details": "詳細", "Close": "閉じる", "Back": "戻る", "All": "すべて", "Received": "受取", "Sent": "送金", "Type": "種別", "Date": "日付", "Reference": "参照", "Confirmations": "承認数", "Block": "ブロック番号", "Available": "利用可能", "Mining": "マイニング", "Chain": "チェーン", "Your blocks": "あなたのブロック", "Your addresses": "あなたのアドレス", "The network": "ネットワーク", "Your security": "セキュリティ", "Your machine": "あなたのマシン", "Measuring…": "測定中…", "Node unreachable": "ノードに接続できません", "Unlock": "ロック解除", "New address": "新しいアドレス", "Show more": "さらに表示", "+ Add a recipient": "+ 宛先を追加", "Review": "確認", "Send now": "確定して送る", "Close the wallet": "ウォレットを終了", "Send Q21": "Q21 を送る", "Recipient address": "宛先アドレス", "Amount (Q21)": "金額 (Q21)", "Confirm the payment": "送金の確認", "A payment is final": "送金は取り消せません", "Your machine is not mining": "マシンは探索していません", "Mining searches for the next block. It uses all CPU cores.": "マイニングは次のブロックを探します。全コアを使います。", "attempts per second": "秒あたりの試行", "Earned by mining": "マイニング報酬", "since launch, including immature rewards": "起動以降 — 成熟待ちを含む", "Blocks found": "発見ブロック", "Attempts": "試行回数", "Network hash rate": "ネットワークの計算力", "measured on your machine, live": "あなたのマシンでの実測値", "Computers connected to yours": "接続中のコンピュータ", "your direct neighbors, not the whole network": "直接の隣接ノードのみ", "The backup code is your wallet": "バックアップコードがあなたのウォレットです", "The file on this disk is only a working copy.": "このディスク上のファイルは作業用の複製にすぎません。", "Two things you must never do": "絶対にしてはいけない二つのこと", "For developers": "開発者向け", "Chain explorer": "チェーンエクスプローラ", "Access token required": "アクセストークンが必要です", "Catching up on chain history": "チェーン履歴を取得中", "Why part of the balance is immature": "残高の一部が未成熟な理由", "Why you have several": "複数ある理由", "What your machine does when this switch is on": "このスイッチが入っているとき、マシンは何をするか", "Testnet — the Q21 mined here have no value, and never will. Research software, not externally audited.": "テストネット — ここで採掘される Q21 に価値はなく、今後もありません。外部監査を受けていない研究用ソフトウェアです。", "Turn mining on": "マイニングを開始", "Turn mining off": "マイニングを停止", "This node cannot mine": "このノードはマイニングできません", "Connected": "接続済み", "Shutting down…": "終了中…", "Confirm shutdown": "終了の確認", "Click again to stop the wallet.": "もう一度クリックするとウォレットを停止します。", "Blocks verified": "検証済みブロック", "Latest block": "最新ブロック", "Recipient": "宛先", "Awaiting maturity": "成熟待ち", "State commitment": "状態フィンガープリント", "Waiting for a computer to ask for the chain": "チェーンを要求する相手を待っています", "Mining rate over the last few minutes": "直近数分のマイニング速度", "It uses all available cores.": "利用可能な全コアを使用します。", "No recipient address.": "宛先アドレスがありません。", "Each amount must be greater than zero.": "金額は必ず正の値である必要があります。", "Invalid fee. Expected a number in Q21, with at most eight decimal places.": "手数料を解釈できません。Q21 の数値 (小数点以下 8 桁まで) を入力してください。", "The node requires a token. The launcher normally passes it in the address fragment; if you opened this page manually, enter the token given to": "ノードはトークンを要求します。通常はランチャーがアドレスのフラグメントで渡します。このページを手動で開いた場合は、次に渡したトークンをここに入力してください:", "If you have just restored a wallet": "ウォレットを復元した直後の場合", ", your funds will reappear at the end of this step: they are in the chain, and your machine has not read them yet. The displayed balance is incomplete until then.": "、資金はこの工程の終わりに再表示されます。資金はチェーン上にあり、あなたのマシンがまだ読み終えていないだけです。それまで表示残高は不完全です。", "A mining reward can only be spent after a long maturity period. Until it has elapsed, the amount exists and belongs to you, but no transaction can spend it. It is counted separately rather than folded into a total that would be wrong.": "マイニング報酬は長い成熟期間を経てはじめて使用できます。期間が終わるまで、その金額は存在しあなたのものですが、どの取引でも使えません。誤った合計に紛れ込ませず、別枠で数えています。", "It searches a two-gigabyte table in memory, hundreds of thousands of times per second, looking for a value that meets the current difficulty. It is a lottery: you do not win every time, and you win more often the faster you search.": "メモリ上の 2 ギガバイトのテーブルを毎秒何十万回も探索し、その時点の難易度を満たす値を探します。これは宝くじです。毎回当たるわけではなく、速く探すほど当たりやすくなります。", "The reward for a block found is paid to an address in this wallet. It can only be spent after the maturity period.": "発見したブロックの報酬は、このウォレットのアドレスに支払われます。成熟期間の経過後にのみ使用できます。", "built": "作られます", "derivation": "導出という", "Why we don't tell you “how many miners”": "「マイナーの数」をお伝えしない理由", "Because nobody can know, and a made-up figure would be worse than no figure at all. A miner does not announce itself: it just produces blocks. Nothing distinguishes a thousand machines from one person who owns a thousand.": "誰にも知りようがなく、でっち上げた数字は数字がないより悪いからです。マイナーは名乗らず、ただブロックを置きます。千台のマシンと、千台を所有する一人とを区別する手立てはありません。", "And Q21 makes counting even harder, on purpose: your wallet uses": "さらに Q21 は意図的に集計を不可能にしています。ウォレットは報酬ごとに", "a different address for each reward": "異なるアドレスを使います", ", so that your earnings cannot be linked together. Counting miner addresses would amount to counting blocks.": "。そのため収益同士を結び付けられません。マイナーのアドレスを数えることは、ブロックを数えることと同じになります。", "What can be measured, on the other hand, cannot be faked:": "一方、測定できるものは偽装できません:", "the work actually spent": "実際に費やされた仕事量", ". It can be read from the difficulty, which adjusts so that a block is found every two minutes. Compared with what": "。これは 2 分に 1 ブロックとなるよう調整される難易度から読み取れます。それを", "your": "あなたの", "machine does, it gives your share, shown above.": "マシンと比べると、その占める割合（上に表示）になります。", "passphrase": "パスフレーズ", "This wallet's signatures rest on ML-DSA, the lattice-based scheme standardized by NIST in 2024 as FIPS 204. Q21 uses the strongest parameter set, ML-DSA-87, whose target security matches level 5 — on the order of AES-256.": "このウォレットの署名は、NIST が 2024 年に FIPS 204 として標準化した格子ベース方式 ML-DSA に基づきます。Q21 は最上位のパラメータ ML-DSA-87 を採用し、目標とする安全性はレベル 5 — AES-256 に相当します。", "This is what sets the project apart. The ECDSA signatures that protect most chains today fall to Shor's algorithm as soon as a large enough quantum computer exists; these rest on no problem that Shor's algorithm solves. The price shows in the figures above: a 2,592-byte public key and a 4,627-byte signature, where ECDSA needs a few dozen bytes.": "これがこのプロジェクトを際立たせる点です。今日ほとんどのチェーンを守る ECDSA 署名は、十分な量子計算機が現れれば Shor のアルゴリズムに屈します。こちらは Shor が解ける問題に依存していません。その代償は上の数字に表れます: 公開鍵 2,592 バイト、署名 4,627 バイト。ECDSA なら数十バイトです。", "The core does not implement this scheme itself: writing your own lattice-based signature would be professional malpractice. It plugs in an existing, widely used implementation, which has not yet had a formal external audit.": "コア自身はこの方式を実装しません。格子署名を自作することは専門家として許されない過ちです。既存の広く使われている実装を組み込んでいます。正式な外部監査はまだ受けていません。", "The node serves a JSON-RPC API at": "ノードは次の場所で JSON-RPC API を提供します:", "lists the methods. The session access token is sent as": "がメソッドを列挙します。セッションのアクセストークンは次の形式で送ります:", "; it never leaves this page. Nothing else is written to the browser except the token and the language choice, both cleared when the tab closes. The explorer and the wallet are served by the same process, on the same port, with no external resource.": "。これはこのページから外に出ません。ブラウザに書き込まれるのはこれと言語の選択だけで、どちらもタブを閉じると消えます。エクスプローラとウォレットは同一プロセス・同一ポートで提供され、外部リソースは一切使いません。", "This wallet is served by a node running in the window the launcher opened. This button asks it to shut down cleanly: it writes out the mempool, the state snapshot and the wallet, then exits.": "このウォレットは、ランチャーが開いたウィンドウで動くノードが提供しています。このボタンはノードに正常終了を求めます: 保留中の取引プール、状態のスナップショット、ウォレットを書き出してから制御を返します。", "This is the recommended way to stop. Closing the launcher window also works.": "これが推奨される停止方法です。ランチャーのウィンドウを閉じても構いません。", "works too, but Windows then asks its own question — “Terminate batch job (Y/N)?”: answer": "も使えますが、その場合 Windows が独自の確認 —「バッチ ジョブを終了しますか (Y/N)?」— を出します。次のように答えてください:", "; everything has already been saved by then.": "。その時点ですべて保存済みです。", "— everything your node has verified, browsable without trusting anyone.": "— あなたのノードが検証したすべてを、誰も信頼することなく閲覧できます。", "Copy": "コピー", "copy": "コピー", "Save": "保存", "Name": "名前を付ける", "Rename": "名前を変更", "unnamed": "名前なし", "used": "使用済み", "Full history": "完全な履歴", "Q21 issued to date": "これまでに発行された Q21", "Signature scheme": "署名方式", "Unspent outputs": "未使用額", "Total held": "保有総額", "available and pending combined": "利用可能分と待機分の合計", "across the whole chain, all holders combined": "チェーン全体、全保有者の合計", "Mining requires a wallet: without one, the reward would go nowhere.": "マイニングにはウォレットが必要です。ないと報酬の宛先がありません。", "testnet": "テストネット", "mining": "マイニング", "attempts/s": "回試行/秒", "Wallet closed": "ウォレットを終了しました", "The amount must be greater than zero.": "金額は正の値である必要があります。", "The fee cannot be negative.": "手数料を負の値にはできません。", "Invalid amount. Expected a number in Q21, with at most eight decimal places.": "金額を解釈できません。Q21 の数値 (小数点以下 8 桁まで) を入力してください。", "An additional amount is invalid. Expected a number in Q21.": "追加の金額を解釈できません。Q21 の数値を入力してください。", "An additional recipient has no address. Remove the row or fill it in.": "追加の宛先にアドレスがありません。行を削除するか入力してください。", "the network cannot be measured yet": "ネットワークはまだ測定できません", "at this rate, you produce most of the recent blocks": "このペースでは、最近のブロックの大半をあなたが生成しています", "resistant to quantum computers — see below": "量子コンピュータに耐性 — 下記を参照", "a unique fingerprint of all the money in existence: two nodes at the same height show the same value — your proof that you are on the real chain, without trusting anyone": "存在するすべての通貨の一意な署名。同じ高さの二つのノードは同一の値を示します — 誰も信用せずに本物のチェーン上にいるという証拠です", "incomplete figure, see the warning above": "不完全な数値です。上の警告を参照してください", "turn mining on to see your share": "自分の位置を知るにはマイニングを開始してください", "measuring speed": "速度を測定中", "time left unknown": "所要時間は不明", "stopped": "停止中", "· no computer reachable": "· 接続可能なコンピュータなし", "the browser blocked copying": "ブラウザがコピーを拒否しました", "copied": "コピーしました", "access token missing or rejected": "アクセストークンがないか拒否されました", "Your machine is looking for a block": "マシンがブロックを探しています", "Q21 — wallet": "Q21 — ウォレット", "access token": "アクセストークン", "Fee": "手数料", "pending": "保留中", "Not enough blocks yet to measure anything. At least two are needed, spread out in time.": "測定に足るブロックがまだありません。時間を空けた 2 つ以上が必要です。", "The node has saved its state and stopped. You can close this tab; the black window will close by itself.": "ノードは状態を書き出して停止しました。このタブを閉じて構いません。黒いウィンドウは自動的に閉じます。", "This link has already been used, or has expired. Start the wallet again to get a new one.": "このリンクはすでに使用済みか、期限切れです。ウォレットを再起動して新しいリンクを取得してください。", "Could not reach the node: access token missing or rejected": "ノードに問い合わせできません: アクセストークンがないか拒否されました", "No movement of this type in the history searched.": "検索した履歴に、この種類の入出金はありません。", "Your address": "あなたのアドレス", "Which address should I give?": "どのアドレスを伝えればよいですか?", "Copy the address": "アドレスをコピー", "See it in the explorer": "エクスプローラーで見る", "Explorer": "エクスプローラー", "The “New address” button below creates one.": "下の「新しいアドレス」ボタンで作成できます。", "Show older movements": "それ以前の入出金を表示", "INCOMPLETE history: the body of some blocks of the active chain could not be read, and what they contained does not appear here. This is not a loss of funds - the balance itself stays correct. Restart the node: it will request these blocks from the network again.": "履歴が不完全です:アクティブなチェーンの一部のブロック本体を読み取れなかったため、その内容はここに表示されていません。資金が失われたわけではなく、残高自体は正確です。ノードを再起動すると、これらのブロックをネットワークから再取得します。", "Full history: the address index covers the whole chain.": "完全な履歴:アドレス・インデックスがチェーン全体をカバーしています。", "Full history: the search went all the way back to genesis.": "完全な履歴:ジェネシスブロックまで遡って検索しました。", "Partial history. This node has no index by address: the search stops at the height shown.": "部分的な履歴です。このノードにはアドレス・インデックスがないため、検索は表示された高さで止まります。", "Gather my small coins": "小さなコインをまとめる", "One transaction gathers up to a hundred of your smallest coins into a single one, paid to yourself. After the next block, send again; if the amount still needs too many coins, gather once more.": "1回の取引で、最も小さなコインを最大100枚まとめて1枚にし、自分自身に送ります。次のブロックの後にもう一度送金してください。まだコインが多すぎる場合は、もう一度まとめてください。", "Gathering…": "まとめています…", "Wait for the next block — about two minutes — then send your payment again.": "次のブロック（約2分）を待ってから、もう一度送金してください。", "The coins could not be gathered: ": "コインをまとめられませんでした: ", "Channels": "チャネル", "Payment channels": "ペイメントチャネル", "Peer": "相手", "Capacity": "容量", "Arriving": "受取中", "opening": "開設中", "waiting for confirmations": "承認待ち", "open": "開通", "closing": "閉鎖中", "funds returning after a delay": "待機期間の後に資金が戻ります", "closed: the peer cheated and lost its share": "閉鎖済み: 相手が不正を試み、その取り分を失いました", "closed": "閉鎖済み", "payment settling": "支払い処理中", "not connected": "未接続", "Pay": "支払う", "The wallet is shutting down: nothing new leaves it. Try again once it has restarted.": "ウォレットは終了処理中のため、新しい送金は行われません。再起動してからもう一度お試しください。", "Payment channels are not active on this network yet.": "このネットワークでは、ペイメントチャネルはまだ有効になっていません。", "This node does not run payment channels.": "このノードはペイメントチャネルを動かしていません。", "A payment is already in flight in this channel. Wait a few seconds for it to settle, then pay again.": "このチャネルではすでに支払いが処理中です。完了するまで数秒待ってから、もう一度支払ってください。", "Your balance in this channel is too low for this amount.": "このチャネルの残高では、この金額に足りません。", "Your available balance is too low for this channel and its funding fee.": "利用可能残高が、このチャネルと開設手数料に足りません。", "This channel is reconnecting to its peer. Try again in a few seconds.": "このチャネルは相手と再接続中です。数秒後にもう一度お試しください。", "This channel is not open: it can no longer carry payments.": "このチャネルは開通していないため、支払いには使えません。", "The node already has as many channels in progress as it allows. Wait for one to open, or close one.": "このノードは、許容する数のチャネルをすでに処理中です。どれかが開通するのを待つか、1 つ閉じてください。", "This channel no longer exists on the node.": "このチャネルはノード上にもう存在しません。", "Could not reach the node. Is the wallet still running?": "ノードに接続できません。ウォレットはまだ動いていますか?", "Payment channels are not active yet": "ペイメントチャネルはまだ有効ではありません", "No activation block has been set for this network yet.": "このネットワークでは、有効化のブロックはまだ決まっていません。", "Nothing to do until then: this tab offers channels by itself once they are active.": "それまでは何もする必要はありません。有効になると、このタブで自動的にチャネルを利用できるようになります。", "If the peer disappears, your funds stay recoverable: closing without it returns them after a delay.": "相手がいなくなっても、資金は取り戻せます。相手なしで閉じると、待機期間の後に戻ります。", "Channels unavailable": "チャネルを利用できません", "Channel not prepared": "チャネルを準備できませんでした", "Invalid capacity. Expected a number in Q21, with at most eight decimal places.": "容量を解釈できません。Q21 の数値 (小数点以下 8 桁まで) を入力してください。", "The capacity must be greater than zero.": "容量は正の値である必要があります。", "Funding fee, on the chain": "開設手数料 (チェーン上)", "Locked in the channel": "チャネルに預ける額", "Opening…": "開設中…", "✓ Opening requested": "✓ 開設を依頼しました", "Channel not opened": "チャネルを開設できませんでした", "Close without the peer…": "相手なしで閉じる…", "A channel payment is final": "チャネルでの支払いは取り消せません", "It reaches the peer at once, with no fee, and cannot be taken back once settled. Re-read the amount: it is the only check you have left.": "支払いは手数料なしで即座に相手に届き、確定した後は取り戻せません。金額を読み直してください。残された確認はそれだけです。", "Left in the channel": "チャネルの残り", "Pay now": "確定して支払う", "Closing fee": "閉鎖手数料", "Your balance in the channel": "チャネル内のあなたの残高", "Close the channel": "チャネルを閉じる", "Closing ends the channel": "閉じるとチャネルは終了します", "Both balances go back to the chain in one transaction agreed with the peer. Your share joins your available balance once a block confirms it, about two minutes later: a closing agreed with the peer has no delay.": "双方の残高は、相手と合意した 1 つの取引でチェーンに戻ります。あなたの取り分は、ブロックで承認されると (約 2 分後) 利用可能残高に加わります。相手と合意して閉じる場合、待機期間はありません。", "Close now": "今すぐ閉じる", "Close without the peer": "相手なしで閉じる", "Use this only if the peer is gone": "相手がいなくなった場合にだけ使ってください", "Your node puts the latest state of the channel on the chain by itself. The peer's share goes back to it; yours comes back once the delay has passed.": "あなたのノードが、チャネルの最新の状態を単独でチェーンに載せます。相手の取り分は相手に戻り、あなたの取り分は待機期間の後に戻ります。", "Paying…": "支払い中…", "✓ Payment settled": "✓ 支払いが確定しました", "It reached the peer at once, and can no longer be undone.": "支払いは即座に相手に届き、もう取り消すことはできません。", "Payment pending": "支払いは保留中です", "The peer went offline during the payment. It completes on its own when the peer reconnects.": "支払いの途中で相手がオフラインになりました。相手が再接続すると自動的に完了します。", "The peer has not confirmed it yet. It completes on its own, even after a reconnection: the balances above show it once it does.": "相手はまだ確認していません。再接続後であっても自動的に完了し、完了すると上の残高に反映されます。", "Closing…": "閉鎖中…", "The peer went offline during the closing. It completes on its own when the peer reconnects.": "閉鎖の途中で相手がオフラインになりました。相手が再接続すると自動的に完了します。", "✓ Closing requested": "✓ 閉鎖を依頼しました", "Payment not made": "支払いは行われませんでした", "Channel not closed": "チャネルは閉じられませんでした", "Amount": "金額", "Total debited": "引き落とし合計", "Balance after": "処理後の残高", "Payment not prepared": "支払いを準備できませんでした", "No funds have moved.": "資金は動いていません。", "Channel": "チャネル", "Not a verified contact": "検証済みの連絡先ではありません", "Contacts": "連絡先", "Your name for this contact": "この連絡先の呼び名", "Found by": "検索方法", "Their registered name": "登録名", "Their identity address": "相手のアイデンティティアドレス", "Add": "追加", "My identity": "自分のアイデンティティ", "Check": "確認", "closed · funds returned": "閉鎖済み · 資金返却済み", "✓ verified": "✓ 検証済み", "not verified": "未検証", "connected": "接続中", "Verify": "検証", "Connect": "接続", "Confirm the removal": "削除を確定", "Remove": "削除", "Contact": "連絡先", "Contact not added": "連絡先を追加できませんでした", "✓ Contact added": "✓ 連絡先を追加しました", "Verify it with words read aloud before paying it: until then, nothing proves who holds this identity.": "支払う前に、声に出して読む単語で検証してください。それまでは、このアイデンティティを誰が持っているかを証明するものはありません。", "Four words are enough between people who know each other's voice; take six for a large amount or someone you have never heard.": "互いの声を知っている相手なら4語で十分です。高額の場合や声を聞いたことのない相手には6語を選んでください。", "4 words": "4語", "6 words": "6語", "✓ Connected": "✓ 接続しました", "Calling this contact…": "この連絡先に接続中…", "Looking for this contact…": "この連絡先を探しています…", "Verification started": "検証を開始しました", "registered": "登録済み", "Name not checked": "名前を確認できませんでした", "Enter the name you want.": "希望する名前を入力してください。", "Names are not open yet": "名前はまだ利用できません", "No opening block has been set for this network yet.": "このネットワークではまだ開始ブロックが決まっていません。", "Name taken": "使用済みの名前", "This name is already taken.": "この名前はすでに使われています。", "Name too close to another": "他の名前に似すぎています", "It could be mistaken for a name already registered:": "登録済みの次の名前と取り違えられるおそれがあります：", "The price is destroyed": "代金は消滅します", "Registering takes two transactions, confirmed in the next blocks.": "登録には2つのトランザクションが必要で、次のブロックで承認されます。", "Name to register": "登録する名前", "Price, destroyed": "代金（消滅）", "Network fee": "ネットワーク手数料", "Register for good": "確定して登録", "✓ Registration sent": "✓ 登録を送信しました", "The name shows as registered once a block confirms it, usually within a few minutes.": "ブロックで承認されると登録済みと表示されます。通常は数分以内です。", "With": "相手", "The words did not match": "単語が一致しませんでした", "Do not pay this peer: someone may stand between the two of you. No other verification is accepted on this connection until it reconnects.": "この相手に支払わないでください。2人の間に誰かが入り込んでいる可能性があります。再接続するまで、この接続では他の検証を受け付けません。", "Hide": "隠す", "waiting": "待機中", "Verification under way": "検証中", "The two wallets are drawing the words together. They appear here within a few seconds.": "2つのウォレットが一緒に単語を決めています。数秒以内にここに表示されます。", "Read these words aloud": "これらの単語を読み上げてください", "Both screens must show the same words, in the same order, in the same language. Read them to each other by phone or face to face.": "両方の画面に、同じ単語が同じ順序・同じ言語で表示されている必要があります。電話または対面で互いに読み上げてください。", "The words differ": "単語が違う", "The words match": "単語が一致する", "Not saved": "保存できませんでした", "Give this contact a name: the one you will see.": "この連絡先に、自分が見る名前を付けてください。", "✓ Contact verified": "✓ 連絡先を検証しました", "Payments to this contact no longer ask for the extra tick.": "この連絡先への支払いでは、追加のチェックが不要になります。", "This name is too close to a name already registered: it could be mistaken for it.": "この名前は登録済みの名前に似すぎていて、取り違えられるおそれがあります。", "This wallet already holds three names, the most allowed.": "このウォレットはすでに上限の3つの名前を持っています。", "Names are not open on this network yet.": "このネットワークではまだ名前を利用できません。", "Not a valid name: 3 to 30 characters, lowercase letters, digits and hyphens, the hyphen neither first nor last.": "無効な名前です。3〜30文字の小文字・数字・ハイフンで、ハイフンは先頭と末尾に使えません。", "No one has registered this name.": "この名前は誰も登録していません。", "This is your own wallet.": "これはあなた自身のウォレットです。", "This contact is not connected. Connect it first.": "この連絡先は接続されていません。先に接続してください。", "This contact runs an older version, which cannot verify contacts.": "この連絡先は、連絡先を検証できない古いバージョンを使っています。", "None of your peers knows where this contact listens yet. Try again in a minute.": "この連絡先の待ち受け先を知っているピアはまだいません。1分後にもう一度お試しください。", "A verification is already under way with this contact.": "この連絡先とはすでに検証中です。", "Your available balance is too low for the price and its fee.": "利用可能残高が代金と手数料に足りません。", "The name they registered on the chain. The contact is pinned to the key that owns it, for good.": "相手がチェーンに登録した名前です。連絡先は、その名前を所有する鍵に永久に固定されます。", "A peer connected right now, by the key its session proved.": "現在接続中の相手を、そのセッションが証明した鍵で追加します。", "No connected peer to add: every connected peer is already a contact, or none is connected.": "追加できる接続中の相手はいません。全員がすでに連絡先か、誰も接続していません。", "The identity address they gave you, starting with the network's prefix.": "相手から受け取った、ネットワークの接頭辞で始まるアイデンティティアドレスです。", "Enter the name they registered.": "相手が登録した名前を入力してください。", "Choose a connected peer.": "接続中の相手を選んでください。", "Enter their identity address.": "相手のアイデンティティアドレスを入力してください。", "Contact not removed": "連絡先は削除されませんでした", "Contact not connected": "連絡先に接続できませんでした", "Verification not started": "検証を開始できませんでした", "Registering…": "登録中…", "Name not registered": "名前を登録できませんでした", "a peer": "相手", "via Tor": "Tor経由", "No peer connected: this node cannot know whether it is up to date.": "接続中のピアがありません。このノードは最新かどうか判断できません。", "Up to date with the known peers.": "既知のピアと同期済みです。", "Synchronization in progress. The balances shown are incomplete.": "同期中です。表示中の残高は不完全です。", "name registration": "名前の登録", "to my identity address": "自分のアイデンティティアドレスへ", "Funds on your identity address": "アイデンティティアドレスに資金があります", "On the identity address": "アイデンティティアドレス上", "They do not count in your balance. The next name you register uses them first; or bring them back now, less a network fee.": "これらは残高に含まれません。次に名前を登録するときに優先して使われます。または、ネットワーク手数料を差し引いて今すぐ残高に戻せます。", "Bring them back to my balance": "残高に戻す", "✓ On its way back": "✓ 戻しています", "It joins your balance once a block confirms it.": "ブロックで承認されると残高に加わります。", "Not brought back": "戻せませんでした", "Nothing is left on your identity address.": "アイデンティティアドレスには何も残っていません。", "What is left on your identity address is smaller than the fee to bring it back.": "アイデンティティアドレスの残額は、戻すための手数料より少額です。", "Find someone by their name": "名前で相手を探す", "Check together with words read aloud": "読み上げた言葉で一緒に確認する", "Pay in a second": "一瞬で支払う", "Search": "検索", "their name": "相手の名前", "Amount to set aside (Q21)": "確保する金額 (Q21)", "You can send": "送れる額", "They can send": "相手が送れる額", "Set aside": "取り置き額", "Archives": "アーカイブ", "State": "状態", "My name": "自分の名前", "Other ways to add someone": "ほかの追加方法", "Check with words": "言葉で確認", "Type the name they gave you.": "教えてもらった名前を入力してください。", "Being registered": "登録中", "This name is being registered right now. Try again in a few minutes.": "この名前はいま登録中です。数分後にもう一度お試しください。", "Not found": "見つかりません", "No one has registered this name. Check the spelling with them.": "この名前は誰も登録していません。相手に綴りを確認してください。", "Registered on the chain": "チェーンに登録済み", "This is your own name.": "これはあなた自身の名前です。", "Add to my contacts": "連絡先に追加", "Next: connect, then make sure it is really them with words read aloud.": "次は接続して、読み上げた言葉で本人か確かめましょう。", "The words appear on both screens within a few seconds, in a box that stays in view.": "数秒以内に、両方の画面の見える位置の枠に言葉が表示されます。", "My identity address": "自分のアイデンティティアドレス", "The long form of your names, for those who add you without them. It is not an address to pay: funds sent to it do not show in your balance.": "名前を使わずにあなたを追加する人のための、名前の長い形です。支払い用のアドレスではありません。ここに送られた資金は残高に表示されません。", "Change, in grey": "おつり（灰色）", "A payment almost never spends a coin of the exact size: the wallet spends a bigger one, and the difference comes back to it as change, like a bill handed back. On a payment, the grey amount under Received is that change: your own money coming back, not money received. Sent is what actually left the wallet, fee included.": "支払いでちょうどの大きさのコインを使うことはほとんどありません。ウォレットは大きめのコインを使い、差額はおつりとして戻ります。支払いの行で「受取」の下に灰色で表示される金額はこのおつりで、受け取ったお金ではなく自分のお金が戻ってきたものです。「送金」が実際にウォレットから出た額（手数料込み）です。", "change back": "おつり", "Later": "後で", "Private channel": "プライベートチャネル", "Pay the people close to you in a second, almost without fees.": "身近な人に、ほぼ手数料なしで一瞬で支払えます。", "My names": "私の名前", "Your name": "あなたの名前", "Funds set aside for this channel": "このチャネルに取り置く資金", "Open the channel": "チャネルを開く", "All my channels": "すべてのチャネル", "Every channel in use, also with peers who are not in your contacts.": "使用中のすべてのチャネル。連絡先にない相手とのものも含みます。", "Month": "月", "Year": "年", "Closed on": "閉鎖日", "Put in": "預け入れ", "Paid or received": "支払い・受け取り", "Came back": "戻った額", "Closed channels, kept for good. Their funds are back in your balance; each close also shows in the Activity.": "閉じたチャネルはずっと保存されます。資金は残高に戻っており、各閉鎖は「履歴」にも表示されます。", "What is a private channel?": "プライベートチャネルとは?", "Opening fee": "開設手数料", "Ready after": "利用可能まで", "This copy of the wallet is older than the channel": "このウォレットのコピーはチャネルより古いものです", "It was probably restored from an older backup. Nothing can be paid or closed from it: that would risk your funds.": "おそらく古いバックアップから復元されたものです。このコピーからは支払いも閉鎖もできません。資金を危険にさらすためです。", "Reconnecting with the other side: payments resume in a few seconds.": "相手と再接続中です。数秒で支払いが再開します。", "They can send you": "相手から受け取れる額", "In the channel": "チャネル内の合計", "If the closing was interrupted by a lost connection, this finishes it.": "接続が切れて閉鎖が中断された場合は、これで完了します。", "Then it moves to the Archives, below.": "その後、下の「アーカイブ」に移ります。", "This contact cannot be reached right now: their wallet must be open.": "この連絡先には今は届きません。相手のウォレットが開いている必要があります。", "Is it really them? Call them, or meet them: both screens show the same words. Read them to each other, then say whether they match.": "本当にその人ですか? 電話するか会ってください。両方の画面に同じ言葉が表示されます。互いに読み上げて、一致するか答えてください。", "Never compare them by a message sent from this computer. Four words are enough between people who know each other's voice; take six for a large amount or someone you have never heard.": "このコンピューターから送るメッセージで比べてはいけません。互いの声を知っている間柄なら4語で十分です。高額の場合や声を聞いたことのない相手なら6語にしてください。", "The connection with this contact is not ready for a channel yet. Try again in a few seconds.": "この連絡先との接続は、まだチャネルの準備ができていません。数秒後にもう一度お試しください。", "How much to set aside? It is the most you can send them; what you do not send comes back to you when the channel closes.": "いくら取り置きますか? これが相手に送れる上限です。送らなかった分はチャネルを閉じると戻ってきます。", "Choose a contact, or find someone by their name: a channel opens with a person you have checked.": "連絡先を選ぶか、名前で相手を探してください。チャネルは確認済みの相手と開きます。", "Remove this contact": "この連絡先を削除", "In this channel": "このチャネルでの取引", "No payment yet.": "まだ支払いはありません。", "you paid": "支払い", "you received": "受け取り", "All months": "すべての月", "All years": "すべての年", "No channel closed in this period.": "この期間に閉じたチャネルはありません。", "No closed channel yet.": "閉じたチャネルはまだありません。", "To": "宛先", "Closing fee, high so that it gets through": "閉鎖手数料 (確実に通るよう高め)", "paid by the side that opened the channel": "チャネルを開いた側が負担", "A closing agreed with the peer is faster and costs less: if it may come back, wait for it.": "相手と合意した閉鎖のほうが速く、費用も少なくて済みます。相手が戻ってくる可能性があるなら待ってください。", "to verify": "要確認", "no channel": "チャネルなし", "No contact yet. Find someone by their name, then check with them that it is really them.": "連絡先はまだありません。名前で相手を探し、本人であることを一緒に確認してください。", "Already in your contacts.": "すでに連絡先にあります。", "+ Create my name": "+ 名前を作成", "+ Another name": "+ 別の名前", "Bring them back to my balance…": "残高に戻す…", "Back to your balance": "残高に戻る額", "Bring them back": "戻す", "This copy of the wallet is older than the channel: nothing can be paid or closed from it. The other side closes the channel, and your share comes back by itself.": "このウォレットのコピーはチャネルより古いため、支払いも閉鎖もできません。相手がチャネルを閉じ、あなたの取り分は自動的に戻ります。", "The network fee rose since you confirmed it: nothing was sent. Check the new fee, then confirm again.": "確認後にネットワーク手数料が上がったため、何も送信していません。新しい手数料を確認して、もう一度確定してください。", "Closed without the other side: your share comes back after the safety delay. Nothing to do.": "相手なしで閉じました。あなたの取り分は安全のための待機期間の後に戻ります。何もする必要はありません。", "The other side broadcast an old state of the channel: the whole channel comes back to you once this is confirmed.": "相手がチャネルの古い状態を送信しました。これが承認されると、チャネルの全額があなたに戻ります。", "The channel is closing. Your share comes back to your balance by itself: nothing to do.": "チャネルを閉じています。あなたの取り分は自動的に残高に戻ります。何もする必要はありません。", "Closing in progress": "閉鎖中", "Open a private channel": "プライベートチャネルを開く", "Open this wallet regularly while the channel is open: it checks that the other side plays fair.": "チャネルが開いている間は定期的にこのウォレットを開いてください。相手が不正をしていないか確認します。", "This copy of the wallet is older than the channel: nothing can be paid from it.": "このウォレットのコピーはチャネルより古いため、支払いはできません。", "Your node has put the latest state on the chain. This panel shows the closing until your share is back in your wallet.": "ノードが最新の状態をチェーンに載せました。あなたの取り分がウォレットに戻るまで、このパネルで閉鎖の進み具合を表示します。", "The peer has the closing to sign. The closing transaction then waits for a block, and this panel follows it until the funds are back.": "相手が閉鎖に署名します。閉鎖取引はその後ブロックを待ち、資金が戻るまでこのパネルで追跡します。", "The people close to you find you by typing one of these names.": "身近な人は、これらの名前のいずれかを入力してあなたを見つけます。", "Choose your name: it is what the people close to you will type to find you. It is yours for life.": "名前を選んでください。身近な人があなたを見つけるために入力する名前です。生涯あなたのものです。", "This computer's clock seems late": "このコンピューターの時計が遅れているようです", "Several peers sent blocks dated in this computer's future, and they were refused. A clock running late cuts the wallet off from the network. Set this computer to the right time (automatic time), then restart the wallet.": "複数の相手から、このコンピューターにとって未来の日時のブロックが届き、拒否されました。時計が遅れているとウォレットはネットワークから切り離されます。このコンピューターを正しい時刻 (自動設定) に合わせてから、ウォレットを再起動してください。", "Type the code from your sheet.": "用紙のコードを入力してください。", "Not checked": "確認できませんでした", "Coins gathered": "まとめるコイン", "Back to you, in one coin": "1枚のコインとして戻る額", "Gather them": "まとめる", "When the other side reconnects, or when its holder closes it, the channel closes with its latest balances, and your share comes back to your balance by itself. Leave this wallet open until then.": "相手が再接続するか、相手がチャネルを閉じると、最新の残高でチャネルが閉じられ、あなたの取り分は自動的に残高に戻ります。それまでこのウォレットを開いたままにしてください。", "The other side seems to run an older copy of this channel": "相手はこのチャネルの古いコピーを使っているようです", "older copy": "古いコピー", "The other side is not reachable right now": "相手には今つながりません", "Its wallet must be open and connected: a computer asleep or closed drops the connection. Your funds stay in the channel, safe; you pay as soon as it is back.": "相手のウォレットが開いて接続されている必要があります。スリープ中や閉じたコンピューターでは接続が切れます。資金はチャネル内で安全に保たれ、相手が戻ればすぐに支払えます。", "Connect again": "再接続する", "The other side is not reachable right now: its wallet must be open and connected. Nothing was sent; pay again once it is back.": "相手には今つながりません。相手のウォレットが開いて接続されている必要があります。何も送信していません。相手が戻ったら、もう一度支払ってください。", "Coins are being added to this channel: payments and closes resume once the addition is buried in the chain, a few blocks.": "このチャネルにQ21を追加中です。追加がチェーンに埋まると(数ブロック)、支払いと閉鎖を再開できます。", "The other side's wallet cannot take an addition yet: it needs version 0.5.5 or later.": "相手のウォレットはまだ追加を受け付けられません。バージョン0.5.5以降が必要です。", "The other side made a payment at the same moment, which went first. Nothing was added: add again.": "相手が同時に支払いを行い、そちらが先に処理されました。何も追加されていません。もう一度追加してください。", "A payment is still settling in this channel. Try again in a few seconds.": "このチャネルでは支払いがまだ処理中です。数秒後にもう一度お試しください。", "adding Q21": "Q21を追加中", "Your last addition crossed a payment from the other side and was not made. You can add again.": "前回の追加は相手の支払いと重なったため、行われませんでした。もう一度追加できます。", "Add Q21": "Q21を追加", "Adding Q21 to the channel": "チャネルにQ21を追加中", "The other side is adding Q21 to the channel": "相手がチャネルにQ21を追加中", "Waiting for the other side to sign it.": "相手の署名を待っています。", "Signed by both sides. Waiting for a block to include it.": "双方が署名しました。ブロックに取り込まれるのを待っています。", "Payments in this channel pause until it is buried in the chain, then resume by themselves. Nothing to do.": "チェーンに埋まるまでこのチャネルの支払いは一時停止し、その後自動的に再開します。操作は不要です。", "you added to the channel": "チャネルに追加しました", "the other side added to the channel": "相手がチャネルに追加しました", "Add Q21 to this channel": "このチャネルにQ21を追加", "Amount to add (Q21)": "追加する金額(Q21)", "It comes from your available balance. Once the addition is buried in the chain, a few blocks, you can send that much more in this channel; payments pause until then.": "利用可能残高から差し引かれます。追加がチェーンに埋まると(数ブロック)、このチャネルでその分多く送れるようになります。それまで支払いは一時停止します。", "Addition not prepared": "追加を準備できませんでした", "This copy of the wallet is older than the channel: nothing can be added from it.": "このウォレットのコピーはチャネルより古いため、ここから追加はできません。", "Coins are being added to this channel already. Wait until the addition is buried.": "このチャネルにはすでにQ21を追加中です。追加が埋まるまでお待ちください。", "Your available balance is too low for this amount and the fee.": "この金額と手数料に対して利用可能残高が不足しています。", "Confirm the addition": "追加を確認", "An addition goes through the chain": "追加はチェーンを経由します", "Its coins leave your available balance now. Payments in this channel pause until it is buried in the chain, a few blocks; the channel stays the same, with the same person.": "追加分は今すぐ利用可能残高から出ます。チェーンに埋まるまで(数ブロック)このチャネルの支払いは一時停止します。チャネルも相手も変わりません。", "Amount added": "追加額", "Fee, on the chain": "手数料(チェーン上)", "In the channel afterwards": "追加後のチャネル内", "You can send afterwards": "追加後に送れる額", "Add now": "今すぐ追加", "Adding…": "追加中…", "✓ Addition under way": "✓ 追加を進めています", "Both sides signed it; it now waits for the chain. This panel follows it until payments resume.": "双方が署名し、チェーンを待っています。支払いが再開するまで、このパネルで経過を表示します。", "✓ Addition sent": "✓ 追加を送信しました", "The other side has not signed it yet: it completes on its own when it does.": "相手はまだ署名していません。署名されれば自動的に完了します。", "Nothing added": "何も追加されていません", "Kept to close it alone, comes back to you": "単独で閉じるために確保(後で戻ります)", "You can send in it": "このチャネルで送れる額", "The side that opened the channel keeps a tiny amount in it to be able to close it alone: send a little less.": "チャネルを開いた側は、単独で閉じられるようにごく少額を残しておきます。少し少なめに送ってください。", "Number of tries your computer made to find a block": "ブロックを見つけるためにこのコンピューターが試した回数", "Last block": "最新のブロック", "Mining memory": "マイニングのメモリ", "Memory that mining uses; it grows a little about every 2 months": "マイニングが使うメモリです。約 2 か月ごとに少し増えます", "Catching up with the network": "ネットワークに追いついています", "just now": "たった今", "since launch": "起動以降", "Tor is off": "Tor はオフです", "Other computers on the network see your internet address. Turn Tor on to stay anonymous.": "ネットワーク上の他のコンピューターから、あなたのインターネットアドレスが見えます。匿名でいるには Tor をオンにしてください。", "You are anonymous with Tor": "Tor で匿名になっています", "Your connection goes through Tor: no one can see your internet address or know where you are.": "接続は Tor を経由します。誰もあなたのインターネットアドレスを見ることも、居場所を知ることもできません。", "Tor is already included in the wallet: nothing to install, it starts by itself.": "Tor はウォレットに含まれています。インストールは不要で、自動的に起動します。", "On this computer, the wallet uses the Tor already installed: the Tor service, or Tor Browser left open.": "このコンピューターでは、すでにインストールされている Tor を使います。Tor サービス、または開いたままの Tor Browser です。", "The change applies the next time the wallet starts.": "変更は次回の起動時に反映されます。", "You use the network": "ネットワークを利用しています", "Your wallet connects to others to work. That is all it needs.": "ウォレットは他のコンピューターにつながって動作します。それだけで、すべてができます。", "A node is a computer that welcomes the others. The more there are, the stronger and more independent Q21 is.": "ノードとは、他のコンピューターを受け入れるコンピューターです。ノードが多いほど、Q21 は強く、独立したものになります。", "Your internet address will be visible: turn Tor on just above to hide it.": "あなたのインターネットアドレスが見えるようになります。隠すには、すぐ上で Tor をオンにしてください。", "With Tor, no one knows where you are. The change applies the next time the wallet starts.": "Tor を使えば、誰もあなたの居場所を知りません。変更は次回の起動時に反映されます。", "You are a hidden node": "隠れたノードです", "You are a node": "ノードになっています", "Others can also connect to you: you make the network stronger while staying anonymous. Thank you!": "他のコンピューターもあなたに接続できます。匿名のまま、ネットワークを強くしています。ありがとうございます!", "Others can also connect to you: you make the network stronger. Thank you!": "他のコンピューターもあなたに接続できます。ネットワークを強くしています。ありがとうございます!", "Become a node": "ノードになる", "Stop being a node": "ノードをやめる", "Your wallet will be a node the next time it starts.": "次回の起動時からノードになります。", "Your wallet will stop being a node the next time it starts.": "次回の起動時からノードではなくなります。", "Your blocks leave from your internet address. Turn Tor on to mine discreetly.": "見つけたブロックは、あなたのインターネットアドレスから送られます。目立たずにマイニングするには Tor をオンにしてください。", "Connected to 1 node through Tor": "Tor 経由で 1 つのノードに接続中", "With this code, you get your whole wallet back — addresses and funds — on any computer: Windows, Mac, Linux or Raspberry Pi. Just choose “I already have a backup code”.": "このコードがあれば、アドレスも資金も含めてウォレット全体を、どのコンピューターでも取り戻せます。Windows、Mac、Linux、Raspberry Pi に対応しています。「I already have a backup code」(バックアップコードを持っています)を選ぶだけです。", "If a private channel was open, your share comes back to your balance when the other person closes it. They close at the state they choose: a restored wallet can no longer contest an older one.": "プライベートチャネルが開いていた場合も、相手が閉じるとあなたの分は残高に戻ります。どの状態で閉じるかは相手が選びます。復元したウォレットは、より古い状態に異議を唱えられません。", "Never take a photo of this code and never save it online: anyone who reads it can take your funds. Do not confuse it with your": "このコードを写真に撮ったり、オンラインに保存したりしないでください。読んだ人は誰でもあなたの資金を持ち出せます。また、次のものと混同しないでください:", ", which only protects the wallet on this computer.": "。これはこのコンピューター上のウォレットを守るだけのものです。", "Test my backup code": "バックアップコードをテストする", "The code stays on your computer and is never saved.": "コードはこのコンピューターから出ることはなく、保存もされません。", "Code from your sheet": "用紙のコード", "Test my code": "コードをテスト", "✓ Your sheet is good!": "✓ 用紙は正しいです!", "It gets this wallet back. Keep it somewhere safe, away from the computer.": "このウォレットを取り戻せます。コンピューターから離れた安全な場所に保管してください。", "Why Q21 resists quantum computers": "Q21 が量子コンピューターに強い理由", "Give this address to the person who wants to send you Q21. It is a bit like your bank details.": "Q21 を送ってくれる人に、このアドレスを伝えてください。銀行口座番号のようなものです。", "The one above. Your older addresses stay valid forever: nothing gets lost.": "上に表示されているものです。以前のアドレスもずっと有効なので、何も失われません。", "Tip: create a new address for each person. It is free, and no one can link your payments together.": "ヒント:相手ごとに新しいアドレスを作りましょう。無料で、誰もあなたの支払いを結びつけられなくなります。", "All your addresses come from your backup code: it is enough to get them all back. Your balance is their total. Mining creates one per block found: they are tidied away below.": "すべてのアドレスはバックアップコードから作られます。コードがあれば、すべて取り戻せます。残高はそれらの合計です。マイニングでは見つけたブロックごとに 1 つ作られ、下にまとめてあります。", "Search your addresses": "自分のアドレスを検索", "A typo? The wallet spots it and blocks the payment.": "入力ミスがあれば、ウォレットが見つけて送金を止めます。", "Up to 8 digits after the decimal point.": "小数点以下 8 桁まで入力できます。", "Pay several people in one payment, and pay the fee only once.": "一度の送金で複数の人に支払え、手数料も 1 回分で済みます。", "Network fee (Q21)": "ネットワーク手数料 (Q21)", "Calculated automatically. You can change it.": "自動で計算されます。変更もできます。", "Fee setting (advanced)": "手数料の調整 (上級者向け)", "Leave 2. If the payment is refused for “fee too low”, put 3 or 4, then Recalculate the fee.": "通常は 2 のままにしてください。「手数料が低すぎる」と拒否されたら 3 か 4 にして、「手数料を再計算」を押してください。", "Recalculate the fee": "手数料を再計算", "Read the address carefully: no one will be able to undo a mistake.": "アドレスをよく確認してください。間違いは誰にも取り消せません。", "✓ Payment sent!": "✓ 送金しました!", "It will be confirmed in about 2 minutes, at the next block. You will see it in Activity.": "約 2 分後、次のブロックで確定します。「履歴」に表示されます。", "The fee had to rise slightly: what would come back to you as change is too small to keep. Raise the fee to the amount shown, or change the amount slightly.": "手数料を少し上げる必要があります。おつりが小さすぎて残せないためです。表示された手数料に上げるか、金額を少し変えてください。", "This address belongs to another network: nothing can be sent to it from here.": "このアドレスは別のネットワークのものです。ここからは送金できません。", "Invalid address: a character is probably mistyped.": "無効なアドレスです。おそらく 1 文字が間違っています。", "Your balance is too low for this amount and the fee.": "この金額と手数料に対して残高が足りません。", "A previous payment is not confirmed yet. Wait for the next block (about 2 minutes), then try again.": "前の送金がまだ確定していません。次のブロック (約 2 分) を待ってから、もう一度お試しください。", "This amount needs too many small coins at once. Gather your small coins with the button below, then send again.": "この金額には一度に多くの小さなコインが必要です。下のボタンで小さなコインをまとめてから、もう一度送ってください。", "The minimum amount is 0.0001 Q21.": "最小金額は 0.0001 Q21 です。", "The fee is too low. In “Fee setting (advanced)”, put 3 or 4, then Recalculate the fee.": "手数料が低すぎます。「手数料の調整 (上級者向け)」を 3 か 4 にして、「手数料を再計算」を押してください。", "No one receives it, not even a miner: it leaves the supply for good. The name is then yours for life, tied to this wallet's backup code. No one can take it from you, nor register a name that looks like it.": "誰も受け取りません。マイナーも受け取らず、永久に供給量から消えます。名前はこのウォレットのバックアップコードに結び付けられ、生涯あなたのものになります。誰もそれを奪うことも、似た名前を登録することもできません。", "This wallet has no identity yet: it needs a backup code and the post-quantum signer.": "このウォレットにはまだアイデンティティがありません。バックアップコードと耐量子署名機能が必要です。", "3 to 30 characters: lowercase letters, digits and hyphens. This name is yours forever, tied to your backup code. 3 names at most.": "3〜30 文字:英小文字、数字、ハイフン。この名前はずっとあなたのもので、バックアップコードに結びついています。最大 3 つまで。", "My verified contacts": "確認済みの連絡先", "A wallet connected right now": "いま接続しているウォレット", "This amount is set aside for this channel. You pay this person with it, and what remains comes back to your balance when the channel closes.": "この金額はこのチャネル用に取り分けられます。相手への支払いはここから行い、残りはチャネルを閉じたときに残高へ戻ります。", "Nothing proves who is behind it. Check together first with the words read aloud.": "相手が誰なのかを証明するものはありません。まず、読み上げた言葉で一緒に確認してください。", "I know who it is": "相手が誰か知っています", "“Arriving” is a payment you received: it becomes final in about a second.": "「受取中」は受け取った支払いです。約 1 秒で確定します。", "You set an amount aside for one person. Then you pay each other instantly and almost for free. When it closes, each one gets their share back.": "ある人のために金額を取り分けます。その後は、互いに一瞬で、ほぼ無料で支払えます。閉じるときに、それぞれが自分の分を受け取ります。", "Amount too high: send at most what “You can send” shows.": "金額が多すぎます。「送金できる額」に表示された額までにしてください。", "Only recent movements are shown. Older ones are not lost: they are in your balance.": "最近の履歴だけを表示しています。古いものも失われてはおらず、残高に含まれています。", "Confirmations: the number of blocks added since the payment. From 1, it is confirmed.": "確認数:支払い後に追加されたブロックの数です。1 以上なら確定しています。", "My contacts": "連絡先", "Choose a contact and the address fills in by itself.": "連絡先を選ぶと、アドレスが自動で入力されます。", "Choose a contact…": "連絡先を選ぶ…", "Save the addresses you send to under a name: Mum, Dad, an exchange… Each address is checked before it is saved.": "送金先のアドレスを名前付きで保存できます(お母さん、お父さん、取引所など)。保存の前に、アドレスは必ず確認されます。", "Add a contact": "連絡先を追加", "Contact name": "連絡先の名前", "Address": "アドレス", "What is it for? (optional)": "用途 (任意)", "What is it for?": "用途", "No contact yet. Add the addresses you send to, to find them again in one click.": "まだ連絡先がありません。送金先のアドレスを追加すると、ワンクリックで呼び出せます。", "Give this contact a name.": "この連絡先に名前を付けてください。", "Paste the address of this contact.": "この連絡先のアドレスを貼り付けてください。", "Save this contact?": "この連絡先を保存しますか?", "Check the address character by character: a payment to a wrong address cannot be undone.": "アドレスを 1 文字ずつ確認してください。間違ったアドレスへの送金は取り消せません。", "Save this contact": "この連絡先を保存", "✓ Contact saved": "✓ 連絡先を保存しました", "Contact not saved": "連絡先は保存されませんでした", "Remove this contact? The address itself is not affected.": "この連絡先を削除しますか?アドレス自体には影響しません。", "Yes, remove": "はい、削除します", "✓ Contact removed": "✓ 連絡先を削除しました", "Save this address in My contacts": "このアドレスを連絡先に保存", "This address belongs to another network.": "このアドレスは別のネットワークのものです。", "Your contacts are full: remove one first.": "連絡先がいっぱいです。先に 1 件削除してください。", "This contact no longer exists.": "この連絡先はもうありません。", "Each amount must be at least 0.0001 Q21.": "各金額は 0.0001 Q21 以上にしてください。", "Wallet sections": "ウォレットのセクション", "a name, a number (#12) or part of an address": "名前、番号 (#12)、またはアドレスの一部", "Also show the mining addresses": "マイニング用のアドレスも表示", "the wallet starts.": "ウォレットの起動時に反映されます。", "Show only": "表示する種類", "who or what it is for — visible only to you": "誰に、何のためのものか — あなただけに見えます", "received": "受取", "sent": "送金", "Amounts sent incomplete": "送金額が不完全です", "For at least one payment, the coin spent predates the window examined: its value was not found, so the amount sent cannot be established. These amounts are shown preceded by “≥” — a minimum, not a fact.": "少なくとも 1 件の送金で、使われたコインが調べた範囲より古いため、その金額が見つからず、送金額を確定できません。これらの金額には「≥」が付いています。最小値であり、確定値ではありません。", "Program version": "プログラムのバージョン", "the one you are running — compare it with the version announced in the release": "実行中のバージョンです。リリースで告知されたバージョンと比べてください", "Single-use address": "一度だけ使うアドレス", "Reuse": "再利用", "Scheme": "方式", "Requesting…": "リクエスト中…", "Address not created": "アドレスは作成されませんでした", "Address of another recipient": "別の受取人のアドレス", "not confirmed yet": "まだ確定していません", "Follow this transaction in the explorer": "エクスプローラーでこの取引を確認する", "Reference:": "参照番号:", "Payment rejected": "送金は拒否されました", "Sending…": "送金中…", "Partial history": "一部の履歴", "Your funds are not lost": "資金は失われていません", ": the balance is still correct. Close and reopen the wallet: it will request these blocks from the network again.": "。残高は正しいままです。ウォレットを閉じて開き直すと、これらのブロックをネットワークに再度要求します。", "History unavailable": "履歴を表示できません", "No address derived yet. The button above creates one.": "まだアドレスがありません。上のボタンで作成できます。", "Nothing yet. Your first movements will appear here — receive Q21 from the Receive tab, or find a block from the Mine tab.": "まだ何もありません。最初の入出金はここに表示されます。「受け取る」タブで Q21 を受け取るか、「マイニング」タブでブロックを見つけてください。", "mining rewards: they belong to you, but cannot be used yet": "マイニング報酬:あなたのものですが、まだ使えません", "No block found yet. It is a lottery: the switch above buys attempts, and luck decides when.": "まだブロックは見つかっていません。これは抽選のようなものです。上のスイッチで試行を重ね、いつ当たるかは運次第です。", "Y": "Y", "outgoing": "送金", "incoming": "受取", "Another contact already has this name, or one that looks just like it.": "別の連絡先がすでにこの名前、またはそっくりな名前を使っています。", "Another contact already has this name.": "別の連絡先がすでにこの名前を使っています。", "The other side says this copy is old": "相手は、このコピーが古いと言っています", "It never proved it. If you restored this wallet from a backup, do not close alone: an old copy closed alone can lose the whole channel. If you did not, you can go on.": "相手はそれを証明していません。このウォレットをバックアップから復元した場合は、単独で閉じないでください。古いコピーを単独で閉じると、チャネル全体を失うことがあります。復元していなければ、続けて構いません。", "I did not restore this wallet from a backup": "このウォレットをバックアップから復元していません", "Tick the box first, only if this wallet was not restored from a backup.": "このウォレットをバックアップから復元していない場合のみ、先にチェックを入れてください。", "The other side said this copy is older, without proving it. Close alone only if this wallet was not restored from a backup.": "相手はこのコピーが古いと言いましたが、証明していません。このウォレットをバックアップから復元していない場合のみ、単独で閉じてください。", "This name cannot be used: it looks like another contact's, or imitates letters. Choose another.": "この名前は使えません。別の連絡先の名前に似ているか、文字をまねた記号が含まれています。別の名前にしてください。", "This name is written with characters that imitate letters: write it with ordinary letters.": "この名前には文字をまねた記号が使われています。普通の文字で書いてください。", "⚠ Looks like another contact:": "⚠ 別の連絡先に似ています:", ". Check the address before paying.": "。支払う前にアドレスを確認してください。", "This name looks like another contact's. Check the address character by character.": "この名前は別の連絡先の名前に似ています。アドレスを 1 文字ずつ確認してください。", "This wallet signs with a different signature than the default one, and payment channels need the default one. To open channels, create a new wallet with the default signature.": "このウォレットは既定とは別の署名方式を使っていますが、プライベートチャネルには既定の署名方式が必要です。チャネルを開くには、既定の署名方式で新しいウォレットを作成してください。", "This wallet signs with a different signature than the default one: a closing agreed with the other side would pay it an address it cannot spend. Close the channel alone: your share comes back to your identity address, where a button brings it back to your balance.": "このウォレットは既定とは別の署名方式を使っています。相手と合意して閉じると、このウォレットが使えないアドレスに支払われてしまいます。チャネルは単独で閉じてください。あなたの取り分はアイデンティティアドレスに戻り、ボタンひとつで残高に戻せます。", "Close this channel alone": "このチャネルを単独で閉じる", "The channel closes from this wallet, without the other side. Your share comes back after the delay agreed at the opening.": "チャネルは相手なしで、このウォレットから閉じられます。あなたの取り分は、開設時に合意した期間の後に戻ります。", "You can now open a channel with this contact, or verify it.": "この連絡先とチャネルを開いたり、確認したりできるようになりました。", "Through Tor, this takes up to a minute.": "Tor 経由のため、最大で1分ほどかかります。", "The computers you are connected to are asked where it is.": "接続中のコンピューターに、この連絡先の居場所を問い合わせています。", "Opening in progress": "開設中", "Waiting for a block to include the funding.": "資金のトランザクションがブロックに入るのを待っています。", "The channel opens once the last block is in: payments can start then.": "最後のブロックが入るとチャネルが開き、支払いを始められます。", "Trying to reach this contact…": "この連絡先への接続を試みています…", "Their computer may have just woken up or been updated: this can take a few minutes. The wallet tries again by itself.": "相手のコンピューターはスリープから復帰したばかりか、更新されたばかりかもしれません。数分かかることがあります。ウォレットが自動で再試行します。", "This contact cannot receive calls yet": "この連絡先はまだ着信を受けられません", "But they can call you: ask them to press Connect on their side. Meanwhile, the wallet keeps looking for them.": "ただし、相手からあなたに接続できます。相手側で「接続」を押してもらってください。その間もウォレットは相手を探し続けます。", "This contact cannot be reached for now": "この連絡先には今は接続できません", "Their wallet is probably closed, or their computer asleep. Nothing is lost: press Connect again later, or ask them to call you.": "相手のウォレットが閉じているか、コンピューターがスリープ中のようです。何も失われていません。後でもう一度「接続」を押すか、相手から接続してもらってください。", "But they can call you: ask them to press Connect on their side.": "ただし、相手からあなたに接続できます。相手側で「接続」を押してもらってください。", "Tor is preparing your address: your contacts can call you in a few minutes.": "Tor があなたのアドレスを準備しています。数分後には連絡先から接続できるようになります。", "Your contacts can call you: your address answers.": "連絡先からあなたに接続できます。あなたのアドレスは応答しています。", "Your address does not answer right now. The wallet starts Tor again by itself: nothing to do for now.": "あなたのアドレスは今は応答していません。ウォレットが自動で Tor を再起動します。今は何もする必要はありません。", "Your address is being set up on the network, a few minutes after the wallet opens or the computer wakes: your contacts can call you in a moment.": "ウォレットを開いた後やコンピューターの復帰後、数分であなたのアドレスがネットワーク上に用意されます。まもなく連絡先から接続できるようになります。", "Your contacts cannot call this wallet for now: on the Network page, turn on “Become a node” (with Tor, your address stays hidden). You can still call them.": "今は連絡先からこのウォレットに接続できません。ネットワークのページで「ノードになる」をオンにしてください(Tor を使えばアドレスは隠れたままです)。あなたから相手に接続することはできます。", "It was probably restored from a backup, and can no longer pay or close safely. If you did not restore this wallet from a backup either, close the channel now: the other side gets its share back, and yours comes back after the delay.": "おそらくバックアップから復元されたもので、安全に支払いや閉鎖ができません。このウォレットもバックアップから復元していなければ、今すぐチャネルを閉じてください。相手は自分の取り分を受け取り、あなたの取り分は待機期間の後に戻ります。", "The other side seems to run an older copy": "相手は古いコピーを使っているようです", "Close alone only if this wallet was not restored from a backup: if it was, its latest state is an old one, and closing alone could lose the whole channel.": "このウォレットをバックアップから復元していない場合にのみ、単独で閉じてください。復元した場合、その最新の状態は古いもので、単独で閉じるとチャネル全体を失うことがあります。", "The other side seems to run an older copy of the channel. Close alone only if this wallet was not restored from a backup.": "相手はチャネルの古いコピーを使っているようです。このウォレットをバックアップから復元していない場合にのみ、単独で閉じてください。", "The words changed on the screen: read the new words aloud together, then answer again.": "画面の単語が変わりました。新しい単語を一緒に声に出して読んでから、もう一度答えてください。", "The wallet has stopped": "ウォレットは停止しています", "This page no longer shows anything. Start Q21 Wallet again: it opens a new page. You can close this one.": "このページにはもう何も表示されません。Q21 Wallet をもう一度起動すると、新しいページが開きます。このページは閉じてかまいません。", "The chain was reorganized and this channel's funding must confirm again. Nothing is lost: payments resume by themselves once it does, usually within a few blocks.": "チェーンが再編成されたため、このチャネルの資金をもう一度確認する必要があります。何も失われていません。確認されれば、通常は数ブロックで支払いが自動的に再開します。", "You already have many recent channels with this contact. Closed channels stay watched for about a day for your safety; you can open a new one tomorrow.": "この連絡先とは最近のチャネルがすでに多数あります。閉じたチャネルは安全のため約1日監視されます。明日には新しいチャネルを開けます。", "the wallet has stopped": "ウォレットは停止しました", "the wallet does not answer": "ウォレットが応答しません", "The last addition to this channel is still being secured: you can add again in about a day. Payments go on meanwhile.": "このチャネルへの直前の追加はまだ確定処理中です。約 1 日後に再び追加できます。その間も支払いは続けられます。", "The last 10 blocks came about every minute": "直近 10 ブロックは約 1 分ごとに届きました", "The last 10 blocks came about every 2 minutes": "直近 10 ブロックは約 2 分ごとに届きました", "This addition can no longer happen: a coin it was to add was spent elsewhere. Close the channel without the other side: your share comes back after the channel's delay.": "この追加はもう行えません。追加するはずだったコインが別の場所で使われました。相手なしでチャネルを閉じてください。あなたの取り分はチャネルの待機期間の後に戻ります。", "This addition can no longer happen": "この追加はもう行えません", "A coin it was to add has been spent elsewhere, so it will never be in a block. Payments in this channel cannot resume: close it without the other side, below. Your share comes back to your balance after the channel's delay.": "追加するはずだったコインが別の場所で使われたため、この追加がブロックに入ることはありません。このチャネルでの支払いは再開できません。下のボタンから相手なしで閉じてください。あなたの取り分はチャネルの待機期間の後に残高へ戻ります。", "given up": "放棄", "nothing": "なし", "its name now belongs to someone else": "その名前は現在別の人のものです", "Once the closing fee is paid, your share of this channel would be too small for the chain to keep, and would be lost. Let the other side close it.": "閉鎖手数料を払うと、このチャネルのあなたの取り分はチェーンが保持できないほど小さくなり、失われます。相手側に閉じてもらってください。", "Fee to bring your share to your wallet": "取り分をウォレットへ戻す手数料", "Most it could be, if a tiny leftover can't be returned": "返せないほど小さいおつりが出る場合の上限", "Check that the code written on your sheet is right, without changing anything in your wallet.": "用紙に書いたコードが正しいか確認します。ウォレットは何も変わりません。", "Type it from your sheet: pasting is not accepted here. Only its beginning and its last four characters stay visible.": "用紙を見ながら入力してください。ここでは貼り付けできません。表示されるのは最初の部分と最後の4文字だけです。", "This code is not right.": "このコードは正しくありません。", "Type the code from your sheet: pasting is not accepted here.": "用紙を見ながらコードを入力してください。ここでは貼り付けできません。", "Erased after two minutes without typing.": "2分間入力がなかったため消去しました。", "Too many attempts. Wait a minute.": "試行回数が多すぎます。1分待ってください。", "No peer connected: an entry point refused this connection because too many nodes from your network are already connected to it (at most 4 per home connection).": "接続中のピアがありません。あなたのネットワークからすでに多くのノードが接続しているため、エントリーポイントがこの接続を拒否しました(1 つの回線につき最大 4 台)。", "Starting…": "起動中…", "Speed": "速さ", "Economy: may wait several blocks": "エコノミー: 数ブロック待つことがあります", "Normal": "通常", "Fast: next block, pays more": "高速: 次のブロック、手数料は高め", "The fee follows the speed. When the network is busy, Fast pays more to go first.": "手数料は速さに応じて決まります。ネットワークが混んでいるとき、「高速」は多めに払って先に通ります。", "Accelerate": "加速する", "Accelerate this payment": "この支払いを加速する", "A new transaction from your wallet to itself spends the change of this payment and pays for both: miners take them together, in one of the next blocks.": "あなたのウォレットから自分自身への新しい取引が、この支払いのおつりを使って両方の手数料を払います。マイナーは両方を一緒に、次のいずれかのブロックに入れます。", "Extra fee": "追加の手数料", "Accelerating…": "加速中…", "✓ Payment accelerated": "✓ 支払いを加速しました", "Both should be confirmed in one of the next blocks.": "両方とも次のいずれかのブロックで承認されるはずです。", "This payment could not be accelerated": "この支払いは加速できませんでした", "The network is full: getting in now costs more than the wallet pays on its own. Wait a few blocks, or type a fee yourself.": "ネットワークが満杯です。いま入るには、ウォレットが自動で払う額より多くかかります。数ブロック待つか、手数料を自分で入力してください。", "Your share of this channel is too small to pay the closing fee. Let the other side close it, or close it without the other side.": "このチャネルのあなたの取り分では閉鎖手数料を払えません。相手側に閉じてもらうか、相手なしで閉じてください。", "The network is full": "ネットワークが満杯です", "Yes, I accept": "はい、承諾します", "No, I cancel": "いいえ、取り消します", "Your payment is kept waiting; it will leave as soon as possible. Leave the wallet open.": "支払いを送信待ちにしました。送れるようになりしだい送られます。ウォレットは開いたままにしてください。", "Cancel this payment": "この支払いを取り消す", "Payment canceled. Nothing was sent or debited.": "支払いを取り消しました。何も送られず、引き落とされてもいません。", "Your payment could not leave in 24 hours. Nothing was sent or debited.": "24 時間以内に支払いを送れませんでした。何も送られず、引き落とされてもいません。", "Waiting to leave": "送信待ち", "Maximum fee (Q21)": "最大手数料 (Q21)", "Maximum fee": "最大手数料", "including": "うち", "Q21 waiting to leave": "Q21 が送信待ち", "Leaving now": "送信中", "It is leaving right now and can no longer be canceled.": "いま送信中のため、もう取り消せません。", "Your payment has left.": "支払いは送信されました。", "The maximum fee cannot be lower than the one proposed.": "最大手数料は、提案された額より低くできません。", "The wallet did not answer. You can press “Yes, I accept” again: the payment is never kept twice.": "ウォレットから応答がありません。「はい、承諾します」をもう一度押しても大丈夫です。支払いが二重に送信待ちになることはありません。", "Look at “Waiting to leave”: if the payment is there, you can cancel it.": "「送信待ち」を確認してください。支払いがあれば、そこで取り消せます。", "The list of payments kept waiting could not be read: none of them will leave. Look at your history before sending again.": "送信待ちの支払いの一覧を読み取れませんでした。その中の支払いは送られません。もう一度送る前に、履歴を確認してください。"}};
+const I18N = {"fr": {"Result unknown": "Résultat inconnu", "The wallet did not answer: the payment may have left. Look at History before sending again.": "Le portefeuille n'a pas répondu\u00a0: le paiement est peut-être parti. Regardez l'historique avant de renvoyer.", "It may wait a few blocks before it is confirmed. You will see it in History.": "Il peut attendre quelques blocs avant d'être confirmé. Vous allez le voir dans l'historique.", "Home": "Accueil", "History": "Historique", "Receive Q21": "Recevoir du Q21", "Economy": "Économique", "Fast": "Rapide", "Share": "Partager", "QR code of your address": "QR code de votre adresse", "Full mode: several recipients, fee by hand": "Mode complet\u00a0: plusieurs destinataires, frais à la main", "Full mode: all your addresses": "Mode complet\u00a0: toutes vos adresses", "Full mode: every detail": "Mode complet\u00a0: tous les détails", "It will be confirmed in about 2 minutes, at the next block. You will see it in History.": "Il sera confirmé dans 2 minutes environ, au prochain bloc. Vous allez le voir dans l'historique.", "The network is busy right now: the wallet does not pay more on its own. Wait a few blocks, then try again.": "Le réseau est saturé en ce moment\u00a0: le portefeuille ne paie pas plus de lui-même. Attendez quelques blocs, puis réessayez.", "The fee changed after your review: nothing was sent. Check the new figures.": "Les frais ont changé depuis votre vérification\u00a0: rien n'a été envoyé. Vérifiez les nouveaux montants.", "The fee is too low for the network right now. Try again with the speed Fast.": "Les frais sont trop bas pour le réseau en ce moment. Réessayez avec la vitesse Rapide.", "Name registration": "Enregistrement d'un nom", "Nothing of this kind yet.": "Rien de ce type pour l'instant.", "Some blocks could not be read: the full mode says what to do.": "Certains blocs n'ont pas pu être lus\u00a0: le mode complet indique quoi faire.", "Simple": "Simple", "Full": "Complet", "Display": "Affichage", "Simple mode": "Mode simple", "Your backup code is your wallet. Check it once, on paper.": "Votre code de sauvegarde est votre portefeuille. Vérifiez-le une fois, sur papier.", "Check my code": "Vérifier mon code", "Start or stop mining": "Activer ou arrêter le minage", "Press to mine": "Appuyez pour miner", "On · press to stop": "Actif · appuyez pour arrêter", "One click to mine with your computer": "Un clic pour miner avec votre ordinateur", "Your computer is mining Q21": "Votre ordinateur mine du Q21", "Q21 earned since launch": "Q21 gagnés depuis le lancement", "blocks found": "blocs trouvés", "It is a lottery: nothing is promised. Each reward becomes spendable after a waiting period.": "C'est une loterie\u00a0: rien n'est promis. Chaque gain devient utilisable après un délai d'attente.", "Your balance": "Votre solde", "Q21 on the way from mining": "Q21 en route depuis le minage", "Latest activity": "Derniers mouvements", "See all": "Tout voir", "Mining reward": "Récompense de minage", "Payment sent": "Paiement envoyé", "Payment received": "Paiement reçu", "Nothing yet. Press the button to mine, or receive Q21.": "Rien pour l'instant. Appuyez sur le bouton pour miner, ou recevez du Q21.", "The other wallet asked for it. Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.": "L'autre portefeuille l'a demandée. Ne continuez que si vous connaissez cette personne et lui parlez en ce moment, en face à face ou lors d'un appel avec un numéro que vous aviez déjà. Les mots prouvent que le portefeuille appartient à la voix que vous entendez\u00a0; ils ne peuvent pas prouver à qui est cette voix\u00a0: une voix peut s'imiter. Q21 n'a pas de service d'assistance, et personne au projet ne vérifie les portefeuilles.", "I know this person, and we are face to face or on a call to or from a number I already had": "Je connais cette personne, et nous sommes face à face ou en communication avec un numéro que j'avais déjà", "Nobody needs this code but you: not someone helping you, not the project, not a website, not a program that talks with you. Anyone who asks for it wants your funds. It is only ever typed on this computer: on the first screen of a new wallet, to restore it, and in the test below.": "Personne d'autre que vous n'a besoin de ce code\u00a0: ni une personne qui vous aide, ni le projet, ni un site, ni un programme qui discute avec vous. Quiconque vous le demande veut vos fonds. Il ne se tape que sur cet ordinateur\u00a0: au premier écran d'un nouveau portefeuille, pour le restaurer, et dans le test ci-dessous.", "No website can do this test. If any other page asks for your code, close it.": "Aucun site ne peut faire ce test. Si une autre page vous demande votre code, fermez-la.", "If this wallet's folder has ever been replaced by a copy since the channel opened, do not close alone: an old copy closed alone can lose the whole channel. If someone told you to close alone or to put back a copy, wait: nobody helping you needs either, and waiting is the safe choice.": "Si, depuis l'ouverture du canal, le dossier de ce portefeuille a déjà été remplacé par une copie, ne fermez pas seul\u00a0: une ancienne copie fermée seule peut perdre tout le canal. Si quelqu'un vous a dit de fermer seul ou de remettre une copie, attendez\u00a0: personne n'a besoin de cela pour vous aider, et attendre est le choix sûr.", "Not in your contacts. Compare the whole address with the person, group by group: a program can replace a copied address with one that starts and ends the same.": "Pas dans vos contacts. Comparez toute l'adresse avec la personne, groupe par groupe\u00a0: un programme peut remplacer une adresse copiée par une autre qui commence et finit pareil.", "You did not start this verification": "Vous n'avez pas lancé cette vérification", "Tick the box first, or choose Later.": "Cochez d'abord la case, ou choisissez «\u00a0Plus tard\u00a0».", "Take turns: each of you must hear words you did not read yourself.": "Lisez chacun à votre tour\u00a0: chacun doit entendre des mots qu'il n'a pas lus lui-même.", "Show": "Voir", "Another channel with this person": "Un autre canal avec cette personne", "The other side is not connected": "L'autre côté n'est pas connecté", "There are two ways to close this channel.": "Il y a deux façons de fermer ce canal.", "1. Wait for it to reconnect": "1. Attendre qu'il se reconnecte", "2. Close alone now": "2. Fermer seul maintenant", "I will wait": "J'attends", "Your share comes back only after the channel's safety delay.": "Votre part ne revient qu'après le délai de sécurité du canal.", "Stop using Tor": "Ne plus utiliser Tor", "Use Tor": "Utiliser Tor", "Tor is on, but no connection has gone through it yet: Tor is still connecting, or this network blocks it.": "Tor est activé, mais aucune connexion n'est encore passée par lui\u00a0: Tor se connecte encore, ou ce réseau le bloque.", "Tor will be used the next time the wallet starts.": "Tor sera utilisé au prochain lancement du portefeuille.", "Tor will no longer be used the next time the wallet starts.": "Tor ne sera plus utilisé au prochain lancement du portefeuille.", "Tor is on, but no connection could be made through it: is Tor (or Tor Browser) running?": "Tor est activé, mais aucune connexion n'a pu passer par lui\u00a0: Tor (ou Tor Browser) est-il lancé\u00a0?", "Your router did not open the port: your wallet stays a client.": "Votre box n'a pas ouvert l'accès\u00a0: votre portefeuille reste un simple client.", "Your router opened the port (NAT-PMP).": "Votre box a ouvert l'accès (NAT-PMP).", "Your router opened the port (UPnP).": "Votre box a ouvert l'accès (UPnP).", "Your router opened the port.": "Votre box a ouvert l'accès.", "Syncing": "Synchronisation", "Offline": "Hors connexion", "No bootstrap address: this node is not looking for anyone": "Aucune adresse de départ : ce nœud ne cherche personne", "The program contains no server address, and that is deliberate: an address hard-coded into distributed software would become a permanent dependency on whoever controls it. It is provided separately, in a file you can edit. Create q21-data/bootstrap.txt next to the program, add the line bootstrap.q21.dev:21121 to it, then restart. JOIN.md, which ships with the program, explains this step and how to add more entry points.": "Le programme ne contient l'adresse d'aucun serveur, et c'est voulu : une adresse gravée dans un logiciel distribué deviendrait une dépendance permanente envers celui qui la tient. Elle se donne à côté, dans un fichier que vous pouvez modifier. Créez q21-data/bootstrap.txt auprès du programme, écrivez-y la ligne bootstrap.q21.dev:21121, puis relancez. JOIN.md, livré avec le programme, détaille ce geste et la façon d'ajouter d'autres points d'entrée.", "Hide the mining addresses": "Ranger les adresses de minage", "Wallet": "Portefeuille", "Connecting…": "Connexion…", "Balance": "Solde", "Mine": "Miner", "Receive": "Recevoir", "Send": "Envoyer", "Network": "Réseau", "Activity": "Activité", "Info": "Infos", "Loading…": "Chargement…", "Details": "Détail", "Close": "Fermer", "Back": "Revenir", "All": "Tout", "Received": "Reçu", "Sent": "Envoyé", "Type": "Quoi", "Date": "Date", "Reference": "Référence", "Confirmations": "Confirmations", "Block": "Bloc n°", "Available": "Disponible", "Mining": "Minage", "Chain": "Chaîne", "Your blocks": "Vos blocs", "Your addresses": "Vos adresses", "The network": "Le réseau", "Your security": "Votre sécurité", "Your machine": "Votre machine", "Measuring…": "Mesure en cours…", "Node unreachable": "Nœud injoignable", "Unlock": "Déverrouiller", "New address": "Nouvelle adresse", "Show more": "Afficher les suivantes", "+ Add a recipient": "+ Ajouter un destinataire", "Review": "Vérifier", "Send now": "Envoyer définitivement", "Close the wallet": "Fermer le portefeuille", "Send Q21": "Envoyer du Q21", "Recipient address": "Adresse du destinataire", "Amount (Q21)": "Montant, en Q21", "Confirm the payment": "Confirmer l'envoi", "A payment is final": "Un envoi est définitif", "Your machine is not mining": "Votre machine ne cherche pas", "Mining searches for the next block. It uses all CPU cores.": "Le minage cherche le prochain bloc. Il utilise tous les cœurs.", "attempts per second": "tentatives par seconde", "Earned by mining": "Gagné en minant", "since launch, including immature rewards": "depuis le lancement — maturité comprise", "Blocks found": "Blocs trouvés", "Attempts": "Tentatives", "Network hash rate": "Puissance de calcul du réseau", "measured on your machine, live": "mesurée chez vous, en direct", "Computers connected to yours": "Ordinateurs reliés au vôtre", "your direct neighbors, not the whole network": "vos voisins directs, pas le réseau entier", "The backup code is your wallet": "Le code de sauvegarde est votre portefeuille", "The file on this disk is only a working copy.": "Le fichier sur ce disque n'est qu'une copie de travail.", "Two things you must never do": "Deux choses à ne jamais faire", "For developers": "Pour les développeurs", "Chain explorer": "Explorateur de la chaîne", "Access token required": "Jeton d'accès requis", "Catching up on chain history": "Récupération de l'historique de la chaîne", "Why part of the balance is immature": "Pourquoi une part du solde est immature", "Why you have several": "Pourquoi vous en avez plusieurs", "What your machine does when this switch is on": "Ce que fait votre machine quand ce bouton est allumé", "Testnet — the Q21 mined here have no value, and never will. Research software, not externally audited.": "Réseau d'essai — les Q21 qui s'y minent n'ont aucune valeur, et n'en auront jamais. Logiciel de recherche, non audité de l'extérieur.", "Turn mining on": "Activer le minage", "Turn mining off": "Arrêter le minage", "This node cannot mine": "Ce nœud ne peut pas miner", "Connected": "Connecté", "Shutting down…": "Fermeture…", "Confirm shutdown": "Confirmer la fermeture", "Click again to stop the wallet.": "Cliquez une seconde fois pour arrêter le portefeuille.", "Blocks verified": "Blocs vérifiés", "Latest block": "Dernier bloc", "Recipient": "Destinataire", "Awaiting maturity": "En attente de maturité", "State commitment": "Empreinte de l'état", "Waiting for a computer to ask for the chain": "En attente d'un ordinateur à qui demander la chaîne", "Mining rate over the last few minutes": "Débit de minage des dernières minutes", "It uses all available cores.": "Elle utilise tous les cœurs disponibles.", "No recipient address.": "Aucune adresse de destination.", "Each amount must be greater than zero.": "Chaque montant doit être strictement positif.", "Invalid fee. Expected a number in Q21, with at most eight decimal places.": "Frais illisibles. Attendu : un nombre en Q21, huit décimales au maximum.", "The node requires a token. The launcher normally passes it in the address fragment; if you opened this page manually, enter the token given to": "Le nœud exige un jeton. Il est normalement transmis par le lanceur dans le fragment de l'adresse\u00a0; si vous avez ouvert cette page à la main, saisissez ici le jeton passé à", "If you have just restored a wallet": "Si vous venez de restaurer un portefeuille", ", your funds will reappear at the end of this step: they are in the chain, and your machine has not read them yet. The displayed balance is incomplete until then.": ", vos fonds réapparaîtront à la fin de cette étape\u00a0: ils sont dans la chaîne, et votre machine ne les a pas encore lus. Le solde affiché est incomplet jusque-là.", "A mining reward can only be spent after a long maturity period. Until it has elapsed, the amount exists and belongs to you, but no transaction can spend it. It is counted separately rather than folded into a total that would be wrong.": "Une récompense de minage n'est dépensable qu'après un long délai de maturation. Tant qu'il n'est pas écoulé, la somme existe, elle vous appartient, mais aucune transaction ne peut la dépenser. Elle est comptée séparément plutôt que fondue dans un total qui serait faux.", "It searches a two-gigabyte table in memory, hundreds of thousands of times per second, looking for a value that meets the current difficulty. It is a lottery: you do not win every time, and you win more often the faster you search.": "Elle fouille une table de deux gigaoctets en mémoire, des centaines de milliers de fois par seconde, à la recherche d'une valeur qui satisfasse la difficulté du moment. C'est une loterie\u00a0: on ne gagne pas à tous les coups, on gagne d'autant plus souvent qu'on cherche vite.", "The reward for a block found is paid to an address in this wallet. It can only be spent after the maturity period.": "La récompense d'un bloc trouvé est versée à une adresse de ce portefeuille. Elle n'est dépensable qu'après le délai de maturation.", "built": "fabriquées", "derivation": "dériver", "Why we don't tell you “how many miners”": "Pourquoi on ne vous dit pas «\u00a0combien de mineurs\u00a0»", "Because nobody can know, and a made-up figure would be worse than no figure at all. A miner does not announce itself: it just produces blocks. Nothing distinguishes a thousand machines from one person who owns a thousand.": "Parce que personne ne peut le savoir, et qu'un chiffre inventé serait pire que pas de chiffre. Un mineur ne s'annonce pas\u00a0: il pose des blocs. Rien ne distingue mille machines d'une personne qui en possède mille.", "And Q21 makes counting even harder, on purpose: your wallet uses": "Et Q21 rend le comptage encore plus impossible, volontairement\u00a0: votre portefeuille utilise", "a different address for each reward": "une adresse différente pour chaque récompense", ", so that your earnings cannot be linked together. Counting miner addresses would amount to counting blocks.": ", pour qu'on ne puisse pas relier vos gains entre eux. Compter les adresses de mineurs reviendrait donc à compter les blocs.", "What can be measured, on the other hand, cannot be faked:": "Ce qui se mesure, en revanche, ne se truque pas\u00a0:", "the work actually spent": "le travail réellement dépensé", ". It can be read from the difficulty, which adjusts so that a block is found every two minutes. Compared with what": ". Il se lit dans la difficulté, qui s'ajuste pour qu'un bloc tombe toutes les deux minutes. Comparé à ce que fait", "your": "votre", "machine does, it gives your share, shown above.": "machine, il donne la part qu'elle représente, indiquée ci-dessus.", "passphrase": "phrase secrète", "This wallet's signatures rest on ML-DSA, the lattice-based scheme standardized by NIST in 2024 as FIPS 204. Q21 uses the strongest parameter set, ML-DSA-87, whose target security matches level 5 — on the order of AES-256.": "Les signatures de ce portefeuille reposent sur ML-DSA, le schéma à réseaux euclidiens normalisé par le NIST en 2024 sous le nom FIPS\u00a0204. Q21 retient le paramétrage le plus élevé, ML-DSA-87, dont la sécurité visée correspond au niveau\u00a05 — de l'ordre d'AES-256.", "This is what sets the project apart. The ECDSA signatures that protect most chains today fall to Shor's algorithm as soon as a large enough quantum computer exists; these rest on no problem that Shor's algorithm solves. The price shows in the figures above: a 2,592-byte public key and a 4,627-byte signature, where ECDSA needs a few dozen bytes.": "C'est le point qui distingue ce projet. Les signatures ECDSA que protègent aujourd'hui la plupart des chaînes tombent devant l'algorithme de Shor dès qu'une machine quantique suffisante existe\u00a0; celles-ci ne reposent sur aucun problème que Shor résout. Le prix se lit dans les chiffres ci-dessus\u00a0: une clef publique de 2\u00a0592 octets, une signature de 4\u00a0627 octets, là où ECDSA tient en quelques dizaines.", "The core does not implement this scheme itself: writing your own lattice-based signature would be professional malpractice. It plugs in an existing, widely used implementation, which has not yet had a formal external audit.": "Le noyau n'implémente pas lui-même ce schéma\u00a0: écrire soi-même une signature à réseaux euclidiens est une faute professionnelle. Il branche une implémentation existante et largement utilisée, qui n'a pas encore fait l'objet d'un audit externe formel.", "The node serves a JSON-RPC API at": "Le nœud sert une API JSON-RPC sur", "lists the methods. The session access token is sent as": "énumère les méthodes. Le jeton d'accès de la session s'envoie en", "; it never leaves this page. Nothing else is written to the browser except the token and the language choice, both cleared when the tab closes. The explorer and the wallet are served by the same process, on the same port, with no external resource.": "; il ne quitte jamais cette page. Rien d'autre n'est écrit dans le navigateur que lui et le choix de langue, tous deux effacés à la fermeture de l'onglet. L'explorateur et le portefeuille sont servis par le même processus, sur le même port, sans aucune ressource externe.", "This wallet is served by a node running in the window the launcher opened. This button asks it to shut down cleanly: it writes out the mempool, the state snapshot and the wallet, then exits.": "Ce portefeuille est servi par un nœud qui tourne dans la fenêtre ouverte par le lanceur. Ce bouton lui demande de s'arrêter proprement\u00a0: il écrit le réservoir de transactions en attente, l'instantané de l'état et le portefeuille, puis rend la main.", "This is the recommended way to stop. Closing the launcher window also works.": "C'est la façon recommandée d'arrêter. Fermer la fenêtre du lanceur fonctionne aussi.", "works too, but Windows then asks its own question — “Terminate batch job (Y/N)?”: answer": "fonctionne également, mais Windows pose alors sa propre question — «\u00a0Terminer le programme de commandes (O/N)\u00a0?\u00a0»\u00a0: répondez", "; everything has already been saved by then.": ", tout est déjà enregistré à ce moment-là.", "— everything your node has verified, browsable without trusting anyone.": "— tout ce que votre nœud a vérifié, consultable sans faire confiance à personne.", "Copy": "Copier", "copy": "copier", "Save": "Enregistrer", "Name": "Nommer", "Rename": "Renommer", "unnamed": "sans nom", "used": "servie", "Full history": "Historique complet", "Q21 issued to date": "Q21 créés à ce jour", "Signature scheme": "Schéma de signature", "Unspent outputs": "Sommes non dépensées", "Total held": "Total détenu", "available and pending combined": "disponible et en attente réunis", "across the whole chain, all holders combined": "sur toute la chaîne, tous porteurs confondus", "Mining requires a wallet: without one, the reward would go nowhere.": "Miner demande un portefeuille : sans lui, la récompense n'irait nulle part.", "testnet": "réseau d'essai", "mining": "minage", "attempts/s": "tentatives/s", "Wallet closed": "Portefeuille fermé", "The amount must be greater than zero.": "Le montant doit être strictement positif.", "The fee cannot be negative.": "Les frais ne peuvent pas être négatifs.", "Invalid amount. Expected a number in Q21, with at most eight decimal places.": "Montant illisible. Attendu : un nombre en Q21, huit décimales au maximum.", "An additional amount is invalid. Expected a number in Q21.": "Un montant supplémentaire est illisible. Attendu : un nombre en Q21.", "An additional recipient has no address. Remove the row or fill it in.": "Un destinataire supplémentaire est sans adresse. Retirez la ligne ou remplissez-la.", "the network cannot be measured yet": "le réseau n'est pas encore mesurable", "at this rate, you produce most of the recent blocks": "à ce rythme, vous produisez l'essentiel des blocs récents", "resistant to quantum computers — see below": "résistant à l'ordinateur quantique — voir ci-dessous", "a unique fingerprint of all the money in existence: two nodes at the same height show the same value — your proof that you are on the real chain, without trusting anyone": "une signature unique de tout l'argent qui existe : deux nœuds à la même hauteur l'affichent identique — votre preuve d'être sur la vraie chaîne, sans faire confiance à personne", "incomplete figure, see the warning above": "chiffre incomplet, voir l'avertissement ci-dessus", "turn mining on to see your share": "allumez le minage pour vous situer", "measuring speed": "vitesse en cours de mesure", "time left unknown": "durée inconnue", "stopped": "à l'arrêt", "· no computer reachable": "· aucun ordinateur joignable", "the browser blocked copying": "copie refusée par le navigateur", "copied": "copié", "access token missing or rejected": "jeton d'accès manquant ou refusé", "Your machine is looking for a block": "Votre machine cherche un bloc", "Q21 — wallet": "Q21 — portefeuille", "Wallet sections": "Sections du portefeuille", "access token": "jeton d'accès", "a name, a number (#12) or part of an address": "un nom, un numéro (#12) ou un morceau d'adresse", "Also show the mining addresses": "Afficher aussi les adresses de minage", "the wallet starts.": "du portefeuille.", "Show only": "Ne montrer que", "who or what it is for — visible only to you": "pour qui, ou pourquoi — visible de vous seul", "received": "reçu", "sent": "sorti", "Amounts sent incomplete": "Sommes sorties incomplètes", "For at least one payment, the coin spent predates the window examined: its value was not found, so the amount sent cannot be established. These amounts are shown preceded by “≥” — a minimum, not a fact.": "Pour au moins un envoi, la pièce ouverte est antérieure à la fenêtre examinée\u00a0: sa valeur n'a pas été retrouvée, et la somme sortie ne peut donc pas être établie. Ces montants s'affichent précédés de «\u00a0≥\u00a0» — un minimum, pas un fait.", "Program version": "Version du programme", "the one you are running — compare it with the version announced in the release": "celle que vous exécutez — à comparer à la version annoncée par la livraison", "Single-use address": "Adresse à usage unique", "Reuse": "Réutilisation", "Scheme": "Schéma", "Requesting…": "Demande en cours…", "Address not created": "Adresse non créée", "Payment not prepared": "Envoi non préparé", "Address of another recipient": "Adresse d'un autre destinataire", "Remove": "Retirer", "Amount": "Montant", "Fee": "Frais", "Total debited": "Débité au total", "Balance after": "Solde après", "not confirmed yet": "pas encore confirmé", "Follow this transaction in the explorer": "Suivre cette transaction dans l'explorateur", "Reference:": "Référence :", "Payment rejected": "Envoi refusé", "No funds have moved.": "Aucun fonds n'a bougé.", "Sending…": "Envoi…", "pending": "en attente", "Partial history": "Historique partiel", "Your funds are not lost": "Vos fonds ne sont pas perdus", ": the balance is still correct. Close and reopen the wallet: it will request these blocks from the network again.": ": le solde reste juste. Fermez puis rouvrez le portefeuille\u00a0: il redemandera ces blocs au réseau.", "History unavailable": "Historique indisponible", "No address derived yet. The button above creates one.": "Aucune adresse pour l'instant. Le bouton ci-dessus en crée une.", "Nothing yet. Your first movements will appear here — receive Q21 from the Receive tab, or find a block from the Mine tab.": "Rien pour l'instant. Vos premiers mouvements apparaîtront ici — recevez du Q21 depuis l'onglet Recevoir, ou trouvez un bloc depuis l'onglet Miner.", "mining rewards: they belong to you, but cannot be used yet": "récompenses de minage : elles vous appartiennent, mais ne sont pas encore utilisables", "No block found yet. It is a lottery: the switch above buys attempts, and luck decides when.": "Aucun bloc trouvé pour l'instant. C'est une loterie : le bouton ci-dessus achète des tentatives, la chance décide du moment.", "Not enough blocks yet to measure anything. At least two are needed, spread out in time.": "Pas encore assez de blocs pour mesurer quoi que ce soit. Il en faut au moins deux, séparés dans le temps.", "The node has saved its state and stopped. You can close this tab; the black window will close by itself.": "Le nœud a écrit son état et s'est arrêté. Vous pouvez fermer cet onglet ; la fenêtre noire se referme d'elle-même.", "This link has already been used, or has expired. Start the wallet again to get a new one.": "Ce lien a déjà servi, ou a expiré. Relancez le portefeuille pour en obtenir un neuf.", "Could not reach the node: access token missing or rejected": "Impossible d'interroger le nœud : jeton d'accès manquant ou refusé", "Y": "O", "outgoing": "envoi", "incoming": "réception", "No movement of this type in the history searched.": "Aucun mouvement de ce type dans l'historique parcouru.", "Your address": "Votre adresse", "Which address should I give?": "Quelle adresse donner\u00a0?", "Copy the address": "Copier l'adresse", "See it in the explorer": "La voir dans l'explorateur", "Explorer": "Explorateur", "The “New address” button below creates one.": "Le bouton «\u00a0Nouvelle adresse\u00a0» ci-dessous en crée une.", "Show older movements": "Afficher les mouvements plus anciens", "INCOMPLETE history: the body of some blocks of the active chain could not be read, and what they contained does not appear here. This is not a loss of funds - the balance itself stays correct. Restart the node: it will request these blocks from the network again.": "Historique INCOMPLET\u00a0: le contenu de certains blocs de la chaîne active n'a pas pu être lu, et ce qu'ils contenaient n'apparaît pas ici. Ce n'est pas une perte de fonds\u00a0: le solde, lui, reste exact. Relancez le nœud\u00a0: il redemandera ces blocs au réseau.", "Full history: the address index covers the whole chain.": "Historique complet\u00a0: l'index d'adresses couvre toute la chaîne.", "Full history: the search went all the way back to genesis.": "Historique complet\u00a0: la recherche est remontée jusqu'au bloc de genèse.", "Partial history. This node has no index by address: the search stops at the height shown.": "Historique partiel. Ce nœud n'a pas d'index d'adresses\u00a0: la recherche s'arrête à la hauteur indiquée.", "Gather my small coins": "Regrouper mes petites pièces", "One transaction gathers up to a hundred of your smallest coins into a single one, paid to yourself. After the next block, send again; if the amount still needs too many coins, gather once more.": "Une transaction regroupe jusqu'à cent de vos plus petites pièces en une seule, payée à vous-même. Après le prochain bloc, renvoyez le paiement\u00a0; si le montant demande encore trop de pièces, regroupez une fois de plus.", "Gathering…": "Regroupement…", "Wait for the next block — about two minutes — then send your payment again.": "Attendez le prochain bloc — environ deux minutes — puis renvoyez votre paiement.", "The coins could not be gathered: ": "Les pièces n'ont pas pu être regroupées\u00a0: ", "Channels": "Canaux", "Payment channels": "Canaux de paiement", "Peer": "Pair", "Capacity": "Capacité", "Arriving": "En arrivée", "opening": "ouverture en cours", "waiting for confirmations": "en attente de confirmations", "open": "ouvert", "closing": "fermeture en cours", "funds returning after a delay": "fonds en retour après un délai", "closed: the peer cheated and lost its share": "fermé\u00a0: l'autre côté a triché et perdu sa part", "closed": "fermé", "payment settling": "paiement en cours", "not connected": "non connecté", "Pay": "Payer", "The wallet is shutting down: nothing new leaves it. Try again once it has restarted.": "Le portefeuille est en cours de fermeture\u00a0: plus rien de nouveau n'en sort. Réessayez une fois qu'il aura redémarré.", "Payment channels are not active on this network yet.": "Les canaux de paiement ne sont pas encore actifs sur ce réseau.", "This node does not run payment channels.": "Ce nœud ne fait pas fonctionner de canaux de paiement.", "A payment is already in flight in this channel. Wait a few seconds for it to settle, then pay again.": "Un paiement est déjà en cours dans ce canal. Attendez quelques secondes qu'il aboutisse, puis payez de nouveau.", "Your balance in this channel is too low for this amount.": "Votre solde dans ce canal est trop bas pour ce montant.", "Your available balance is too low for this channel and its funding fee.": "Votre solde disponible est trop bas pour ce canal et ses frais d'ouverture.", "This channel is reconnecting to its peer. Try again in a few seconds.": "Ce canal se reconnecte à l'autre portefeuille. Réessayez dans quelques secondes.", "This channel is not open: it can no longer carry payments.": "Ce canal n'est pas ouvert\u00a0: il ne peut plus transporter de paiements.", "The node already has as many channels in progress as it allows. Wait for one to open, or close one.": "Le nœud a déjà autant de canaux en cours qu'il en accepte. Attendez qu'un canal s'ouvre, ou fermez-en un.", "This channel no longer exists on the node.": "Ce canal n'existe plus sur le nœud.", "Could not reach the node. Is the wallet still running?": "Impossible de joindre le nœud. Le portefeuille tourne-t-il encore\u00a0?", "Payment channels are not active yet": "Les canaux de paiement ne sont pas encore actifs", "No activation block has been set for this network yet.": "Aucun bloc d'activation n'a encore été fixé pour ce réseau.", "Nothing to do until then: this tab offers channels by itself once they are active.": "Rien à faire d'ici là\u00a0: cet onglet proposera les canaux de lui-même dès qu'ils seront actifs.", "If the peer disappears, your funds stay recoverable: closing without it returns them after a delay.": "Si l'autre personne disparaît, vos fonds restent récupérables\u00a0: une fermeture sans elle vous les rend après un délai.", "Channels unavailable": "Canaux indisponibles", "Channel not prepared": "Canal non préparé", "Invalid capacity. Expected a number in Q21, with at most eight decimal places.": "Capacité illisible. Attendu\u00a0: un nombre en Q21, huit décimales au maximum.", "The capacity must be greater than zero.": "La capacité doit être strictement positive.", "Funding fee, on the chain": "Frais d'ouverture, sur la chaîne", "Locked in the channel": "Bloqué dans le canal", "Opening…": "Ouverture…", "✓ Opening requested": "✓ Ouverture demandée", "Channel not opened": "Canal non ouvert", "Close without the peer…": "Fermer sans l'autre…", "A channel payment is final": "Un paiement dans un canal est définitif", "It reaches the peer at once, with no fee, and cannot be taken back once settled. Re-read the amount: it is the only check you have left.": "Il arrive aussitôt chez l'autre personne, sans frais, et ne peut plus être repris. Relisez bien le montant.", "Left in the channel": "Reste dans le canal", "Pay now": "Payer définitivement", "Closing fee": "Frais de fermeture", "Your balance in the channel": "Votre solde dans le canal", "Close the channel": "Fermer le canal", "Closing ends the channel": "Fermer met fin au canal", "Both balances go back to the chain in one transaction agreed with the peer. Your share joins your available balance once a block confirms it, about two minutes later: a closing agreed with the peer has no delay.": "Les deux soldes reviennent sur la chaîne en une transaction convenue ensemble. Votre part rejoint votre solde disponible au prochain bloc, environ deux minutes plus tard\u00a0: une fermeture d'un commun accord n'a pas de délai.", "Close now": "Fermer maintenant", "Close without the peer": "Fermer sans l'autre", "Use this only if the peer is gone": "À n'utiliser que si l'autre portefeuille a disparu", "Your node puts the latest state of the channel on the chain by itself. The peer's share goes back to it; yours comes back once the delay has passed.": "Votre portefeuille publie seul le dernier état du canal sur la chaîne. La part de l'autre lui revient\u00a0; la vôtre revient une fois le délai écoulé.", "Paying…": "Paiement…", "✓ Payment settled": "✓ Paiement réglé", "It reached the peer at once, and can no longer be undone.": "Il est arrivé aussitôt chez l'autre personne, et ne peut plus être annulé.", "Payment pending": "Paiement en attente", "The peer went offline during the payment. It completes on its own when the peer reconnects.": "L'autre portefeuille s'est déconnecté pendant le paiement. Le paiement aboutira tout seul quand il se reconnectera.", "The peer has not confirmed it yet. It completes on its own, even after a reconnection: the balances above show it once it does.": "L'autre portefeuille ne l'a pas encore confirmé. Il aboutira tout seul, même après une reconnexion\u00a0: les soldes ci-dessus le montreront alors.", "Closing…": "Fermeture…", "The peer went offline during the closing. It completes on its own when the peer reconnects.": "L'autre portefeuille s'est déconnecté pendant la fermeture. Elle aboutira toute seule quand il se reconnectera.", "✓ Closing requested": "✓ Fermeture demandée", "Payment not made": "Paiement non effectué", "Channel not closed": "Canal non fermé", "Channel": "Canal", "Not a verified contact": "Contact non vérifié", "Contacts": "Contacts", "Your name for this contact": "Votre nom pour ce contact", "Found by": "Trouvé par", "Their registered name": "Son nom enregistré", "Their identity address": "Son adresse d'identité", "Add": "Ajouter", "My identity": "Mon identité", "Check": "Vérifier", "closed · funds returned": "fermé · fonds rendus", "✓ verified": "✓ vérifié", "not verified": "non vérifié", "connected": "connecté", "Verify": "Vérifier", "Connect": "Connecter", "Confirm the removal": "Confirmer la suppression", "Contact": "Contact", "Contact not added": "Contact non ajouté", "✓ Contact added": "✓ Contact ajouté", "Verify it with words read aloud before paying it: until then, nothing proves who holds this identity.": "Vérifiez-le avec des mots lus à voix haute avant de le payer\u00a0: d'ici là, rien ne prouve qui détient cette identité.", "Four words are enough between people who know each other's voice; take six for a large amount or someone you have never heard.": "Quatre mots suffisent entre personnes qui connaissent la voix l'une de l'autre\u00a0; prenez-en six pour un gros montant ou quelqu'un que vous n'avez jamais entendu.", "4 words": "4 mots", "6 words": "6 mots", "✓ Connected": "✓ Connecté", "Calling this contact…": "Appel de ce contact…", "Looking for this contact…": "Recherche de ce contact…", "Verification started": "Vérification lancée", "registered": "enregistré", "Name not checked": "Nom non vérifié", "Enter the name you want.": "Saisissez le nom souhaité.", "Names are not open yet": "Les noms ne sont pas encore ouverts", "No opening block has been set for this network yet.": "Aucun bloc d'ouverture n'a encore été fixé pour ce réseau.", "Name taken": "Nom déjà pris", "This name is already taken.": "Ce nom est déjà pris.", "Name too close to another": "Nom trop proche d'un autre", "It could be mistaken for a name already registered:": "Il pourrait être confondu avec un nom déjà enregistré\u00a0:", "The price is destroyed": "Le prix est détruit", "Registering takes two transactions, confirmed in the next blocks.": "L'enregistrement prend deux transactions, confirmées dans les prochains blocs.", "Name to register": "Nom à enregistrer", "Price, destroyed": "Prix, détruit", "Network fee": "Frais de réseau", "Register for good": "Enregistrer définitivement", "✓ Registration sent": "✓ Enregistrement envoyé", "The name shows as registered once a block confirms it, usually within a few minutes.": "Le nom apparaît comme enregistré dès qu'un bloc le confirme, en général en quelques minutes.", "With": "Avec", "The words did not match": "Les mots ne correspondaient pas", "Do not pay this peer: someone may stand between the two of you. No other verification is accepted on this connection until it reconnects.": "Ne payez pas ce portefeuille\u00a0: quelqu'un se trouve peut-être entre vous deux. Aucune autre vérification n'est acceptée sur cette connexion avant qu'elle se reconnecte.", "Hide": "Masquer", "waiting": "en attente", "Verification under way": "Vérification en cours", "The two wallets are drawing the words together. They appear here within a few seconds.": "Les deux portefeuilles tirent les mots ensemble. Ils apparaissent ici d'ici quelques secondes.", "Read these words aloud": "Lisez ces mots à voix haute", "Both screens must show the same words, in the same order, in the same language. Read them to each other by phone or face to face.": "Les deux écrans doivent afficher les mêmes mots, dans le même ordre, dans la même langue. Lisez-les-vous l'un à l'autre, par téléphone ou en face à face.", "The words differ": "Les mots diffèrent", "The words match": "Les mots correspondent", "Not saved": "Non enregistré", "Give this contact a name: the one you will see.": "Donnez un nom à ce contact\u00a0: celui que vous verrez.", "✓ Contact verified": "✓ Contact vérifié", "Payments to this contact no longer ask for the extra tick.": "Les paiements à ce contact ne demandent plus la case supplémentaire.", "This name is too close to a name already registered: it could be mistaken for it.": "Ce nom est trop proche d'un nom déjà enregistré\u00a0: on pourrait les confondre.", "This wallet already holds three names, the most allowed.": "Ce portefeuille détient déjà trois noms, le maximum autorisé.", "Names are not open on this network yet.": "Les noms ne sont pas encore ouverts sur ce réseau.", "Not a valid name: 3 to 30 characters, lowercase letters, digits and hyphens, the hyphen neither first nor last.": "Nom invalide\u00a0: 3 à 30 caractères, lettres minuscules, chiffres et tirets, le tiret ni en premier ni en dernier.", "No one has registered this name.": "Personne n'a enregistré ce nom.", "This is your own wallet.": "C'est votre propre portefeuille.", "This contact is not connected. Connect it first.": "Ce contact n'est pas connecté. Connectez-le d'abord.", "This contact runs an older version, which cannot verify contacts.": "Ce contact utilise une version plus ancienne, qui ne sait pas vérifier les contacts.", "None of your peers knows where this contact listens yet. Try again in a minute.": "Personne sur le réseau ne sait encore où joindre ce contact. Réessayez dans une minute.", "A verification is already under way with this contact.": "Une vérification est déjà en cours avec ce contact.", "Your available balance is too low for the price and its fee.": "Votre solde disponible est trop faible pour le prix et ses frais.", "The name they registered on the chain. The contact is pinned to the key that owns it, for good.": "Le nom qu'il a enregistré sur la chaîne. Le contact est lié pour toujours à la clé qui le détient.", "A peer connected right now, by the key its session proved.": "Un portefeuille connecté en ce moment, reconnu par sa clé.", "No connected peer to add: every connected peer is already a contact, or none is connected.": "Aucun portefeuille connecté à ajouter\u00a0: tous sont déjà dans vos contacts, ou aucun n'est connecté.", "The identity address they gave you, starting with the network's prefix.": "L'adresse d'identité qu'il vous a donnée, qui commence par le préfixe du réseau.", "Enter the name they registered.": "Saisissez le nom qu'il a enregistré.", "Choose a connected peer.": "Choisissez un portefeuille connecté.", "Enter their identity address.": "Saisissez son adresse d'identité.", "Contact not removed": "Contact non retiré", "Contact not connected": "Contact non connecté", "Verification not started": "Vérification non lancée", "Registering…": "Enregistrement…", "Name not registered": "Nom non enregistré", "a peer": "un portefeuille", "via Tor": "via Tor", "No peer connected: this node cannot know whether it is up to date.": "Aucun ordinateur du réseau connecté\u00a0: ce portefeuille ne peut pas savoir s'il est à jour.", "Up to date with the known peers.": "À jour avec le réseau.", "Synchronization in progress. The balances shown are incomplete.": "Synchronisation en cours. Les soldes affichés sont incomplets.", "name registration": "enregistrement de nom", "to my identity address": "vers mon adresse d'identité", "Funds on your identity address": "Des fonds sur votre adresse d'identité", "On the identity address": "Sur l'adresse d'identité", "They do not count in your balance. The next name you register uses them first; or bring them back now, less a network fee.": "Ils ne comptent pas dans votre solde. Le prochain nom que vous enregistrez les utilise en premier\u00a0; ou rapatriez-les maintenant, moins des frais de réseau.", "Bring them back to my balance": "Les rapatrier dans mon solde", "✓ On its way back": "✓ En cours de rapatriement", "It joins your balance once a block confirms it.": "Ils rejoignent votre solde dès qu'un bloc le confirme.", "Not brought back": "Non rapatrié", "Nothing is left on your identity address.": "Il ne reste rien sur votre adresse d'identité.", "What is left on your identity address is smaller than the fee to bring it back.": "Ce qui reste sur votre adresse d'identité est inférieur aux frais pour le rapatrier.", "Find someone by their name": "Trouvez quelqu'un par son nom", "Check together with words read aloud": "Vérifiez ensemble avec des mots lus à voix haute", "Pay in a second": "Payez en une seconde", "Search": "Chercher", "their name": "son nom", "Amount to set aside (Q21)": "Montant à réserver, en Q21", "You can send": "Vous pouvez envoyer", "They can send": "Il peut vous envoyer", "Set aside": "Mis de côté", "Archives": "Archives", "State": "État", "My name": "Mon nom", "Other ways to add someone": "Autres façons d'ajouter quelqu'un", "Check with words": "Vérifier avec des mots", "Type the name they gave you.": "Tapez le nom qu'on vous a donné.", "Being registered": "En cours d'enregistrement", "This name is being registered right now. Try again in a few minutes.": "Ce nom est en train d'être enregistré. Réessayez dans quelques minutes.", "Not found": "Introuvable", "No one has registered this name. Check the spelling with them.": "Personne n'a enregistré ce nom. Vérifiez l'orthographe avec la personne.", "Registered on the chain": "Enregistré sur la chaîne", "This is your own name.": "C'est votre propre nom.", "Add to my contacts": "Ajouter à mes contacts", "Next: connect, then make sure it is really them with words read aloud.": "Ensuite\u00a0: connectez-vous, puis assurez-vous que c'est bien lui avec des mots lus à voix haute.", "The words appear on both screens within a few seconds, in a box that stays in view.": "Les mots s'affichent sur les deux écrans en quelques secondes, dans un cadre qui reste visible.", "My identity address": "Mon adresse d'identité", "The long form of your names, for those who add you without them. It is not an address to pay: funds sent to it do not show in your balance.": "La forme longue de vos noms, pour qui vous ajoute sans eux. Ce n'est pas une adresse de paiement\u00a0: les fonds qui y sont envoyés n'apparaissent pas dans votre solde.", "Change, in grey": "La monnaie, en gris", "A payment almost never spends a coin of the exact size: the wallet spends a bigger one, and the difference comes back to it as change, like a bill handed back. On a payment, the grey amount under Received is that change: your own money coming back, not money received. Sent is what actually left the wallet, fee included.": "Un paiement ne dépense presque jamais une pièce de la taille exacte\u00a0: le portefeuille en dépense une plus grosse, et la différence lui revient en monnaie, comme un billet qu'on vous rend. Sur un paiement, le montant gris sous Reçu est cette monnaie\u00a0: votre propre argent qui revient, pas un gain. Envoyé, c'est ce qui a vraiment quitté le portefeuille, frais compris.", "change back": "monnaie rendue", "Later": "Plus tard", "Private channel": "Canal privé", "Pay the people close to you in a second, almost without fees.": "Payez vos proches en une seconde, presque sans frais.", "My names": "Mes noms", "Your name": "Votre nom", "Funds set aside for this channel": "Fonds mis de côté pour ce canal", "Open the channel": "Ouvrir le canal", "All my channels": "Tous mes canaux", "Every channel in use, also with peers who are not in your contacts.": "Tous les canaux en cours, y compris avec des portefeuilles qui ne sont pas dans vos contacts.", "Month": "Mois", "Year": "Année", "Closed on": "Fermé le", "Put in": "Placé", "Paid or received": "Payé ou reçu", "Came back": "Revenu", "Closed channels, kept for good. Their funds are back in your balance; each close also shows in the Activity.": "Les canaux fermés, conservés pour toujours. Leurs fonds sont revenus dans votre solde ; chaque fermeture figure aussi dans l'Activité.", "What is a private channel?": "Qu'est-ce qu'un canal privé ?", "Opening fee": "Frais d'ouverture", "Ready after": "Prêt après", "This copy of the wallet is older than the channel": "Cette copie du portefeuille est plus ancienne que le canal", "It was probably restored from an older backup. Nothing can be paid or closed from it: that would risk your funds.": "Elle a sans doute été restaurée depuis une sauvegarde plus ancienne. Rien ne peut être payé ni fermé depuis cette copie : cela mettrait vos fonds en danger.", "Reconnecting with the other side: payments resume in a few seconds.": "Reconnexion avec l'autre côté : les paiements reprennent dans quelques secondes.", "They can send you": "Peut vous envoyer", "In the channel": "Placé dans le canal", "If the closing was interrupted by a lost connection, this finishes it.": "Si la fermeture a été interrompue par une connexion perdue, ceci la termine.", "Then it moves to the Archives, below.": "Ensuite, il passe dans les Archives, plus bas.", "This contact cannot be reached right now: their wallet must be open.": "Ce contact n'est pas joignable pour l'instant : son portefeuille doit être ouvert.", "Is it really them? Call them, or meet them: both screens show the same words. Read them to each other, then say whether they match.": "Est-ce bien cette personne ? Appelez-la, ou retrouvez-la : les deux écrans affichent les mêmes mots. Lisez-les-vous, puis dites s'ils sont identiques.", "Never compare them by a message sent from this computer. Four words are enough between people who know each other's voice; take six for a large amount or someone you have never heard.": "Ne les comparez jamais par un message envoyé depuis cet ordinateur. Quatre mots suffisent entre personnes qui connaissent la voix l'une de l'autre ; prenez-en six pour un gros montant ou quelqu'un que vous n'avez jamais entendu.", "The connection with this contact is not ready for a channel yet. Try again in a few seconds.": "La connexion avec ce contact n'est pas encore prête pour un canal. Réessayez dans quelques secondes.", "How much to set aside? It is the most you can send them; what you do not send comes back to you when the channel closes.": "Combien mettre de côté ? C'est le maximum que vous pourrez lui envoyer ; ce que vous n'envoyez pas vous revient à la fermeture du canal.", "Choose a contact, or find someone by their name: a channel opens with a person you have checked.": "Choisissez un contact, ou trouvez quelqu'un par son nom : un canal s'ouvre avec une personne que vous avez vérifiée.", "Remove this contact": "Retirer ce contact", "In this channel": "Dans ce canal", "No payment yet.": "Aucun paiement pour l'instant.", "you paid": "vous avez payé", "you received": "vous avez reçu", "All months": "Tous les mois", "All years": "Toutes les années", "No channel closed in this period.": "Aucun canal fermé sur cette période.", "No closed channel yet.": "Aucun canal fermé pour l'instant.", "To": "À", "Closing fee, high so that it gets through": "Frais de fermeture, élevés pour qu'elle passe", "paid by the side that opened the channel": "payés par le côté qui a ouvert le canal", "A closing agreed with the peer is faster and costs less: if it may come back, wait for it.": "Une fermeture d'un commun accord est plus rapide et coûte moins\u00a0: si l'autre peut revenir, attendez-le.", "to verify": "à vérifier", "no channel": "pas de canal", "No contact yet. Find someone by their name, then check with them that it is really them.": "Aucun contact pour l'instant. Trouvez quelqu'un par son nom, puis vérifiez avec lui que c'est bien lui.", "Already in your contacts.": "Déjà dans vos contacts.", "+ Create my name": "+ Créer mon nom", "+ Another name": "+ Un autre nom", "Bring them back to my balance…": "Les ramener dans mon solde…", "Back to your balance": "Retour dans votre solde", "Bring them back": "Les ramener", "This copy of the wallet is older than the channel: nothing can be paid or closed from it. The other side closes the channel, and your share comes back by itself.": "Cette copie du portefeuille est plus ancienne que le canal : rien ne peut être payé ni fermé depuis elle. L'autre côté ferme le canal, et votre part revient d'elle-même.", "The network fee rose since you confirmed it: nothing was sent. Check the new fee, then confirm again.": "Les frais de réseau ont augmenté depuis votre confirmation : rien n'a été envoyé. Vérifiez les nouveaux frais, puis confirmez à nouveau.", "Closed without the other side: your share comes back after the safety delay. Nothing to do.": "Fermé sans l'autre côté : votre part revient après le délai de sécurité. Rien à faire.", "The other side broadcast an old state of the channel: the whole channel comes back to you once this is confirmed.": "L'autre côté a diffusé un ancien état du canal : la totalité du canal vous revient une fois ceci confirmé.", "The channel is closing. Your share comes back to your balance by itself: nothing to do.": "Le canal se ferme. Votre part revient d'elle-même dans votre solde : rien à faire.", "Closing in progress": "Fermeture en cours", "Open a private channel": "Ouvrir un canal privé", "Open this wallet regularly while the channel is open: it checks that the other side plays fair.": "Ouvrez ce portefeuille régulièrement tant que le canal est ouvert : il vérifie que l'autre côté joue franc jeu.", "This copy of the wallet is older than the channel: nothing can be paid from it.": "Cette copie du portefeuille est plus ancienne que le canal : rien ne peut être payé depuis elle.", "Your node has put the latest state on the chain. This panel shows the closing until your share is back in your wallet.": "Votre nœud a mis le dernier état sur la chaîne. Ce panneau suit la fermeture jusqu'à ce que votre part soit revenue dans votre portefeuille.", "The peer has the closing to sign. The closing transaction then waits for a block, and this panel follows it until the funds are back.": "L'autre portefeuille doit signer la fermeture. La transaction attend ensuite un bloc, et ce panneau la suit jusqu'au retour des fonds.", "The people close to you find you by typing one of these names.": "Vos proches vous trouvent en tapant l'un de ces noms.", "Choose your name: it is what the people close to you will type to find you. It is yours for life.": "Choisissez votre nom : c'est lui que vos proches taperont pour vous trouver. Il est à vous pour toujours.", "This computer's clock seems late": "L'horloge de cet ordinateur semble en retard", "Several peers sent blocks dated in this computer's future, and they were refused. A clock running late cuts the wallet off from the network. Set this computer to the right time (automatic time), then restart the wallet.": "Plusieurs ordinateurs du réseau ont envoyé des blocs datés dans le futur de cet ordinateur, et ils ont été refusés. Une horloge en retard coupe le portefeuille du réseau. Mettez cet ordinateur à l'heure (heure automatique), puis relancez le portefeuille.", "Type the code from your sheet.": "Tapez le code de votre feuille.", "Not checked": "Non vérifié", "Coins gathered": "Pièces regroupées", "Back to you, in one coin": "Vous revient, en une seule pièce", "Gather them": "Les regrouper", "When the other side reconnects, or when its holder closes it, the channel closes with its latest balances, and your share comes back to your balance by itself. Leave this wallet open until then.": "Quand l'autre côté se reconnecte, ou quand son détenteur le ferme, le canal se ferme avec ses derniers soldes, et votre part revient d'elle-même dans votre solde. Laissez ce portefeuille ouvert jusque-là.", "The other side seems to run an older copy of this channel": "L'autre côté semble utiliser une copie plus ancienne de ce canal", "older copy": "copie plus ancienne", "The other side is not reachable right now": "L'autre côté n'est pas joignable pour l'instant", "Its wallet must be open and connected: a computer asleep or closed drops the connection. Your funds stay in the channel, safe; you pay as soon as it is back.": "Son portefeuille doit être ouvert et connecté : un ordinateur en veille ou fermé coupe la connexion. Vos fonds restent dans le canal, en sécurité ; vous payez dès qu'il revient.", "Connect again": "Se reconnecter", "The other side is not reachable right now: its wallet must be open and connected. Nothing was sent; pay again once it is back.": "L'autre côté n'est pas joignable pour l'instant : son portefeuille doit être ouvert et connecté. Rien n'est parti ; payez de nouveau dès qu'il revient.", "Coins are being added to this channel: payments and closes resume once the addition is buried in the chain, a few blocks.": "Des Q21 sont en cours d'ajout dans ce canal : les paiements et la fermeture reprennent dès que l'ajout est enfoui dans la chaîne, quelques blocs.", "The other side's wallet cannot take an addition yet: it needs version 0.5.5 or later.": "Le portefeuille de l'autre côté ne peut pas encore recevoir d'ajout : il lui faut la version 0.5.5 ou plus récente.", "The other side made a payment at the same moment, which went first. Nothing was added: add again.": "L'autre côté a payé au même moment, et son paiement est passé d'abord. Rien n'a été ajouté : recommencez l'ajout.", "A payment is still settling in this channel. Try again in a few seconds.": "Un paiement est encore en cours dans ce canal. Réessayez dans quelques secondes.", "adding Q21": "ajout de Q21 en cours", "Your last addition crossed a payment from the other side and was not made. You can add again.": "Votre dernier ajout a croisé un paiement de l'autre côté et n'a pas été fait. Vous pouvez recommencer.", "Add Q21": "Ajouter des Q21", "Adding Q21 to the channel": "Ajout de Q21 dans le canal", "The other side is adding Q21 to the channel": "L'autre côté ajoute des Q21 dans le canal", "Waiting for the other side to sign it.": "En attente de la signature de l'autre côté.", "Signed by both sides. Waiting for a block to include it.": "Signé des deux côtés. En attente d'un bloc qui l'inclue.", "Payments in this channel pause until it is buried in the chain, then resume by themselves. Nothing to do.": "Les paiements de ce canal sont en pause jusqu'à ce qu'il soit enfoui dans la chaîne, puis reprennent d'eux-mêmes. Rien à faire.", "you added to the channel": "vous avez ajouté au canal", "the other side added to the channel": "l'autre côté a ajouté au canal", "Add Q21 to this channel": "Ajouter des Q21 dans ce canal", "Amount to add (Q21)": "Montant à ajouter (Q21)", "It comes from your available balance. Once the addition is buried in the chain, a few blocks, you can send that much more in this channel; payments pause until then.": "Il est pris sur votre solde disponible. Une fois l'ajout enfoui dans la chaîne, quelques blocs, vous pouvez envoyer d'autant plus dans ce canal ; d'ici là, les paiements sont en pause.", "Addition not prepared": "Ajout non préparé", "This copy of the wallet is older than the channel: nothing can be added from it.": "Cette copie du portefeuille est plus ancienne que le canal : rien ne peut y être ajouté depuis elle.", "Coins are being added to this channel already. Wait until the addition is buried.": "Des Q21 sont déjà en cours d'ajout dans ce canal. Attendez que l'ajout soit enfoui.", "Your available balance is too low for this amount and the fee.": "Votre solde disponible est trop bas pour ce montant et les frais.", "Confirm the addition": "Confirmer l'ajout", "An addition goes through the chain": "Un ajout passe par la chaîne", "Its coins leave your available balance now. Payments in this channel pause until it is buried in the chain, a few blocks; the channel stays the same, with the same person.": "Ses Q21 quittent votre solde disponible dès maintenant. Les paiements de ce canal sont en pause jusqu'à ce qu'il soit enfoui dans la chaîne, quelques blocs ; le canal reste le même, avec la même personne.", "Amount added": "Montant ajouté", "Fee, on the chain": "Frais, sur la chaîne", "In the channel afterwards": "Dans le canal ensuite", "You can send afterwards": "Vous pourrez envoyer ensuite", "Add now": "Ajouter maintenant", "Adding…": "Ajout…", "✓ Addition under way": "✓ Ajout en cours", "Both sides signed it; it now waits for the chain. This panel follows it until payments resume.": "Les deux côtés l'ont signé ; il attend maintenant la chaîne. Ce panneau le suit jusqu'à la reprise des paiements.", "✓ Addition sent": "✓ Ajout envoyé", "The other side has not signed it yet: it completes on its own when it does.": "L'autre côté ne l'a pas encore signé : il se termine tout seul quand il le fera.", "Nothing added": "Rien n'a été ajouté", "Kept to close it alone, comes back to you": "Gardé pour pouvoir fermer seul, il vous revient", "You can send in it": "Vous pourrez y envoyer", "The side that opened the channel keeps a tiny amount in it to be able to close it alone: send a little less.": "Le côté qui a ouvert le canal y garde une toute petite somme pour pouvoir le fermer seul : envoyez un peu moins.", "Number of tries your computer made to find a block": "Nombre d'essais faits par votre ordinateur pour trouver un bloc", "Last block": "Dernier bloc", "Mining memory": "Mémoire du minage", "Memory that mining uses; it grows a little about every 2 months": "Mémoire que le minage utilise\u00a0; elle augmente un peu tous les 2 mois environ", "Catching up with the network": "Rattrapage du réseau en cours", "just now": "à l'instant", "since launch": "depuis le lancement", "Tor is off": "Tor est éteint", "Other computers on the network see your internet address. Turn Tor on to stay anonymous.": "Les autres ordinateurs du réseau voient votre adresse internet. Allumez Tor pour rester anonyme.", "You are anonymous with Tor": "Vous êtes anonyme grâce à Tor", "Your connection goes through Tor: no one can see your internet address or know where you are.": "Votre connexion passe par Tor\u00a0: personne ne peut voir votre adresse internet ni savoir où vous êtes.", "Tor is already included in the wallet: nothing to install, it starts by itself.": "Tor est déjà inclus dans le portefeuille\u00a0: rien à installer, il démarre tout seul.", "On this computer, the wallet uses the Tor already installed: the Tor service, or Tor Browser left open.": "Sur cet ordinateur, le portefeuille utilise le Tor déjà installé\u00a0: le service Tor, ou Tor Browser laissé ouvert.", "The change applies the next time the wallet starts.": "Le changement s'applique au prochain lancement.", "You use the network": "Vous utilisez le réseau", "Your wallet connects to others to work. That is all it needs.": "Votre portefeuille se connecte aux autres pour fonctionner. C'est suffisant pour tout faire.", "A node is a computer that welcomes the others. The more there are, the stronger and more independent Q21 is.": "Un nœud, c'est un ordinateur qui accueille les autres. Plus il y en a, plus Q21 est solide et indépendant.", "Your internet address will be visible: turn Tor on just above to hide it.": "Votre adresse internet sera visible\u00a0: allumez Tor juste au-dessus pour la cacher.", "With Tor, no one knows where you are. The change applies the next time the wallet starts.": "Avec Tor, personne ne sait où vous êtes. Le changement s'applique au prochain lancement.", "You are a hidden node": "Vous êtes un nœud caché", "You are a node": "Vous êtes un nœud", "Others can also connect to you: you make the network stronger while staying anonymous. Thank you!": "Les autres peuvent aussi se connecter à vous\u00a0: vous renforcez le réseau tout en restant anonyme. Merci\u00a0!", "Others can also connect to you: you make the network stronger. Thank you!": "Les autres peuvent aussi se connecter à vous\u00a0: vous renforcez le réseau. Merci\u00a0!", "Become a node": "Devenir un nœud", "Stop being a node": "Ne plus être un nœud", "Your wallet will be a node the next time it starts.": "Votre portefeuille sera un nœud au prochain lancement.", "Your wallet will stop being a node the next time it starts.": "Votre portefeuille ne sera plus un nœud au prochain lancement.", "Your blocks leave from your internet address. Turn Tor on to mine discreetly.": "Vos blocs partent de votre adresse internet. Allumez Tor pour miner en toute discrétion.", "Connected to 1 node through Tor": "Connecté à 1 nœud via Tor", "With this code, you get your whole wallet back — addresses and funds — on any computer: Windows, Mac, Linux or Raspberry Pi. Just choose “I already have a backup code”.": "Avec ce code, vous retrouvez tout votre portefeuille, adresses et fonds, sur n'importe quel ordinateur\u00a0: Windows, Mac, Linux ou Raspberry Pi. Choisissez simplement «\u00a0I already have a backup code\u00a0» (J'ai déjà un code de sauvegarde).", "If a private channel was open, your share comes back to your balance when the other person closes it. They close at the state they choose: a restored wallet can no longer contest an older one.": "Si un canal privé était ouvert, votre part revient dans votre solde quand l'autre personne le ferme. Elle le ferme sur l'état de son choix\u00a0: un portefeuille restauré ne peut plus en contester un plus ancien.", "Never take a photo of this code and never save it online: anyone who reads it can take your funds. Do not confuse it with your": "Ne prenez jamais ce code en photo et ne l'enregistrez pas en ligne\u00a0: quiconque le lit peut prendre vos fonds. Ne le confondez pas avec votre", ", which only protects the wallet on this computer.": ", qui protège seulement le portefeuille sur cet ordinateur.", "Test my backup code": "Tester mon code de sauvegarde", "The code stays on your computer and is never saved.": "Le code reste sur votre ordinateur et n'est jamais enregistré.", "Code from your sheet": "Code de votre feuille", "Test my code": "Tester mon code", "✓ Your sheet is good!": "✓ Votre feuille est bonne\u00a0!", "It gets this wallet back. Keep it somewhere safe, away from the computer.": "Elle permet de retrouver ce portefeuille. Rangez-la en lieu sûr, loin de l'ordinateur.", "Why Q21 resists quantum computers": "Pourquoi Q21 résiste aux ordinateurs quantiques", "Give this address to the person who wants to send you Q21. It is a bit like your bank details.": "Donnez cette adresse à la personne qui veut vous envoyer des Q21. C'est un peu votre RIB.", "The one above. Your older addresses stay valid forever: nothing gets lost.": "Celle du dessus. Vos anciennes adresses restent valables pour toujours\u00a0: rien ne se perd.", "Tip: create a new address for each person. It is free, and no one can link your payments together.": "Astuce\u00a0: créez une nouvelle adresse pour chaque personne. C'est gratuit, et personne ne peut relier vos paiements entre eux.", "All your addresses come from your backup code: it is enough to get them all back. Your balance is their total. Mining creates one per block found: they are tidied away below.": "Toutes vos adresses viennent de votre code de sauvegarde\u00a0: il suffit à les retrouver toutes. Votre solde, c'est leur total. Le minage en crée une par bloc trouvé\u00a0: elles sont rangées plus bas.", "Search your addresses": "Rechercher une de vos adresses", "A typo? The wallet spots it and blocks the payment.": "Une faute de frappe\u00a0? Le portefeuille la repère et bloque l'envoi.", "Up to 8 digits after the decimal point.": "Jusqu'à 8 chiffres après la virgule.", "Pay several people in one payment, and pay the fee only once.": "Payez plusieurs personnes en un seul envoi, et ne payez les frais qu'une fois.", "Network fee (Q21)": "Frais du réseau (Q21)", "Calculated automatically. You can change it.": "Calculés automatiquement. Vous pouvez les modifier.", "Fee setting (advanced)": "Réglage des frais (avancé)", "Leave 2. If the payment is refused for “fee too low”, put 3 or 4, then Recalculate the fee.": "Laissez 2. Si l'envoi est refusé pour «\u00a0frais trop bas\u00a0», mettez 3 ou 4, puis Recalculer les frais.", "Recalculate the fee": "Recalculer les frais", "Read the address carefully: no one will be able to undo a mistake.": "Relisez bien l'adresse\u00a0: personne ne pourra annuler une erreur.", "✓ Payment sent!": "✓ Paiement envoyé\u00a0!", "It will be confirmed in about 2 minutes, at the next block. You will see it in Activity.": "Il sera confirmé dans 2 minutes environ, au prochain bloc. Vous allez le voir dans Activité.", "The fee had to rise slightly: what would come back to you as change is too small to keep. Raise the fee to the amount shown, or change the amount slightly.": "Les frais doivent augmenter un peu\u00a0: la monnaie qui vous reviendrait est trop petite pour être gardée. Montez les frais au montant indiqué, ou changez légèrement le montant.", "This address belongs to another network: nothing can be sent to it from here.": "Cette adresse appartient à un autre réseau\u00a0: rien ne peut lui être envoyé d'ici.", "Invalid address: a character is probably mistyped.": "Adresse invalide\u00a0: un caractère est sans doute mal recopié.", "Your balance is too low for this amount and the fee.": "Solde insuffisant pour ce montant et les frais.", "A previous payment is not confirmed yet. Wait for the next block (about 2 minutes), then try again.": "Un envoi précédent n'est pas encore confirmé. Attendez le prochain bloc (2 minutes environ), puis réessayez.", "This amount needs too many small coins at once. Gather your small coins with the button below, then send again.": "Ce montant demande trop de petites pièces à la fois. Rassemblez vos petites pièces avec le bouton ci-dessous, puis renvoyez.", "The minimum amount is 0.0001 Q21.": "Le montant minimum est de 0,0001 Q21.", "The fee is too low. In “Fee setting (advanced)”, put 3 or 4, then Recalculate the fee.": "Les frais sont trop bas. Dans «\u00a0Réglage des frais (avancé)\u00a0», mettez 3 ou 4, puis Recalculer les frais.", "No one receives it, not even a miner: it leaves the supply for good. The name is then yours for life, tied to this wallet's backup code. No one can take it from you, nor register a name that looks like it.": "Personne ne le reçoit, pas même un mineur\u00a0: il quitte la masse monétaire pour toujours. Le nom est alors à vous à vie, lié au code de sauvegarde de ce portefeuille. Personne ne peut vous le prendre, ni enregistrer un nom qui lui ressemble.", "This wallet has no identity yet: it needs a backup code and the post-quantum signer.": "Ce portefeuille n'a pas encore d'identité\u00a0: il lui faut un code de sauvegarde et le signataire post-quantique.", "3 to 30 characters: lowercase letters, digits and hyphens. This name is yours forever, tied to your backup code. 3 names at most.": "3 à 30 caractères\u00a0: lettres minuscules, chiffres et tirets. Ce nom est à vous pour toujours, lié à votre code de sauvegarde. 3 noms maximum.", "My verified contacts": "Mes contacts vérifiés", "A wallet connected right now": "Un portefeuille connecté en ce moment", "This amount is set aside for this channel. You pay this person with it, and what remains comes back to your balance when the channel closes.": "Ce montant est réservé à ce canal. Vous payez cette personne avec, et ce qui reste revient dans votre solde à la fermeture.", "Nothing proves who is behind it. Check together first with the words read aloud.": "Rien ne prouve qui est derrière. Vérifiez d'abord ensemble avec les mots lus à voix haute.", "I know who it is": "Je sais qui c'est", "“Arriving” is a payment you received: it becomes final in about a second.": "«\u00a0En cours d'arrivée\u00a0»\u00a0: un paiement reçu, définitif en une seconde environ.", "You set an amount aside for one person. Then you pay each other instantly and almost for free. When it closes, each one gets their share back.": "Vous mettez une somme de côté pour une personne. Ensuite, vous vous payez l'un l'autre instantanément et presque gratuitement. À la fermeture, chacun récupère sa part.", "Amount too high: send at most what “You can send” shows.": "Montant trop élevé\u00a0: envoyez au maximum ce qui est indiqué dans «\u00a0Vous pouvez envoyer\u00a0».", "Only recent movements are shown. Older ones are not lost: they are in your balance.": "Seuls les mouvements récents sont affichés. Les plus anciens ne sont pas perdus\u00a0: ils sont bien dans votre solde.", "Confirmations: the number of blocks added since the payment. From 1, it is confirmed.": "Confirmations\u00a0: nombre de blocs ajoutés depuis votre paiement. Dès 1, il est validé.", "My contacts": "Mes contacts", "Choose a contact and the address fills in by itself.": "Choisissez un contact\u00a0: l'adresse se remplit toute seule.", "Choose a contact…": "Choisir un contact…", "Save the addresses you send to under a name: Mum, Dad, an exchange… Each address is checked before it is saved.": "Enregistrez les adresses auxquelles vous envoyez sous un nom\u00a0: Maman, Papa, une plateforme d'échange… Chaque adresse est vérifiée avant d'être enregistrée.", "Add a contact": "Ajouter un contact", "Contact name": "Nom du contact", "Address": "Adresse", "What is it for? (optional)": "À quoi correspond-elle\u00a0? (facultatif)", "What is it for?": "À quoi correspond-elle\u00a0?", "No contact yet. Add the addresses you send to, to find them again in one click.": "Aucun contact pour l'instant. Ajoutez les adresses auxquelles vous envoyez, pour les retrouver en un clic.", "Give this contact a name.": "Donnez un nom à ce contact.", "Paste the address of this contact.": "Collez l'adresse de ce contact.", "Save this contact?": "Enregistrer ce contact\u00a0?", "Check the address character by character: a payment to a wrong address cannot be undone.": "Vérifiez l'adresse caractère par caractère\u00a0: un paiement vers une mauvaise adresse ne peut pas être annulé.", "Save this contact": "Enregistrer ce contact", "✓ Contact saved": "✓ Contact enregistré", "Contact not saved": "Contact non enregistré", "Remove this contact? The address itself is not affected.": "Retirer ce contact\u00a0? L'adresse elle-même n'est pas touchée.", "Yes, remove": "Oui, retirer", "✓ Contact removed": "✓ Contact retiré", "Save this address in My contacts": "Enregistrer cette adresse dans Mes contacts", "This address belongs to another network.": "Cette adresse appartient à un autre réseau.", "Your contacts are full: remove one first.": "Vos contacts sont pleins\u00a0: retirez-en un d'abord.", "This contact no longer exists.": "Ce contact n'existe plus.", "Each amount must be at least 0.0001 Q21.": "Chaque montant doit être d'au moins 0,0001 Q21.", "Another contact already has this name, or one that looks just like it.": "Un autre contact porte déjà ce nom, ou un nom qui lui ressemble à s'y méprendre.", "Another contact already has this name.": "Un autre contact porte déjà ce nom.", "The other side says this copy is old": "L'autre côté dit que cette copie est ancienne", "It never proved it. If you restored this wallet from a backup, do not close alone: an old copy closed alone can lose the whole channel. If you did not, you can go on.": "Il ne l'a jamais prouvé. Si vous avez restauré ce portefeuille depuis une sauvegarde, ne fermez pas seul\u00a0: une ancienne copie fermée seule peut perdre tout le canal. Sinon, vous pouvez continuer.", "I did not restore this wallet from a backup": "Je n'ai pas restauré ce portefeuille depuis une sauvegarde", "Tick the box first, only if this wallet was not restored from a backup.": "Cochez d'abord la case, seulement si ce portefeuille n'a pas été restauré depuis une sauvegarde.", "The other side said this copy is older, without proving it. Close alone only if this wallet was not restored from a backup.": "L'autre côté a dit que cette copie est plus ancienne, sans le prouver. Fermez seul uniquement si ce portefeuille n'a pas été restauré depuis une sauvegarde.", "This name cannot be used: it looks like another contact's, or imitates letters. Choose another.": "Ce nom ne peut pas être utilisé\u00a0: il ressemble à celui d'un autre contact, ou imite des lettres. Choisissez-en un autre.", "This name is written with characters that imitate letters: write it with ordinary letters.": "Ce nom est écrit avec des caractères qui imitent des lettres\u00a0: écrivez-le avec des lettres ordinaires.", "⚠ Looks like another contact:": "⚠ Ressemble à un autre contact\u00a0:", ". Check the address before paying.": ". Vérifiez l'adresse avant de payer.", "This name looks like another contact's. Check the address character by character.": "Ce nom ressemble à celui d'un autre contact. Vérifiez l'adresse caractère par caractère.", "This wallet signs with a different signature than the default one, and payment channels need the default one. To open channels, create a new wallet with the default signature.": "Ce portefeuille signe avec une autre signature que celle par défaut, et les canaux de paiement ont besoin de celle par défaut. Pour ouvrir des canaux, crée un nouveau portefeuille avec la signature par défaut.", "This wallet signs with a different signature than the default one: a closing agreed with the other side would pay it an address it cannot spend. Close the channel alone: your share comes back to your identity address, where a button brings it back to your balance.": "Ce portefeuille signe avec une autre signature que celle par défaut\u00a0: une fermeture d'un commun accord lui paierait une adresse qu'il ne peut pas dépenser. Fermez le canal seul\u00a0: votre part revient sur votre adresse d'identité, où un bouton la ramène dans votre solde.", "Close this channel alone": "Fermer ce canal seul", "The channel closes from this wallet, without the other side. Your share comes back after the delay agreed at the opening.": "Le canal se ferme depuis ce portefeuille, sans l'autre côté. Votre part revient après le délai convenu à l'ouverture.", "You can now open a channel with this contact, or verify it.": "Vous pouvez maintenant ouvrir un canal avec ce contact, ou le vérifier.", "Through Tor, this takes up to a minute.": "Par Tor, cela prend jusqu'à une minute.", "The computers you are connected to are asked where it is.": "On demande aux ordinateurs connectés où il se trouve.", "Opening in progress": "Ouverture en cours", "Waiting for a block to include the funding.": "En attente d'un bloc qui inclut le financement.", "The channel opens once the last block is in: payments can start then.": "Le canal s'ouvre dès que le dernier bloc est arrivé\u00a0: les paiements peuvent alors commencer.", "Trying to reach this contact…": "On essaie de joindre ce contact…", "Their computer may have just woken up or been updated: this can take a few minutes. The wallet tries again by itself.": "Son ordinateur vient peut-être de se réveiller ou d'être mis à jour\u00a0: cela peut prendre quelques minutes. Le portefeuille réessaie tout seul.", "This contact cannot receive calls yet": "Ce contact ne peut pas encore recevoir d'appel", "But they can call you: ask them to press Connect on their side. Meanwhile, the wallet keeps looking for them.": "Mais il peut vous appeler\u00a0: demandez-lui d'appuyer sur Connecter de son côté. En attendant, le portefeuille continue de le chercher.", "This contact cannot be reached for now": "Ce contact n'est pas joignable pour l'instant", "Their wallet is probably closed, or their computer asleep. Nothing is lost: press Connect again later, or ask them to call you.": "Son portefeuille est sans doute fermé, ou son ordinateur en veille. Rien n'est perdu\u00a0: appuyez de nouveau sur Connecter plus tard, ou demandez-lui de vous appeler.", "But they can call you: ask them to press Connect on their side.": "Mais il peut vous appeler\u00a0: demandez-lui d'appuyer sur Connecter de son côté.", "Tor is preparing your address: your contacts can call you in a few minutes.": "Tor prépare votre adresse\u00a0: vos contacts pourront vous appeler dans quelques minutes.", "Your contacts can call you: your address answers.": "Vos contacts peuvent vous appeler\u00a0: votre adresse répond.", "Your address does not answer right now. The wallet starts Tor again by itself: nothing to do for now.": "Votre adresse ne répond pas pour le moment. Le portefeuille relance Tor tout seul\u00a0: rien à faire pour l'instant.", "Your address is being set up on the network, a few minutes after the wallet opens or the computer wakes: your contacts can call you in a moment.": "Votre adresse se met en place sur le réseau, quelques minutes après l'ouverture du portefeuille ou le réveil de l'ordinateur\u00a0: vos contacts pourront vous appeler dans un instant.", "Your contacts cannot call this wallet for now: on the Network page, turn on “Become a node” (with Tor, your address stays hidden). You can still call them.": "Vos contacts ne peuvent pas appeler ce portefeuille pour l'instant\u00a0: sur la page Réseau, activez «\u00a0Devenir un nœud\u00a0» (avec Tor, votre adresse reste cachée). Vous pouvez toujours les appeler, vous.", "It was probably restored from a backup, and can no longer pay or close safely. If you did not restore this wallet from a backup either, close the channel now: the other side gets its share back, and yours comes back after the delay.": "Elle a sans doute été restaurée depuis une sauvegarde, et ne peut plus payer ni fermer sans risque. Si vous n'avez pas non plus restauré ce portefeuille depuis une sauvegarde, fermez le canal maintenant\u00a0: l'autre côté récupère sa part, et la vôtre revient après le délai.", "The other side seems to run an older copy": "L'autre côté semble utiliser une copie plus ancienne", "Close alone only if this wallet was not restored from a backup: if it was, its latest state is an old one, and closing alone could lose the whole channel.": "Ne fermez seul que si ce portefeuille n'a pas été restauré depuis une sauvegarde\u00a0: s'il l'a été, son dernier état est ancien, et fermer seul pourrait faire perdre tout le canal.", "The other side seems to run an older copy of the channel. Close alone only if this wallet was not restored from a backup.": "L'autre côté semble utiliser une copie plus ancienne du canal. Ne fermez seul que si ce portefeuille n'a pas été restauré depuis une sauvegarde.", "The words changed on the screen: read the new words aloud together, then answer again.": "Les mots ont changé à l'écran\u00a0: lisez ensemble les nouveaux mots à voix haute, puis répondez de nouveau.", "The wallet has stopped": "Le portefeuille est arrêté", "This page no longer shows anything. Start Q21 Wallet again: it opens a new page. You can close this one.": "Cette page n'affiche plus rien. Relancez Q21 Wallet\u00a0: il ouvre une nouvelle page. Vous pouvez fermer celle-ci.", "The chain was reorganized and this channel's funding must confirm again. Nothing is lost: payments resume by themselves once it does, usually within a few blocks.": "La chaîne s'est réorganisée et le financement de ce canal doit être confirmé à nouveau. Rien n'est perdu\u00a0: les paiements reprennent tout seuls dès qu'il l'est, en général en quelques blocs.", "You already have many recent channels with this contact. Closed channels stay watched for about a day for your safety; you can open a new one tomorrow.": "Vous avez déjà beaucoup de canaux récents avec ce contact. Les canaux fermés restent surveillés environ un jour pour votre sécurité\u00a0; vous pourrez en ouvrir un nouveau demain.", "the wallet has stopped": "le portefeuille s'est arrêté", "the wallet does not answer": "le portefeuille ne répond pas", "The last addition to this channel is still being secured: you can add again in about a day. Payments go on meanwhile.": "Le dernier ajout à ce canal est encore en cours de sécurisation\u00a0: vous pourrez en faire un autre dans environ un jour. Les paiements continuent pendant ce temps.", "The last 10 blocks came about every minute": "Les 10 derniers blocs sont arrivés environ toutes les minutes", "The last 10 blocks came about every 2 minutes": "Les 10 derniers blocs sont arrivés environ toutes les 2 minutes", "This addition can no longer happen: a coin it was to add was spent elsewhere. Close the channel without the other side: your share comes back after the channel's delay.": "Cet ajout ne peut plus se faire\u00a0: une pièce qu'il devait ajouter a été dépensée ailleurs. Fermez le canal sans l'autre côté\u00a0: votre part vous revient après le délai du canal.", "This addition can no longer happen": "Cet ajout ne peut plus se faire", "A coin it was to add has been spent elsewhere, so it will never be in a block. Payments in this channel cannot resume: close it without the other side, below. Your share comes back to your balance after the channel's delay.": "Une pièce qu'il devait ajouter a été dépensée ailleurs\u00a0: il n'entrera jamais dans un bloc. Les paiements de ce canal ne peuvent pas reprendre\u00a0: fermez-le sans l'autre côté, ci-dessous. Votre part revient dans votre solde après le délai du canal.", "given up": "abandonné", "nothing": "rien", "its name now belongs to someone else": "son nom appartient désormais à quelqu'un d'autre", "Once the closing fee is paid, your share of this channel would be too small for the chain to keep, and would be lost. Let the other side close it.": "Une fois les frais de fermeture payés, votre part de ce canal serait trop petite pour que la chaîne la garde, et serait perdue. Laissez l'autre côté le fermer.", "Fee to bring your share to your wallet": "Frais pour ramener votre part dans votre portefeuille", "Most it could be, if a tiny leftover can't be returned": "Au plus, si une petite monnaie ne peut pas être rendue", "Check that the code written on your sheet is right, without changing anything in your wallet.": "Vérifiez que le code noté sur votre feuille est juste, sans rien changer à votre portefeuille.", "Type it from your sheet: pasting is not accepted here. Only its beginning and its last four characters stay visible.": "Tapez-le depuis votre feuille\u00a0: le coller n'est pas accepté ici. Seuls son début et ses quatre derniers caractères restent visibles.", "This code is not right.": "Ce code n'est pas bon.", "Type the code from your sheet: pasting is not accepted here.": "Tapez le code depuis votre feuille\u00a0: le coller n'est pas accepté ici.", "Erased after two minutes without typing.": "Effacé après deux minutes sans saisie.", "Too many attempts. Wait a minute.": "Trop d'essais. Attendez une minute.", "No peer connected: an entry point refused this connection because too many nodes from your network are already connected to it (at most 4 per home connection).": "Aucun ordinateur du réseau connecté\u00a0: un point d'entrée a refusé cette connexion, car trop de nœuds de votre réseau y sont déjà reliés (4 au plus par connexion internet).", "Starting…": "Démarrage…", "Speed": "Vitesse", "Economy: may wait several blocks": "Économique\u00a0: peut attendre plusieurs blocs", "Normal": "Normale", "Fast: next block, pays more": "Rapide\u00a0: bloc suivant, coûte plus", "The fee follows the speed. When the network is busy, Fast pays more to go first.": "Les frais suivent la vitesse. Quand le réseau est chargé, Rapide paie plus pour passer en premier.", "Accelerate": "Accélérer", "Accelerate this payment": "Accélérer ce paiement", "A new transaction from your wallet to itself spends the change of this payment and pays for both: miners take them together, in one of the next blocks.": "Une nouvelle transaction de votre portefeuille vers lui-même dépense la monnaie de ce paiement et paie pour les deux\u00a0: les mineurs les prennent ensemble, dans un des prochains blocs.", "Extra fee": "Frais en plus", "Accelerating…": "Accélération…", "✓ Payment accelerated": "✓ Paiement accéléré", "Both should be confirmed in one of the next blocks.": "Les deux devraient être confirmés dans un des prochains blocs.", "This payment could not be accelerated": "Ce paiement n'a pas pu être accéléré", "The network is full: getting in now costs more than the wallet pays on its own. Wait a few blocks, or type a fee yourself.": "Le réseau est plein\u00a0: y entrer maintenant coûte plus que ce que le portefeuille paie de lui-même. Attendez quelques blocs, ou tapez vous-même des frais.", "Your share of this channel is too small to pay the closing fee. Let the other side close it, or close it without the other side.": "Votre part de ce canal est trop petite pour payer les frais de fermeture. Laissez l'autre côté le fermer, ou fermez-le sans l'autre côté.", "The network is full": "Le réseau est plein", "Yes, I accept": "Oui, j'accepte", "No, I cancel": "Non, j'annule", "Your payment is kept waiting; it will leave as soon as possible. Leave the wallet open.": "Votre paiement est gardé en attente, il partira dès que possible. Laissez le portefeuille ouvert.", "Cancel this payment": "Annuler ce paiement", "Payment canceled. Nothing was sent or debited.": "Paiement annulé. Rien n'a été envoyé ni débité.", "Your payment could not leave in 24 hours. Nothing was sent or debited.": "Votre paiement n'a pas pu partir en 24 heures. Rien n'a été envoyé ni débité.", "Waiting to leave": "En attente d'envoi", "Maximum fee (Q21)": "Frais maximum (Q21)", "Maximum fee": "Frais maximum", "including": "dont", "Q21 waiting to leave": "Q21 en attente d'envoi", "Leaving now": "Départ en cours", "It is leaving right now and can no longer be canceled.": "Il part en ce moment et ne peut plus être annulé.", "Your payment has left.": "Votre paiement est parti.", "The maximum fee cannot be lower than the one proposed.": "Les frais maximum ne peuvent pas être inférieurs à ceux proposés.", "The wallet did not answer. You can press “Yes, I accept” again: the payment is never kept twice.": "Le portefeuille n'a pas répondu. Vous pouvez appuyer de nouveau sur «\u00a0Oui, j'accepte\u00a0»\u00a0: le paiement n'est jamais gardé deux fois.", "Look at “Waiting to leave”: if the payment is there, you can cancel it.": "Regardez «\u00a0En attente d'envoi\u00a0»\u00a0: si le paiement y figure, vous pouvez l'annuler.", "The list of payments kept waiting could not be read: none of them will leave. Look at your history before sending again.": "La liste des paiements gardés en attente n'a pas pu être lue\u00a0: aucun d'eux ne partira. Regardez votre historique avant de renvoyer un paiement.", "Instant payment": "Paiement instantané", "Right away, with no fee, with these people.": "Tout de suite, sans frais, avec ces personnes.", "offline": "hors ligne", "busy": "occupé", "a person": "une personne", "· updating…": "· mise à jour…", "Or an address": "Ou une adresse", "online": "en ligne", "Edit": "Modifier", "verified": "vérifié", "None": "Aucun", "Paid": "Payé", "Payment on its way": "Paiement en route", "Result not known yet": "Résultat pas encore connu", "The wallet did not answer. This page is reading the private channel to find out: do not send again.": "Le portefeuille n'a pas répondu. Cette page vérifie si le paiement est parti\u00a0: n'envoyez rien de plus en attendant.", "The private channel is closing": "Le canal privé se ferme", "The private channel is closing before this payment was confirmed. What you get back will show whether it counted: look at it before paying again.": "Le canal privé se ferme avant la confirmation de ce paiement. Regardez ce que vous récupérez avant de payer de nouveau.", "Check before sending again": "Vérifiez avant d'envoyer de nouveau", "Back to home": "Retour à l'accueil", "Back to the payment": "Revenir au paiement", "you can still send": "vous pouvez encore lui envoyer", "they can send you": "vous pouvez recevoir", "Get my Q21 back": "Récupérer mes Q21", "Between you two": "Entre vous deux", "You added": "Vous avez ajouté", "If the other person ever put an old balance on the chain, your wallet must be open to correct it in time.": "Si l'autre personne publie un jour un ancien solde sur la chaîne, votre portefeuille doit être ouvert pour le corriger à temps.", "Add a person to instant payment": "Ajouter une personne au paiement instantané", "Who?": "Qui\u00a0?", "Check together": "Vérifier ensemble", "Their name, their @name or their address": "Son nom, son @nom ou son adresse", "Their wallet must be open for the next step: you will compare 6 words together.": "Son portefeuille doit être ouvert pour la suite\u00a0: vous allez comparer 6 mots ensemble.", "In your contacts": "Dans vos contacts", "in your contacts": "dans vos contacts", "instant payment on": "paiement instantané activé", "Found on the network": "Trouvé sur le réseau", "New person": "Nouvelle personne", "Identity address": "Adresse d'identité", "It is them": "C'est cette personne", "Ask this person for the @name they registered, or for the identity address shown in their private channel tab.": "Demandez à cette personne le @nom qu'elle a enregistré, ou l'adresse d'identité affichée dans son onglet Canal privé.", "Try again": "Réessayer", "Never compare them by a message sent from this computer.": "Ne les comparez jamais par un message envoyé depuis cet ordinateur.", "It is what you will be able to send them instantly. You can add more later, or get it back less the closing fee.": "C'est le montant que vous pourrez lui envoyer en paiement instantané. Vous pourrez en ajouter plus tard, ou le récupérer, moins les frais de fermeture.", "Other": "Autre", "Nothing shows as opened": "Rien n'apparaît comme ouvert", "The wallet did not answer. This page is reading the list of private channels to find out: do not start again.": "Le portefeuille n'a pas répondu. Cette page vérifie si le canal privé a été ouvert\u00a0: ne recommencez pas en attendant.", "Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.": "Ne continuez que si vous connaissez cette personne et lui parlez en ce moment, en face à face ou lors d'un appel avec un numéro que vous aviez déjà. Les mots prouvent que le portefeuille appartient à la voix que vous entendez\u00a0; ils ne peuvent pas prouver à qui est cette voix\u00a0: une voix peut s'imiter. Q21 n'a pas de service d'assistance, et personne au projet ne vérifie les portefeuilles.", "Turn it on": "Activer", "Nothing has left so far": "Rien n'est parti pour le moment", "A payment is being settled. The amounts show again once it is done.": "Un paiement est en cours. Les montants s'afficheront de nouveau quand il sera terminé.", "A payment left after all": "Un paiement est finalement parti", "The wallet did not answer, and nothing shows as opened. Look at “Instant payment” on Home in a minute before trying again.": "Le portefeuille n'a pas répondu, et rien n'apparaît comme ouvert. Regardez «\u00a0Paiement instantané\u00a0» sur l'accueil dans une minute avant de réessayer.", "Ask this person for their @name or identity address.": "Demandez à cette personne son @nom ou son adresse d'identité.", "Closing fee, when you turn it off": "Frais de fermeture, quand vous l'arrêterez", "waiting for them": "en attente de sa réponse", "The opening was given up. Nothing had left your wallet.": "L'ouverture a été abandonnée. Rien n'avait quitté votre portefeuille.", "In your address book": "Dans votre carnet", "saved address": "adresse enregistrée", "Click a person to pay them instantly. The “Send” button is for ordinary transfers, over the chain.": "Cliquez sur une personne pour la payer en instantané. Le bouton «\u00a0Envoyer\u00a0» sert aux envois classiques, sur la chaîne.", "The payment arrives right away, with no fee.": "Le paiement arrive tout de suite, sans frais.", "Nothing to send for now": "Rien à envoyer pour l'instant", "Too much for this channel": "Trop pour ce canal", "Not possible right now": "Pas possible pour le moment", "Do not send it again.": "Ne l'envoyez pas de nouveau.", "Add Q21 to the channel": "Ajouter des Q21 au canal", "Send over the chain, with a fee": "Envoyer par la chaîne, avec des frais", "Another payment is being sent. Try again in a few seconds.": "Un autre paiement est en cours d'envoi. Réessayez dans quelques secondes.", "Arrival": "Arrivée", "Right away": "Tout de suite", "Pay right now": "Payer maintenant", "the network is confirming it, you can use it afterwards": "le réseau le confirme, vous pourrez l'utiliser ensuite", "the network is confirming them, you can use them afterwards": "le réseau les confirme, vous pourrez les utiliser ensuite", "transfer confirmed, added to your balance": "virement confirmé, ajouté à votre solde", "waiting for the first block": "en attente du premier bloc", "This wallet is connected to nobody: it sees no new block for now.": "Ce portefeuille n'est connecté à personne\u00a0: il ne voit aucun nouveau bloc pour l'instant.", "This wallet is catching up with the network: the count follows.": "Ce portefeuille rattrape son retard sur le réseau\u00a0: le compte suivra.", "paid through the private channel": "payé avec le canal privé", "available for instant payments": "disponible pour payer en instantané", "Did you mean one of your contacts?": "Vouliez-vous dire un de vos contacts\u00a0?", "These names are close to each other: check which one it is.": "Ces noms se ressemblent\u00a0: vérifiez lequel est le bon.", "A registered name looks the same as this one. It may belong to someone else: ask this person for the exact name, letter by letter.": "Un nom enregistré ressemble à celui-ci. Il appartient peut-être à quelqu'un d'autre\u00a0: demandez à cette personne son nom exact, lettre par lettre.", "Look for": "Chercher", "Get your Q21 back": "Récupérer vos Q21", "In the channel, yours": "Dans le canal, à vous", "Closing fee, taken from your share": "Frais de fermeture, pris sur votre part", "Usable": "Utilisable", "The channel changed since your review: these are the new figures.": "Le canal a changé entre-temps\u00a0: voici les nouveaux montants.", "The two wallets do not agree on this channel. The full mode says what can be done.": "Vos deux portefeuilles ne sont pas d'accord sur ce canal. Le mode complet dit ce qui est possible.", "See the full mode": "Voir le mode complet", "Keep the channel": "Garder le canal", "The wallet did not answer. This page is reading the private channel to find out: do not start again.": "Le portefeuille n'a pas répondu. Cette page lit le canal privé pour savoir ce qu'il en est\u00a0: ne recommencez pas.", "The channel is still open": "Le canal est toujours ouvert", "Nothing in it was yours.": "Rien n'était à vous dans ce canal.", "Your share joined your balance at the first block.": "Votre part a rejoint votre solde au premier bloc.", "You have nothing to do. The blocks that follow make the closing final.": "Vous n'avez rien à faire. Les blocs qui suivent rendent la fermeture définitive.", "Keep this wallet open: it may have to answer in time.": "Gardez ce portefeuille ouvert\u00a0: il devra peut-être répondre à temps.", "· no channel open": "· aucun canal ouvert", "being closed": "fermeture en cours", "you have nothing to do": "vous n'avez rien à faire", "keep this wallet open": "gardez ce portefeuille ouvert", "A private channel is closing": "Un canal privé se ferme", "A private channel is closed": "Un canal privé est fermé", "A private channel is being closed on the chain": "Un canal privé est en train d'être fermé sur la chaîne", "Channel closing": "Canal en cours de fermeture", "Channel closed": "Canal fermé", "It is another payment: go on": "C'est un autre paiement\u00a0: continuer", "A payment through a private channel is on its way: it completes by itself.": "Un paiement par un canal privé est en route\u00a0: il aboutira tout seul.", "Cancel the waiting transfer": "Annuler le virement en attente", "The wallet did not answer: the payment may have left. Look at Activity before sending again.": "Le portefeuille n'a pas répondu\u00a0: le paiement est peut-être parti. Regardez l'onglet Activité avant de renvoyer.", "the network has confirmed": "le réseau a confirmé", "From a private channel or a swap": "Venu d'un canal privé ou d'un échange", "Added to your balance": "Ajouté à votre solde", "Address reusable without weakening the key. A new address per payment is still recommended, for privacy.": "Cette adresse peut resservir sans affaiblir la clé. Une nouvelle adresse par paiement reste conseillée, pour la confidentialité.", "One-time address: Lamport reveals the private key if it signs twice. Never reuse it.": "Adresse à usage unique\u00a0: Lamport révèle la clé privée si elle signe deux fois. Ne la réutilisez jamais.", "Q21 arriving": "Q21 en route", "This transfer is not kept waiting while that payment has no end.": "Ce virement n'est pas mis en attente tant que ce paiement n'est pas terminé."}, "ja": {"Result unknown": "結果不明", "The wallet did not answer: the payment may have left. Look at History before sending again.": "ウォレットが応答しませんでした。送金はすでに出ている可能性があります。もう一度送る前に「履歴」を確認してください。", "It may wait a few blocks before it is confirmed. You will see it in History.": "確定まで数ブロック待つことがあります。「履歴」に表示されます。", "Home": "ホーム", "History": "履歴", "Receive Q21": "Q21 を受け取る", "Economy": "エコノミー", "Fast": "高速", "Share": "共有", "QR code of your address": "あなたのアドレスのQRコード", "Full mode: several recipients, fee by hand": "詳細モード：複数の宛先、手数料の手動指定", "Full mode: all your addresses": "詳細モード：すべてのアドレス", "Full mode: every detail": "詳細モード：すべての詳細", "It will be confirmed in about 2 minutes, at the next block. You will see it in History.": "約 2 分後、次のブロックで確定します。「履歴」に表示されます。", "The network is busy right now: the wallet does not pay more on its own. Wait a few blocks, then try again.": "現在ネットワークが混雑しています。ウォレットが自動で手数料を上げることはありません。数ブロック待ってから、もう一度お試しください。", "The fee changed after your review: nothing was sent. Check the new figures.": "確認のあとで手数料が変わりました。何も送られていません。新しい金額を確認してください。", "The fee is too low for the network right now. Try again with the speed Fast.": "現在のネットワークには手数料が低すぎます。速度「高速」でもう一度お試しください。", "Name registration": "名前の登録", "Nothing of this kind yet.": "この種類の履歴はまだありません。", "Some blocks could not be read: the full mode says what to do.": "一部のブロックを読めませんでした。対処法は詳細モードにあります。", "Simple": "シンプル", "Full": "詳細", "Display": "表示", "Simple mode": "シンプル表示", "Your backup code is your wallet. Check it once, on paper.": "バックアップコードがあなたのウォレットです。一度、紙で確認してください。", "Check my code": "コードを確認", "Start or stop mining": "マイニングを開始または停止", "Press to mine": "押してマイニング", "On · press to stop": "稼働中 · 押すと停止", "One click to mine with your computer": "ワンクリックで、このコンピューターでマイニング", "Your computer is mining Q21": "このコンピューターがQ21をマイニング中", "Q21 earned since launch": "起動以来に得たQ21", "blocks found": "発見ブロック", "It is a lottery: nothing is promised. Each reward becomes spendable after a waiting period.": "これは抽選です。何も約束されません。報酬は待機期間のあとに使えるようになります。", "Your balance": "残高", "Q21 on the way from mining": "Q21 がマイニングから確定待ち", "Latest activity": "最近の履歴", "See all": "すべて表示", "Mining reward": "マイニング報酬", "Payment sent": "送金", "Payment received": "受け取り", "Nothing yet. Press the button to mine, or receive Q21.": "まだ何もありません。ボタンを押してマイニングするか、Q21を受け取ってください。", "The other wallet asked for it. Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.": "相手のウォレットが求めてきた確認です。この人を知っていて、いま対面で、または以前から知っている番号との通話で話している場合にだけ続けてください。単語が証明するのは、聞こえている声の主のウォレットであることだけで、その声が誰のものかは証明できません。声はまねできます。Q21にはサポート窓口がなく、プロジェクトの誰もウォレットを確認しません。", "I know this person, and we are face to face or on a call to or from a number I already had": "この人を知っていて、対面しているか、以前から知っている番号で通話している", "Nobody needs this code but you: not someone helping you, not the project, not a website, not a program that talks with you. Anyone who asks for it wants your funds. It is only ever typed on this computer: on the first screen of a new wallet, to restore it, and in the test below.": "このコードが必要なのはあなただけです。手伝ってくれる人も、プロジェクトも、ウェブサイトも、会話するプログラムも必要としません。これを求める人はあなたの資金を狙っています。入力するのはこのコンピューター上だけです。新しいウォレットの最初の画面（復元のため）と、下のテストです。", "No website can do this test. If any other page asks for your code, close it.": "このテストができるウェブサイトはありません。ほかのページがコードを求めてきたら、閉じてください。", "If this wallet's folder has ever been replaced by a copy since the channel opened, do not close alone: an old copy closed alone can lose the whole channel. If someone told you to close alone or to put back a copy, wait: nobody helping you needs either, and waiting is the safe choice.": "チャネルを開いてから、このウォレットのフォルダーを一度でもコピーで置き換えたことがあるなら、単独で閉じないでください。古いコピーを単独で閉じると、チャネル全体を失うことがあります。誰かに単独で閉じるよう、またはコピーを戻すよう言われたなら、待ってください。手伝う人がそのどちらかを必要とすることはありません。待つのが安全な選択です。", "Not in your contacts. Compare the whole address with the person, group by group: a program can replace a copied address with one that starts and ends the same.": "連絡先にないアドレスです。相手と一緒に、アドレス全体をグループごとに照合してください。コピーしたアドレスを、最初と最後が同じ別のアドレスにすり替えるプログラムがあります。", "You did not start this verification": "この確認はあなたが始めたものではありません", "Tick the box first, or choose Later.": "先にチェックを入れるか、「後で」を選んでください。", "Take turns: each of you must hear words you did not read yourself.": "交互に読んでください。お互いに、自分で読んでいない単語を聞く必要があります。", "Show": "表示", "Another channel with this person": "この相手との別のチャネル", "The other side is not connected": "相手が接続していません", "There are two ways to close this channel.": "このチャネルを閉じる方法は2つあります。", "1. Wait for it to reconnect": "1. 相手の再接続を待つ", "2. Close alone now": "2. 今すぐ単独で閉じる", "I will wait": "待つ", "Your share comes back only after the channel's safety delay.": "あなたの分は、チャネルの安全のための待機期間の後にしか戻りません。", "Stop using Tor": "Torの使用をやめる", "Use Tor": "Torを使う", "Tor is on, but no connection has gone through it yet: Tor is still connecting, or this network blocks it.": "Torは有効ですが、まだTor経由の接続がありません。Torが接続中か、このネットワークがTorを遮断しています。", "Tor will be used the next time the wallet starts.": "次回ウォレット起動時からTorを使用します。", "Tor will no longer be used the next time the wallet starts.": "次回ウォレット起動時からTorを使用しなくなります。", "Tor is on, but no connection could be made through it: is Tor (or Tor Browser) running?": "Torは有効ですが、Tor経由の接続ができませんでした。Tor（またはTor Browser）は起動していますか？", "Your router did not open the port: your wallet stays a client.": "ルーターはポートを開きませんでした。ウォレットはクライアントのままです。", "Your router opened the port (NAT-PMP).": "ルーターがポートを開きました（NAT-PMP）。", "Your router opened the port (UPnP).": "ルーターがポートを開きました（UPnP）。", "Your router opened the port.": "ルーターがポートを開きました。", "Syncing": "同期中", "Offline": "オフライン", "No bootstrap address: this node is not looking for anyone": "開始アドレスがありません：このノードは誰も探していません", "The program contains no server address, and that is deliberate: an address hard-coded into distributed software would become a permanent dependency on whoever controls it. It is provided separately, in a file you can edit. Create q21-data/bootstrap.txt next to the program, add the line bootstrap.q21.dev:21121 to it, then restart. JOIN.md, which ships with the program, explains this step and how to add more entry points.": "プログラムにはサーバーのアドレスが含まれていません。これは意図的です：配布されるソフトウェアに刻まれたアドレスは、それを保持する者への恒久的な依存になります。アドレスは隣に置かれた、編集可能なファイルで与えます。プログラムの隣に q21-data/bootstrap.txt を作成し、bootstrap.q21.dev:21121 の行を書いてから、再起動してください。プログラムに同梱の JOIN.md（英語）に、この手順と他の入口の追加方法が書かれています。", "Hide the mining addresses": "マイニング用アドレスを畳む", "Wallet": "ウォレット", "Connecting…": "接続中…", "Balance": "残高", "Mine": "マイニング", "Receive": "受け取る", "Send": "送る", "Network": "ネットワーク", "Activity": "履歴", "Info": "情報", "Loading…": "読み込み中…", "Details": "詳細", "Close": "閉じる", "Back": "戻る", "All": "すべて", "Received": "受取", "Sent": "送金", "Type": "種別", "Date": "日付", "Reference": "参照", "Confirmations": "承認数", "Block": "ブロック番号", "Available": "利用可能", "Mining": "マイニング", "Chain": "チェーン", "Your blocks": "あなたのブロック", "Your addresses": "あなたのアドレス", "The network": "ネットワーク", "Your security": "セキュリティ", "Your machine": "あなたのマシン", "Measuring…": "測定中…", "Node unreachable": "ノードに接続できません", "Unlock": "ロック解除", "New address": "新しいアドレス", "Show more": "さらに表示", "+ Add a recipient": "+ 宛先を追加", "Review": "確認", "Send now": "確定して送る", "Close the wallet": "ウォレットを終了", "Send Q21": "Q21 を送る", "Recipient address": "宛先アドレス", "Amount (Q21)": "金額 (Q21)", "Confirm the payment": "送金の確認", "A payment is final": "送金は取り消せません", "Your machine is not mining": "マシンは探索していません", "Mining searches for the next block. It uses all CPU cores.": "マイニングは次のブロックを探します。全コアを使います。", "attempts per second": "秒あたりの試行", "Earned by mining": "マイニング報酬", "since launch, including immature rewards": "起動以降 — 成熟待ちを含む", "Blocks found": "発見ブロック", "Attempts": "試行回数", "Network hash rate": "ネットワークの計算力", "measured on your machine, live": "あなたのマシンでの実測値", "Computers connected to yours": "接続中のコンピュータ", "your direct neighbors, not the whole network": "直接の隣接ノードのみ", "The backup code is your wallet": "バックアップコードがあなたのウォレットです", "The file on this disk is only a working copy.": "このディスク上のファイルは作業用の複製にすぎません。", "Two things you must never do": "絶対にしてはいけない二つのこと", "For developers": "開発者向け", "Chain explorer": "チェーンエクスプローラ", "Access token required": "アクセストークンが必要です", "Catching up on chain history": "チェーン履歴を取得中", "Why part of the balance is immature": "残高の一部が未成熟な理由", "Why you have several": "複数ある理由", "What your machine does when this switch is on": "このスイッチが入っているとき、マシンは何をするか", "Testnet — the Q21 mined here have no value, and never will. Research software, not externally audited.": "テストネット — ここで採掘される Q21 に価値はなく、今後もありません。外部監査を受けていない研究用ソフトウェアです。", "Turn mining on": "マイニングを開始", "Turn mining off": "マイニングを停止", "This node cannot mine": "このノードはマイニングできません", "Connected": "接続済み", "Shutting down…": "終了中…", "Confirm shutdown": "終了の確認", "Click again to stop the wallet.": "もう一度クリックするとウォレットを停止します。", "Blocks verified": "検証済みブロック", "Latest block": "最新ブロック", "Recipient": "宛先", "Awaiting maturity": "成熟待ち", "State commitment": "状態フィンガープリント", "Waiting for a computer to ask for the chain": "チェーンを要求する相手を待っています", "Mining rate over the last few minutes": "直近数分のマイニング速度", "It uses all available cores.": "利用可能な全コアを使用します。", "No recipient address.": "宛先アドレスがありません。", "Each amount must be greater than zero.": "金額は必ず正の値である必要があります。", "Invalid fee. Expected a number in Q21, with at most eight decimal places.": "手数料を解釈できません。Q21 の数値 (小数点以下 8 桁まで) を入力してください。", "The node requires a token. The launcher normally passes it in the address fragment; if you opened this page manually, enter the token given to": "ノードはトークンを要求します。通常はランチャーがアドレスのフラグメントで渡します。このページを手動で開いた場合は、次に渡したトークンをここに入力してください:", "If you have just restored a wallet": "ウォレットを復元した直後の場合", ", your funds will reappear at the end of this step: they are in the chain, and your machine has not read them yet. The displayed balance is incomplete until then.": "、資金はこの工程の終わりに再表示されます。資金はチェーン上にあり、あなたのマシンがまだ読み終えていないだけです。それまで表示残高は不完全です。", "A mining reward can only be spent after a long maturity period. Until it has elapsed, the amount exists and belongs to you, but no transaction can spend it. It is counted separately rather than folded into a total that would be wrong.": "マイニング報酬は長い成熟期間を経てはじめて使用できます。期間が終わるまで、その金額は存在しあなたのものですが、どの取引でも使えません。誤った合計に紛れ込ませず、別枠で数えています。", "It searches a two-gigabyte table in memory, hundreds of thousands of times per second, looking for a value that meets the current difficulty. It is a lottery: you do not win every time, and you win more often the faster you search.": "メモリ上の 2 ギガバイトのテーブルを毎秒何十万回も探索し、その時点の難易度を満たす値を探します。これは宝くじです。毎回当たるわけではなく、速く探すほど当たりやすくなります。", "The reward for a block found is paid to an address in this wallet. It can only be spent after the maturity period.": "発見したブロックの報酬は、このウォレットのアドレスに支払われます。成熟期間の経過後にのみ使用できます。", "built": "作られます", "derivation": "導出という", "Why we don't tell you “how many miners”": "「マイナーの数」をお伝えしない理由", "Because nobody can know, and a made-up figure would be worse than no figure at all. A miner does not announce itself: it just produces blocks. Nothing distinguishes a thousand machines from one person who owns a thousand.": "誰にも知りようがなく、でっち上げた数字は数字がないより悪いからです。マイナーは名乗らず、ただブロックを置きます。千台のマシンと、千台を所有する一人とを区別する手立てはありません。", "And Q21 makes counting even harder, on purpose: your wallet uses": "さらに Q21 は意図的に集計を不可能にしています。ウォレットは報酬ごとに", "a different address for each reward": "異なるアドレスを使います", ", so that your earnings cannot be linked together. Counting miner addresses would amount to counting blocks.": "。そのため収益同士を結び付けられません。マイナーのアドレスを数えることは、ブロックを数えることと同じになります。", "What can be measured, on the other hand, cannot be faked:": "一方、測定できるものは偽装できません:", "the work actually spent": "実際に費やされた仕事量", ". It can be read from the difficulty, which adjusts so that a block is found every two minutes. Compared with what": "。これは 2 分に 1 ブロックとなるよう調整される難易度から読み取れます。それを", "your": "あなたの", "machine does, it gives your share, shown above.": "マシンと比べると、その占める割合（上に表示）になります。", "passphrase": "パスフレーズ", "This wallet's signatures rest on ML-DSA, the lattice-based scheme standardized by NIST in 2024 as FIPS 204. Q21 uses the strongest parameter set, ML-DSA-87, whose target security matches level 5 — on the order of AES-256.": "このウォレットの署名は、NIST が 2024 年に FIPS 204 として標準化した格子ベース方式 ML-DSA に基づきます。Q21 は最上位のパラメータ ML-DSA-87 を採用し、目標とする安全性はレベル 5 — AES-256 に相当します。", "This is what sets the project apart. The ECDSA signatures that protect most chains today fall to Shor's algorithm as soon as a large enough quantum computer exists; these rest on no problem that Shor's algorithm solves. The price shows in the figures above: a 2,592-byte public key and a 4,627-byte signature, where ECDSA needs a few dozen bytes.": "これがこのプロジェクトを際立たせる点です。今日ほとんどのチェーンを守る ECDSA 署名は、十分な量子計算機が現れれば Shor のアルゴリズムに屈します。こちらは Shor が解ける問題に依存していません。その代償は上の数字に表れます: 公開鍵 2,592 バイト、署名 4,627 バイト。ECDSA なら数十バイトです。", "The core does not implement this scheme itself: writing your own lattice-based signature would be professional malpractice. It plugs in an existing, widely used implementation, which has not yet had a formal external audit.": "コア自身はこの方式を実装しません。格子署名を自作することは専門家として許されない過ちです。既存の広く使われている実装を組み込んでいます。正式な外部監査はまだ受けていません。", "The node serves a JSON-RPC API at": "ノードは次の場所で JSON-RPC API を提供します:", "lists the methods. The session access token is sent as": "がメソッドを列挙します。セッションのアクセストークンは次の形式で送ります:", "; it never leaves this page. Nothing else is written to the browser except the token and the language choice, both cleared when the tab closes. The explorer and the wallet are served by the same process, on the same port, with no external resource.": "。これはこのページから外に出ません。ブラウザに書き込まれるのはこれと言語の選択だけで、どちらもタブを閉じると消えます。エクスプローラとウォレットは同一プロセス・同一ポートで提供され、外部リソースは一切使いません。", "This wallet is served by a node running in the window the launcher opened. This button asks it to shut down cleanly: it writes out the mempool, the state snapshot and the wallet, then exits.": "このウォレットは、ランチャーが開いたウィンドウで動くノードが提供しています。このボタンはノードに正常終了を求めます: 保留中の取引プール、状態のスナップショット、ウォレットを書き出してから制御を返します。", "This is the recommended way to stop. Closing the launcher window also works.": "これが推奨される停止方法です。ランチャーのウィンドウを閉じても構いません。", "works too, but Windows then asks its own question — “Terminate batch job (Y/N)?”: answer": "も使えますが、その場合 Windows が独自の確認 —「バッチ ジョブを終了しますか (Y/N)?」— を出します。次のように答えてください:", "; everything has already been saved by then.": "。その時点ですべて保存済みです。", "— everything your node has verified, browsable without trusting anyone.": "— あなたのノードが検証したすべてを、誰も信頼することなく閲覧できます。", "Copy": "コピー", "copy": "コピー", "Save": "保存", "Name": "名前を付ける", "Rename": "名前を変更", "unnamed": "名前なし", "used": "使用済み", "Full history": "完全な履歴", "Q21 issued to date": "これまでに発行された Q21", "Signature scheme": "署名方式", "Unspent outputs": "未使用額", "Total held": "保有総額", "available and pending combined": "利用可能分と待機分の合計", "across the whole chain, all holders combined": "チェーン全体、全保有者の合計", "Mining requires a wallet: without one, the reward would go nowhere.": "マイニングにはウォレットが必要です。ないと報酬の宛先がありません。", "testnet": "テストネット", "mining": "マイニング", "attempts/s": "回試行/秒", "Wallet closed": "ウォレットを終了しました", "The amount must be greater than zero.": "金額は正の値である必要があります。", "The fee cannot be negative.": "手数料を負の値にはできません。", "Invalid amount. Expected a number in Q21, with at most eight decimal places.": "金額を解釈できません。Q21 の数値 (小数点以下 8 桁まで) を入力してください。", "An additional amount is invalid. Expected a number in Q21.": "追加の金額を解釈できません。Q21 の数値を入力してください。", "An additional recipient has no address. Remove the row or fill it in.": "追加の宛先にアドレスがありません。行を削除するか入力してください。", "the network cannot be measured yet": "ネットワークはまだ測定できません", "at this rate, you produce most of the recent blocks": "このペースでは、最近のブロックの大半をあなたが生成しています", "resistant to quantum computers — see below": "量子コンピュータに耐性 — 下記を参照", "a unique fingerprint of all the money in existence: two nodes at the same height show the same value — your proof that you are on the real chain, without trusting anyone": "存在するすべての通貨の一意な署名。同じ高さの二つのノードは同一の値を示します — 誰も信用せずに本物のチェーン上にいるという証拠です", "incomplete figure, see the warning above": "不完全な数値です。上の警告を参照してください", "turn mining on to see your share": "自分の位置を知るにはマイニングを開始してください", "measuring speed": "速度を測定中", "time left unknown": "所要時間は不明", "stopped": "停止中", "· no computer reachable": "· 接続可能なコンピュータなし", "the browser blocked copying": "ブラウザがコピーを拒否しました", "copied": "コピーしました", "access token missing or rejected": "アクセストークンがないか拒否されました", "Your machine is looking for a block": "マシンがブロックを探しています", "Q21 — wallet": "Q21 — ウォレット", "access token": "アクセストークン", "Fee": "手数料", "pending": "保留中", "Not enough blocks yet to measure anything. At least two are needed, spread out in time.": "測定に足るブロックがまだありません。時間を空けた 2 つ以上が必要です。", "The node has saved its state and stopped. You can close this tab; the black window will close by itself.": "ノードは状態を書き出して停止しました。このタブを閉じて構いません。黒いウィンドウは自動的に閉じます。", "This link has already been used, or has expired. Start the wallet again to get a new one.": "このリンクはすでに使用済みか、期限切れです。ウォレットを再起動して新しいリンクを取得してください。", "Could not reach the node: access token missing or rejected": "ノードに問い合わせできません: アクセストークンがないか拒否されました", "No movement of this type in the history searched.": "検索した履歴に、この種類の入出金はありません。", "Your address": "あなたのアドレス", "Which address should I give?": "どのアドレスを伝えればよいですか?", "Copy the address": "アドレスをコピー", "See it in the explorer": "エクスプローラーで見る", "Explorer": "エクスプローラー", "The “New address” button below creates one.": "下の「新しいアドレス」ボタンで作成できます。", "Show older movements": "それ以前の入出金を表示", "INCOMPLETE history: the body of some blocks of the active chain could not be read, and what they contained does not appear here. This is not a loss of funds - the balance itself stays correct. Restart the node: it will request these blocks from the network again.": "履歴が不完全です:アクティブなチェーンの一部のブロック本体を読み取れなかったため、その内容はここに表示されていません。資金が失われたわけではなく、残高自体は正確です。ノードを再起動すると、これらのブロックをネットワークから再取得します。", "Full history: the address index covers the whole chain.": "完全な履歴:アドレス・インデックスがチェーン全体をカバーしています。", "Full history: the search went all the way back to genesis.": "完全な履歴:ジェネシスブロックまで遡って検索しました。", "Partial history. This node has no index by address: the search stops at the height shown.": "部分的な履歴です。このノードにはアドレス・インデックスがないため、検索は表示された高さで止まります。", "Gather my small coins": "小さなコインをまとめる", "One transaction gathers up to a hundred of your smallest coins into a single one, paid to yourself. After the next block, send again; if the amount still needs too many coins, gather once more.": "1回の取引で、最も小さなコインを最大100枚まとめて1枚にし、自分自身に送ります。次のブロックの後にもう一度送金してください。まだコインが多すぎる場合は、もう一度まとめてください。", "Gathering…": "まとめています…", "Wait for the next block — about two minutes — then send your payment again.": "次のブロック（約2分）を待ってから、もう一度送金してください。", "The coins could not be gathered: ": "コインをまとめられませんでした: ", "Channels": "チャネル", "Payment channels": "ペイメントチャネル", "Peer": "相手", "Capacity": "容量", "Arriving": "受取中", "opening": "開設中", "waiting for confirmations": "承認待ち", "open": "開通", "closing": "閉鎖中", "funds returning after a delay": "待機期間の後に資金が戻ります", "closed: the peer cheated and lost its share": "閉鎖済み: 相手が不正を試み、その取り分を失いました", "closed": "閉鎖済み", "payment settling": "支払い処理中", "not connected": "未接続", "Pay": "支払う", "The wallet is shutting down: nothing new leaves it. Try again once it has restarted.": "ウォレットは終了処理中のため、新しい送金は行われません。再起動してからもう一度お試しください。", "Payment channels are not active on this network yet.": "このネットワークでは、ペイメントチャネルはまだ有効になっていません。", "This node does not run payment channels.": "このノードはペイメントチャネルを動かしていません。", "A payment is already in flight in this channel. Wait a few seconds for it to settle, then pay again.": "このチャネルではすでに支払いが処理中です。完了するまで数秒待ってから、もう一度支払ってください。", "Your balance in this channel is too low for this amount.": "このチャネルの残高では、この金額に足りません。", "Your available balance is too low for this channel and its funding fee.": "利用可能残高が、このチャネルと開設手数料に足りません。", "This channel is reconnecting to its peer. Try again in a few seconds.": "このチャネルは相手と再接続中です。数秒後にもう一度お試しください。", "This channel is not open: it can no longer carry payments.": "このチャネルは開通していないため、支払いには使えません。", "The node already has as many channels in progress as it allows. Wait for one to open, or close one.": "このノードは、許容する数のチャネルをすでに処理中です。どれかが開通するのを待つか、1 つ閉じてください。", "This channel no longer exists on the node.": "このチャネルはノード上にもう存在しません。", "Could not reach the node. Is the wallet still running?": "ノードに接続できません。ウォレットはまだ動いていますか?", "Payment channels are not active yet": "ペイメントチャネルはまだ有効ではありません", "No activation block has been set for this network yet.": "このネットワークでは、有効化のブロックはまだ決まっていません。", "Nothing to do until then: this tab offers channels by itself once they are active.": "それまでは何もする必要はありません。有効になると、このタブで自動的にチャネルを利用できるようになります。", "If the peer disappears, your funds stay recoverable: closing without it returns them after a delay.": "相手がいなくなっても、資金は取り戻せます。相手なしで閉じると、待機期間の後に戻ります。", "Channels unavailable": "チャネルを利用できません", "Channel not prepared": "チャネルを準備できませんでした", "Invalid capacity. Expected a number in Q21, with at most eight decimal places.": "容量を解釈できません。Q21 の数値 (小数点以下 8 桁まで) を入力してください。", "The capacity must be greater than zero.": "容量は正の値である必要があります。", "Funding fee, on the chain": "開設手数料 (チェーン上)", "Locked in the channel": "チャネルに預ける額", "Opening…": "開設中…", "✓ Opening requested": "✓ 開設を依頼しました", "Channel not opened": "チャネルを開設できませんでした", "Close without the peer…": "相手なしで閉じる…", "A channel payment is final": "チャネルでの支払いは取り消せません", "It reaches the peer at once, with no fee, and cannot be taken back once settled. Re-read the amount: it is the only check you have left.": "支払いは手数料なしで即座に相手に届き、確定した後は取り戻せません。金額を読み直してください。残された確認はそれだけです。", "Left in the channel": "チャネルの残り", "Pay now": "確定して支払う", "Closing fee": "閉鎖手数料", "Your balance in the channel": "チャネル内のあなたの残高", "Close the channel": "チャネルを閉じる", "Closing ends the channel": "閉じるとチャネルは終了します", "Both balances go back to the chain in one transaction agreed with the peer. Your share joins your available balance once a block confirms it, about two minutes later: a closing agreed with the peer has no delay.": "双方の残高は、相手と合意した 1 つの取引でチェーンに戻ります。あなたの取り分は、ブロックで承認されると (約 2 分後) 利用可能残高に加わります。相手と合意して閉じる場合、待機期間はありません。", "Close now": "今すぐ閉じる", "Close without the peer": "相手なしで閉じる", "Use this only if the peer is gone": "相手がいなくなった場合にだけ使ってください", "Your node puts the latest state of the channel on the chain by itself. The peer's share goes back to it; yours comes back once the delay has passed.": "あなたのノードが、チャネルの最新の状態を単独でチェーンに載せます。相手の取り分は相手に戻り、あなたの取り分は待機期間の後に戻ります。", "Paying…": "支払い中…", "✓ Payment settled": "✓ 支払いが確定しました", "It reached the peer at once, and can no longer be undone.": "支払いは即座に相手に届き、もう取り消すことはできません。", "Payment pending": "支払いは保留中です", "The peer went offline during the payment. It completes on its own when the peer reconnects.": "支払いの途中で相手がオフラインになりました。相手が再接続すると自動的に完了します。", "The peer has not confirmed it yet. It completes on its own, even after a reconnection: the balances above show it once it does.": "相手はまだ確認していません。再接続後であっても自動的に完了し、完了すると上の残高に反映されます。", "Closing…": "閉鎖中…", "The peer went offline during the closing. It completes on its own when the peer reconnects.": "閉鎖の途中で相手がオフラインになりました。相手が再接続すると自動的に完了します。", "✓ Closing requested": "✓ 閉鎖を依頼しました", "Payment not made": "支払いは行われませんでした", "Channel not closed": "チャネルは閉じられませんでした", "Amount": "金額", "Total debited": "引き落とし合計", "Balance after": "処理後の残高", "Payment not prepared": "支払いを準備できませんでした", "No funds have moved.": "資金は動いていません。", "Channel": "チャネル", "Not a verified contact": "検証済みの連絡先ではありません", "Contacts": "連絡先", "Your name for this contact": "この連絡先の呼び名", "Found by": "検索方法", "Their registered name": "登録名", "Their identity address": "相手のアイデンティティアドレス", "Add": "追加", "My identity": "自分のアイデンティティ", "Check": "確認", "closed · funds returned": "閉鎖済み · 資金返却済み", "✓ verified": "✓ 検証済み", "not verified": "未検証", "connected": "接続中", "Verify": "検証", "Connect": "接続", "Confirm the removal": "削除を確定", "Remove": "削除", "Contact": "連絡先", "Contact not added": "連絡先を追加できませんでした", "✓ Contact added": "✓ 連絡先を追加しました", "Verify it with words read aloud before paying it: until then, nothing proves who holds this identity.": "支払う前に、声に出して読む単語で検証してください。それまでは、このアイデンティティを誰が持っているかを証明するものはありません。", "Four words are enough between people who know each other's voice; take six for a large amount or someone you have never heard.": "互いの声を知っている相手なら4語で十分です。高額の場合や声を聞いたことのない相手には6語を選んでください。", "4 words": "4語", "6 words": "6語", "✓ Connected": "✓ 接続しました", "Calling this contact…": "この連絡先に接続中…", "Looking for this contact…": "この連絡先を探しています…", "Verification started": "検証を開始しました", "registered": "登録済み", "Name not checked": "名前を確認できませんでした", "Enter the name you want.": "希望する名前を入力してください。", "Names are not open yet": "名前はまだ利用できません", "No opening block has been set for this network yet.": "このネットワークではまだ開始ブロックが決まっていません。", "Name taken": "使用済みの名前", "This name is already taken.": "この名前はすでに使われています。", "Name too close to another": "他の名前に似すぎています", "It could be mistaken for a name already registered:": "登録済みの次の名前と取り違えられるおそれがあります：", "The price is destroyed": "代金は消滅します", "Registering takes two transactions, confirmed in the next blocks.": "登録には2つのトランザクションが必要で、次のブロックで承認されます。", "Name to register": "登録する名前", "Price, destroyed": "代金（消滅）", "Network fee": "ネットワーク手数料", "Register for good": "確定して登録", "✓ Registration sent": "✓ 登録を送信しました", "The name shows as registered once a block confirms it, usually within a few minutes.": "ブロックで承認されると登録済みと表示されます。通常は数分以内です。", "With": "相手", "The words did not match": "単語が一致しませんでした", "Do not pay this peer: someone may stand between the two of you. No other verification is accepted on this connection until it reconnects.": "この相手に支払わないでください。2人の間に誰かが入り込んでいる可能性があります。再接続するまで、この接続では他の検証を受け付けません。", "Hide": "隠す", "waiting": "待機中", "Verification under way": "検証中", "The two wallets are drawing the words together. They appear here within a few seconds.": "2つのウォレットが一緒に単語を決めています。数秒以内にここに表示されます。", "Read these words aloud": "これらの単語を読み上げてください", "Both screens must show the same words, in the same order, in the same language. Read them to each other by phone or face to face.": "両方の画面に、同じ単語が同じ順序・同じ言語で表示されている必要があります。電話または対面で互いに読み上げてください。", "The words differ": "単語が違う", "The words match": "単語が一致する", "Not saved": "保存できませんでした", "Give this contact a name: the one you will see.": "この連絡先に、自分が見る名前を付けてください。", "✓ Contact verified": "✓ 連絡先を検証しました", "Payments to this contact no longer ask for the extra tick.": "この連絡先への支払いでは、追加のチェックが不要になります。", "This name is too close to a name already registered: it could be mistaken for it.": "この名前は登録済みの名前に似すぎていて、取り違えられるおそれがあります。", "This wallet already holds three names, the most allowed.": "このウォレットはすでに上限の3つの名前を持っています。", "Names are not open on this network yet.": "このネットワークではまだ名前を利用できません。", "Not a valid name: 3 to 30 characters, lowercase letters, digits and hyphens, the hyphen neither first nor last.": "無効な名前です。3〜30文字の小文字・数字・ハイフンで、ハイフンは先頭と末尾に使えません。", "No one has registered this name.": "この名前は誰も登録していません。", "This is your own wallet.": "これはあなた自身のウォレットです。", "This contact is not connected. Connect it first.": "この連絡先は接続されていません。先に接続してください。", "This contact runs an older version, which cannot verify contacts.": "この連絡先は、連絡先を検証できない古いバージョンを使っています。", "None of your peers knows where this contact listens yet. Try again in a minute.": "この連絡先の待ち受け先を知っているピアはまだいません。1分後にもう一度お試しください。", "A verification is already under way with this contact.": "この連絡先とはすでに検証中です。", "Your available balance is too low for the price and its fee.": "利用可能残高が代金と手数料に足りません。", "The name they registered on the chain. The contact is pinned to the key that owns it, for good.": "相手がチェーンに登録した名前です。連絡先は、その名前を所有する鍵に永久に固定されます。", "A peer connected right now, by the key its session proved.": "現在接続中の相手を、そのセッションが証明した鍵で追加します。", "No connected peer to add: every connected peer is already a contact, or none is connected.": "追加できる接続中の相手はいません。全員がすでに連絡先か、誰も接続していません。", "The identity address they gave you, starting with the network's prefix.": "相手から受け取った、ネットワークの接頭辞で始まるアイデンティティアドレスです。", "Enter the name they registered.": "相手が登録した名前を入力してください。", "Choose a connected peer.": "接続中の相手を選んでください。", "Enter their identity address.": "相手のアイデンティティアドレスを入力してください。", "Contact not removed": "連絡先は削除されませんでした", "Contact not connected": "連絡先に接続できませんでした", "Verification not started": "検証を開始できませんでした", "Registering…": "登録中…", "Name not registered": "名前を登録できませんでした", "a peer": "相手", "via Tor": "Tor経由", "No peer connected: this node cannot know whether it is up to date.": "接続中のピアがありません。このノードは最新かどうか判断できません。", "Up to date with the known peers.": "既知のピアと同期済みです。", "Synchronization in progress. The balances shown are incomplete.": "同期中です。表示中の残高は不完全です。", "name registration": "名前の登録", "to my identity address": "自分のアイデンティティアドレスへ", "Funds on your identity address": "アイデンティティアドレスに資金があります", "On the identity address": "アイデンティティアドレス上", "They do not count in your balance. The next name you register uses them first; or bring them back now, less a network fee.": "これらは残高に含まれません。次に名前を登録するときに優先して使われます。または、ネットワーク手数料を差し引いて今すぐ残高に戻せます。", "Bring them back to my balance": "残高に戻す", "✓ On its way back": "✓ 戻しています", "It joins your balance once a block confirms it.": "ブロックで承認されると残高に加わります。", "Not brought back": "戻せませんでした", "Nothing is left on your identity address.": "アイデンティティアドレスには何も残っていません。", "What is left on your identity address is smaller than the fee to bring it back.": "アイデンティティアドレスの残額は、戻すための手数料より少額です。", "Find someone by their name": "名前で相手を探す", "Check together with words read aloud": "読み上げた言葉で一緒に確認する", "Pay in a second": "一瞬で支払う", "Search": "検索", "their name": "相手の名前", "Amount to set aside (Q21)": "確保する金額 (Q21)", "You can send": "送れる額", "They can send": "相手が送れる額", "Set aside": "取り置き額", "Archives": "アーカイブ", "State": "状態", "My name": "自分の名前", "Other ways to add someone": "ほかの追加方法", "Check with words": "言葉で確認", "Type the name they gave you.": "教えてもらった名前を入力してください。", "Being registered": "登録中", "This name is being registered right now. Try again in a few minutes.": "この名前はいま登録中です。数分後にもう一度お試しください。", "Not found": "見つかりません", "No one has registered this name. Check the spelling with them.": "この名前は誰も登録していません。相手に綴りを確認してください。", "Registered on the chain": "チェーンに登録済み", "This is your own name.": "これはあなた自身の名前です。", "Add to my contacts": "連絡先に追加", "Next: connect, then make sure it is really them with words read aloud.": "次は接続して、読み上げた言葉で本人か確かめましょう。", "The words appear on both screens within a few seconds, in a box that stays in view.": "数秒以内に、両方の画面の見える位置の枠に言葉が表示されます。", "My identity address": "自分のアイデンティティアドレス", "The long form of your names, for those who add you without them. It is not an address to pay: funds sent to it do not show in your balance.": "名前を使わずにあなたを追加する人のための、名前の長い形です。支払い用のアドレスではありません。ここに送られた資金は残高に表示されません。", "Change, in grey": "おつり（灰色）", "A payment almost never spends a coin of the exact size: the wallet spends a bigger one, and the difference comes back to it as change, like a bill handed back. On a payment, the grey amount under Received is that change: your own money coming back, not money received. Sent is what actually left the wallet, fee included.": "支払いでちょうどの大きさのコインを使うことはほとんどありません。ウォレットは大きめのコインを使い、差額はおつりとして戻ります。支払いの行で「受取」の下に灰色で表示される金額はこのおつりで、受け取ったお金ではなく自分のお金が戻ってきたものです。「送金」が実際にウォレットから出た額（手数料込み）です。", "change back": "おつり", "Later": "後で", "Private channel": "プライベートチャネル", "Pay the people close to you in a second, almost without fees.": "身近な人に、ほぼ手数料なしで一瞬で支払えます。", "My names": "私の名前", "Your name": "あなたの名前", "Funds set aside for this channel": "このチャネルに取り置く資金", "Open the channel": "チャネルを開く", "All my channels": "すべてのチャネル", "Every channel in use, also with peers who are not in your contacts.": "使用中のすべてのチャネル。連絡先にない相手とのものも含みます。", "Month": "月", "Year": "年", "Closed on": "閉鎖日", "Put in": "預け入れ", "Paid or received": "支払い・受け取り", "Came back": "戻った額", "Closed channels, kept for good. Their funds are back in your balance; each close also shows in the Activity.": "閉じたチャネルはずっと保存されます。資金は残高に戻っており、各閉鎖は「履歴」にも表示されます。", "What is a private channel?": "プライベートチャネルとは?", "Opening fee": "開設手数料", "Ready after": "利用可能まで", "This copy of the wallet is older than the channel": "このウォレットのコピーはチャネルより古いものです", "It was probably restored from an older backup. Nothing can be paid or closed from it: that would risk your funds.": "おそらく古いバックアップから復元されたものです。このコピーからは支払いも閉鎖もできません。資金を危険にさらすためです。", "Reconnecting with the other side: payments resume in a few seconds.": "相手と再接続中です。数秒で支払いが再開します。", "They can send you": "相手から受け取れる額", "In the channel": "チャネル内の合計", "If the closing was interrupted by a lost connection, this finishes it.": "接続が切れて閉鎖が中断された場合は、これで完了します。", "Then it moves to the Archives, below.": "その後、下の「アーカイブ」に移ります。", "This contact cannot be reached right now: their wallet must be open.": "この連絡先には今は届きません。相手のウォレットが開いている必要があります。", "Is it really them? Call them, or meet them: both screens show the same words. Read them to each other, then say whether they match.": "本当にその人ですか? 電話するか会ってください。両方の画面に同じ言葉が表示されます。互いに読み上げて、一致するか答えてください。", "Never compare them by a message sent from this computer. Four words are enough between people who know each other's voice; take six for a large amount or someone you have never heard.": "このコンピューターから送るメッセージで比べてはいけません。互いの声を知っている間柄なら4語で十分です。高額の場合や声を聞いたことのない相手なら6語にしてください。", "The connection with this contact is not ready for a channel yet. Try again in a few seconds.": "この連絡先との接続は、まだチャネルの準備ができていません。数秒後にもう一度お試しください。", "How much to set aside? It is the most you can send them; what you do not send comes back to you when the channel closes.": "いくら取り置きますか? これが相手に送れる上限です。送らなかった分はチャネルを閉じると戻ってきます。", "Choose a contact, or find someone by their name: a channel opens with a person you have checked.": "連絡先を選ぶか、名前で相手を探してください。チャネルは確認済みの相手と開きます。", "Remove this contact": "この連絡先を削除", "In this channel": "このチャネルでの取引", "No payment yet.": "まだ支払いはありません。", "you paid": "支払い", "you received": "受け取り", "All months": "すべての月", "All years": "すべての年", "No channel closed in this period.": "この期間に閉じたチャネルはありません。", "No closed channel yet.": "閉じたチャネルはまだありません。", "To": "宛先", "Closing fee, high so that it gets through": "閉鎖手数料 (確実に通るよう高め)", "paid by the side that opened the channel": "チャネルを開いた側が負担", "A closing agreed with the peer is faster and costs less: if it may come back, wait for it.": "相手と合意した閉鎖のほうが速く、費用も少なくて済みます。相手が戻ってくる可能性があるなら待ってください。", "to verify": "要確認", "no channel": "チャネルなし", "No contact yet. Find someone by their name, then check with them that it is really them.": "連絡先はまだありません。名前で相手を探し、本人であることを一緒に確認してください。", "Already in your contacts.": "すでに連絡先にあります。", "+ Create my name": "+ 名前を作成", "+ Another name": "+ 別の名前", "Bring them back to my balance…": "残高に戻す…", "Back to your balance": "残高に戻る額", "Bring them back": "戻す", "This copy of the wallet is older than the channel: nothing can be paid or closed from it. The other side closes the channel, and your share comes back by itself.": "このウォレットのコピーはチャネルより古いため、支払いも閉鎖もできません。相手がチャネルを閉じ、あなたの取り分は自動的に戻ります。", "The network fee rose since you confirmed it: nothing was sent. Check the new fee, then confirm again.": "確認後にネットワーク手数料が上がったため、何も送信していません。新しい手数料を確認して、もう一度確定してください。", "Closed without the other side: your share comes back after the safety delay. Nothing to do.": "相手なしで閉じました。あなたの取り分は安全のための待機期間の後に戻ります。何もする必要はありません。", "The other side broadcast an old state of the channel: the whole channel comes back to you once this is confirmed.": "相手がチャネルの古い状態を送信しました。これが承認されると、チャネルの全額があなたに戻ります。", "The channel is closing. Your share comes back to your balance by itself: nothing to do.": "チャネルを閉じています。あなたの取り分は自動的に残高に戻ります。何もする必要はありません。", "Closing in progress": "閉鎖中", "Open a private channel": "プライベートチャネルを開く", "Open this wallet regularly while the channel is open: it checks that the other side plays fair.": "チャネルが開いている間は定期的にこのウォレットを開いてください。相手が不正をしていないか確認します。", "This copy of the wallet is older than the channel: nothing can be paid from it.": "このウォレットのコピーはチャネルより古いため、支払いはできません。", "Your node has put the latest state on the chain. This panel shows the closing until your share is back in your wallet.": "ノードが最新の状態をチェーンに載せました。あなたの取り分がウォレットに戻るまで、このパネルで閉鎖の進み具合を表示します。", "The peer has the closing to sign. The closing transaction then waits for a block, and this panel follows it until the funds are back.": "相手が閉鎖に署名します。閉鎖取引はその後ブロックを待ち、資金が戻るまでこのパネルで追跡します。", "The people close to you find you by typing one of these names.": "身近な人は、これらの名前のいずれかを入力してあなたを見つけます。", "Choose your name: it is what the people close to you will type to find you. It is yours for life.": "名前を選んでください。身近な人があなたを見つけるために入力する名前です。生涯あなたのものです。", "This computer's clock seems late": "このコンピューターの時計が遅れているようです", "Several peers sent blocks dated in this computer's future, and they were refused. A clock running late cuts the wallet off from the network. Set this computer to the right time (automatic time), then restart the wallet.": "複数の相手から、このコンピューターにとって未来の日時のブロックが届き、拒否されました。時計が遅れているとウォレットはネットワークから切り離されます。このコンピューターを正しい時刻 (自動設定) に合わせてから、ウォレットを再起動してください。", "Type the code from your sheet.": "用紙のコードを入力してください。", "Not checked": "確認できませんでした", "Coins gathered": "まとめるコイン", "Back to you, in one coin": "1枚のコインとして戻る額", "Gather them": "まとめる", "When the other side reconnects, or when its holder closes it, the channel closes with its latest balances, and your share comes back to your balance by itself. Leave this wallet open until then.": "相手が再接続するか、相手がチャネルを閉じると、最新の残高でチャネルが閉じられ、あなたの取り分は自動的に残高に戻ります。それまでこのウォレットを開いたままにしてください。", "The other side seems to run an older copy of this channel": "相手はこのチャネルの古いコピーを使っているようです", "older copy": "古いコピー", "The other side is not reachable right now": "相手には今つながりません", "Its wallet must be open and connected: a computer asleep or closed drops the connection. Your funds stay in the channel, safe; you pay as soon as it is back.": "相手のウォレットが開いて接続されている必要があります。スリープ中や閉じたコンピューターでは接続が切れます。資金はチャネル内で安全に保たれ、相手が戻ればすぐに支払えます。", "Connect again": "再接続する", "The other side is not reachable right now: its wallet must be open and connected. Nothing was sent; pay again once it is back.": "相手には今つながりません。相手のウォレットが開いて接続されている必要があります。何も送信していません。相手が戻ったら、もう一度支払ってください。", "Coins are being added to this channel: payments and closes resume once the addition is buried in the chain, a few blocks.": "このチャネルにQ21を追加中です。追加がチェーンに埋まると(数ブロック)、支払いと閉鎖を再開できます。", "The other side's wallet cannot take an addition yet: it needs version 0.5.5 or later.": "相手のウォレットはまだ追加を受け付けられません。バージョン0.5.5以降が必要です。", "The other side made a payment at the same moment, which went first. Nothing was added: add again.": "相手が同時に支払いを行い、そちらが先に処理されました。何も追加されていません。もう一度追加してください。", "A payment is still settling in this channel. Try again in a few seconds.": "このチャネルでは支払いがまだ処理中です。数秒後にもう一度お試しください。", "adding Q21": "Q21を追加中", "Your last addition crossed a payment from the other side and was not made. You can add again.": "前回の追加は相手の支払いと重なったため、行われませんでした。もう一度追加できます。", "Add Q21": "Q21を追加", "Adding Q21 to the channel": "チャネルにQ21を追加中", "The other side is adding Q21 to the channel": "相手がチャネルにQ21を追加中", "Waiting for the other side to sign it.": "相手の署名を待っています。", "Signed by both sides. Waiting for a block to include it.": "双方が署名しました。ブロックに取り込まれるのを待っています。", "Payments in this channel pause until it is buried in the chain, then resume by themselves. Nothing to do.": "チェーンに埋まるまでこのチャネルの支払いは一時停止し、その後自動的に再開します。操作は不要です。", "you added to the channel": "チャネルに追加しました", "the other side added to the channel": "相手がチャネルに追加しました", "Add Q21 to this channel": "このチャネルにQ21を追加", "Amount to add (Q21)": "追加する金額(Q21)", "It comes from your available balance. Once the addition is buried in the chain, a few blocks, you can send that much more in this channel; payments pause until then.": "利用可能残高から差し引かれます。追加がチェーンに埋まると(数ブロック)、このチャネルでその分多く送れるようになります。それまで支払いは一時停止します。", "Addition not prepared": "追加を準備できませんでした", "This copy of the wallet is older than the channel: nothing can be added from it.": "このウォレットのコピーはチャネルより古いため、ここから追加はできません。", "Coins are being added to this channel already. Wait until the addition is buried.": "このチャネルにはすでにQ21を追加中です。追加が埋まるまでお待ちください。", "Your available balance is too low for this amount and the fee.": "この金額と手数料に対して利用可能残高が不足しています。", "Confirm the addition": "追加を確認", "An addition goes through the chain": "追加はチェーンを経由します", "Its coins leave your available balance now. Payments in this channel pause until it is buried in the chain, a few blocks; the channel stays the same, with the same person.": "追加分は今すぐ利用可能残高から出ます。チェーンに埋まるまで(数ブロック)このチャネルの支払いは一時停止します。チャネルも相手も変わりません。", "Amount added": "追加額", "Fee, on the chain": "手数料(チェーン上)", "In the channel afterwards": "追加後のチャネル内", "You can send afterwards": "追加後に送れる額", "Add now": "今すぐ追加", "Adding…": "追加中…", "✓ Addition under way": "✓ 追加を進めています", "Both sides signed it; it now waits for the chain. This panel follows it until payments resume.": "双方が署名し、チェーンを待っています。支払いが再開するまで、このパネルで経過を表示します。", "✓ Addition sent": "✓ 追加を送信しました", "The other side has not signed it yet: it completes on its own when it does.": "相手はまだ署名していません。署名されれば自動的に完了します。", "Nothing added": "何も追加されていません", "Kept to close it alone, comes back to you": "単独で閉じるために確保(後で戻ります)", "You can send in it": "このチャネルで送れる額", "The side that opened the channel keeps a tiny amount in it to be able to close it alone: send a little less.": "チャネルを開いた側は、単独で閉じられるようにごく少額を残しておきます。少し少なめに送ってください。", "Number of tries your computer made to find a block": "ブロックを見つけるためにこのコンピューターが試した回数", "Last block": "最新のブロック", "Mining memory": "マイニングのメモリ", "Memory that mining uses; it grows a little about every 2 months": "マイニングが使うメモリです。約 2 か月ごとに少し増えます", "Catching up with the network": "ネットワークに追いついています", "just now": "たった今", "since launch": "起動以降", "Tor is off": "Tor はオフです", "Other computers on the network see your internet address. Turn Tor on to stay anonymous.": "ネットワーク上の他のコンピューターから、あなたのインターネットアドレスが見えます。匿名でいるには Tor をオンにしてください。", "You are anonymous with Tor": "Tor で匿名になっています", "Your connection goes through Tor: no one can see your internet address or know where you are.": "接続は Tor を経由します。誰もあなたのインターネットアドレスを見ることも、居場所を知ることもできません。", "Tor is already included in the wallet: nothing to install, it starts by itself.": "Tor はウォレットに含まれています。インストールは不要で、自動的に起動します。", "On this computer, the wallet uses the Tor already installed: the Tor service, or Tor Browser left open.": "このコンピューターでは、すでにインストールされている Tor を使います。Tor サービス、または開いたままの Tor Browser です。", "The change applies the next time the wallet starts.": "変更は次回の起動時に反映されます。", "You use the network": "ネットワークを利用しています", "Your wallet connects to others to work. That is all it needs.": "ウォレットは他のコンピューターにつながって動作します。それだけで、すべてができます。", "A node is a computer that welcomes the others. The more there are, the stronger and more independent Q21 is.": "ノードとは、他のコンピューターを受け入れるコンピューターです。ノードが多いほど、Q21 は強く、独立したものになります。", "Your internet address will be visible: turn Tor on just above to hide it.": "あなたのインターネットアドレスが見えるようになります。隠すには、すぐ上で Tor をオンにしてください。", "With Tor, no one knows where you are. The change applies the next time the wallet starts.": "Tor を使えば、誰もあなたの居場所を知りません。変更は次回の起動時に反映されます。", "You are a hidden node": "隠れたノードです", "You are a node": "ノードになっています", "Others can also connect to you: you make the network stronger while staying anonymous. Thank you!": "他のコンピューターもあなたに接続できます。匿名のまま、ネットワークを強くしています。ありがとうございます!", "Others can also connect to you: you make the network stronger. Thank you!": "他のコンピューターもあなたに接続できます。ネットワークを強くしています。ありがとうございます!", "Become a node": "ノードになる", "Stop being a node": "ノードをやめる", "Your wallet will be a node the next time it starts.": "次回の起動時からノードになります。", "Your wallet will stop being a node the next time it starts.": "次回の起動時からノードではなくなります。", "Your blocks leave from your internet address. Turn Tor on to mine discreetly.": "見つけたブロックは、あなたのインターネットアドレスから送られます。目立たずにマイニングするには Tor をオンにしてください。", "Connected to 1 node through Tor": "Tor 経由で 1 つのノードに接続中", "With this code, you get your whole wallet back — addresses and funds — on any computer: Windows, Mac, Linux or Raspberry Pi. Just choose “I already have a backup code”.": "このコードがあれば、アドレスも資金も含めてウォレット全体を、どのコンピューターでも取り戻せます。Windows、Mac、Linux、Raspberry Pi に対応しています。「I already have a backup code」(バックアップコードを持っています)を選ぶだけです。", "If a private channel was open, your share comes back to your balance when the other person closes it. They close at the state they choose: a restored wallet can no longer contest an older one.": "プライベートチャネルが開いていた場合も、相手が閉じるとあなたの分は残高に戻ります。どの状態で閉じるかは相手が選びます。復元したウォレットは、より古い状態に異議を唱えられません。", "Never take a photo of this code and never save it online: anyone who reads it can take your funds. Do not confuse it with your": "このコードを写真に撮ったり、オンラインに保存したりしないでください。読んだ人は誰でもあなたの資金を持ち出せます。また、次のものと混同しないでください:", ", which only protects the wallet on this computer.": "。これはこのコンピューター上のウォレットを守るだけのものです。", "Test my backup code": "バックアップコードをテストする", "The code stays on your computer and is never saved.": "コードはこのコンピューターから出ることはなく、保存もされません。", "Code from your sheet": "用紙のコード", "Test my code": "コードをテスト", "✓ Your sheet is good!": "✓ 用紙は正しいです!", "It gets this wallet back. Keep it somewhere safe, away from the computer.": "このウォレットを取り戻せます。コンピューターから離れた安全な場所に保管してください。", "Why Q21 resists quantum computers": "Q21 が量子コンピューターに強い理由", "Give this address to the person who wants to send you Q21. It is a bit like your bank details.": "Q21 を送ってくれる人に、このアドレスを伝えてください。銀行口座番号のようなものです。", "The one above. Your older addresses stay valid forever: nothing gets lost.": "上に表示されているものです。以前のアドレスもずっと有効なので、何も失われません。", "Tip: create a new address for each person. It is free, and no one can link your payments together.": "ヒント:相手ごとに新しいアドレスを作りましょう。無料で、誰もあなたの支払いを結びつけられなくなります。", "All your addresses come from your backup code: it is enough to get them all back. Your balance is their total. Mining creates one per block found: they are tidied away below.": "すべてのアドレスはバックアップコードから作られます。コードがあれば、すべて取り戻せます。残高はそれらの合計です。マイニングでは見つけたブロックごとに 1 つ作られ、下にまとめてあります。", "Search your addresses": "自分のアドレスを検索", "A typo? The wallet spots it and blocks the payment.": "入力ミスがあれば、ウォレットが見つけて送金を止めます。", "Up to 8 digits after the decimal point.": "小数点以下 8 桁まで入力できます。", "Pay several people in one payment, and pay the fee only once.": "一度の送金で複数の人に支払え、手数料も 1 回分で済みます。", "Network fee (Q21)": "ネットワーク手数料 (Q21)", "Calculated automatically. You can change it.": "自動で計算されます。変更もできます。", "Fee setting (advanced)": "手数料の調整 (上級者向け)", "Leave 2. If the payment is refused for “fee too low”, put 3 or 4, then Recalculate the fee.": "通常は 2 のままにしてください。「手数料が低すぎる」と拒否されたら 3 か 4 にして、「手数料を再計算」を押してください。", "Recalculate the fee": "手数料を再計算", "Read the address carefully: no one will be able to undo a mistake.": "アドレスをよく確認してください。間違いは誰にも取り消せません。", "✓ Payment sent!": "✓ 送金しました!", "It will be confirmed in about 2 minutes, at the next block. You will see it in Activity.": "約 2 分後、次のブロックで確定します。「履歴」に表示されます。", "The fee had to rise slightly: what would come back to you as change is too small to keep. Raise the fee to the amount shown, or change the amount slightly.": "手数料を少し上げる必要があります。おつりが小さすぎて残せないためです。表示された手数料に上げるか、金額を少し変えてください。", "This address belongs to another network: nothing can be sent to it from here.": "このアドレスは別のネットワークのものです。ここからは送金できません。", "Invalid address: a character is probably mistyped.": "無効なアドレスです。おそらく 1 文字が間違っています。", "Your balance is too low for this amount and the fee.": "この金額と手数料に対して残高が足りません。", "A previous payment is not confirmed yet. Wait for the next block (about 2 minutes), then try again.": "前の送金がまだ確定していません。次のブロック (約 2 分) を待ってから、もう一度お試しください。", "This amount needs too many small coins at once. Gather your small coins with the button below, then send again.": "この金額には一度に多くの小さなコインが必要です。下のボタンで小さなコインをまとめてから、もう一度送ってください。", "The minimum amount is 0.0001 Q21.": "最小金額は 0.0001 Q21 です。", "The fee is too low. In “Fee setting (advanced)”, put 3 or 4, then Recalculate the fee.": "手数料が低すぎます。「手数料の調整 (上級者向け)」を 3 か 4 にして、「手数料を再計算」を押してください。", "No one receives it, not even a miner: it leaves the supply for good. The name is then yours for life, tied to this wallet's backup code. No one can take it from you, nor register a name that looks like it.": "誰も受け取りません。マイナーも受け取らず、永久に供給量から消えます。名前はこのウォレットのバックアップコードに結び付けられ、生涯あなたのものになります。誰もそれを奪うことも、似た名前を登録することもできません。", "This wallet has no identity yet: it needs a backup code and the post-quantum signer.": "このウォレットにはまだアイデンティティがありません。バックアップコードと耐量子署名機能が必要です。", "3 to 30 characters: lowercase letters, digits and hyphens. This name is yours forever, tied to your backup code. 3 names at most.": "3〜30 文字:英小文字、数字、ハイフン。この名前はずっとあなたのもので、バックアップコードに結びついています。最大 3 つまで。", "My verified contacts": "確認済みの連絡先", "A wallet connected right now": "いま接続しているウォレット", "This amount is set aside for this channel. You pay this person with it, and what remains comes back to your balance when the channel closes.": "この金額はこのチャネル用に取り分けられます。相手への支払いはここから行い、残りはチャネルを閉じたときに残高へ戻ります。", "Nothing proves who is behind it. Check together first with the words read aloud.": "相手が誰なのかを証明するものはありません。まず、読み上げた言葉で一緒に確認してください。", "I know who it is": "相手が誰か知っています", "“Arriving” is a payment you received: it becomes final in about a second.": "「受取中」は受け取った支払いです。約 1 秒で確定します。", "You set an amount aside for one person. Then you pay each other instantly and almost for free. When it closes, each one gets their share back.": "ある人のために金額を取り分けます。その後は、互いに一瞬で、ほぼ無料で支払えます。閉じるときに、それぞれが自分の分を受け取ります。", "Amount too high: send at most what “You can send” shows.": "金額が多すぎます。「送金できる額」に表示された額までにしてください。", "Only recent movements are shown. Older ones are not lost: they are in your balance.": "最近の履歴だけを表示しています。古いものも失われてはおらず、残高に含まれています。", "Confirmations: the number of blocks added since the payment. From 1, it is confirmed.": "確認数:支払い後に追加されたブロックの数です。1 以上なら確定しています。", "My contacts": "連絡先", "Choose a contact and the address fills in by itself.": "連絡先を選ぶと、アドレスが自動で入力されます。", "Choose a contact…": "連絡先を選ぶ…", "Save the addresses you send to under a name: Mum, Dad, an exchange… Each address is checked before it is saved.": "送金先のアドレスを名前付きで保存できます(お母さん、お父さん、取引所など)。保存の前に、アドレスは必ず確認されます。", "Add a contact": "連絡先を追加", "Contact name": "連絡先の名前", "Address": "アドレス", "What is it for? (optional)": "用途 (任意)", "What is it for?": "用途", "No contact yet. Add the addresses you send to, to find them again in one click.": "まだ連絡先がありません。送金先のアドレスを追加すると、ワンクリックで呼び出せます。", "Give this contact a name.": "この連絡先に名前を付けてください。", "Paste the address of this contact.": "この連絡先のアドレスを貼り付けてください。", "Save this contact?": "この連絡先を保存しますか?", "Check the address character by character: a payment to a wrong address cannot be undone.": "アドレスを 1 文字ずつ確認してください。間違ったアドレスへの送金は取り消せません。", "Save this contact": "この連絡先を保存", "✓ Contact saved": "✓ 連絡先を保存しました", "Contact not saved": "連絡先は保存されませんでした", "Remove this contact? The address itself is not affected.": "この連絡先を削除しますか?アドレス自体には影響しません。", "Yes, remove": "はい、削除します", "✓ Contact removed": "✓ 連絡先を削除しました", "Save this address in My contacts": "このアドレスを連絡先に保存", "This address belongs to another network.": "このアドレスは別のネットワークのものです。", "Your contacts are full: remove one first.": "連絡先がいっぱいです。先に 1 件削除してください。", "This contact no longer exists.": "この連絡先はもうありません。", "Each amount must be at least 0.0001 Q21.": "各金額は 0.0001 Q21 以上にしてください。", "Wallet sections": "ウォレットのセクション", "a name, a number (#12) or part of an address": "名前、番号 (#12)、またはアドレスの一部", "Also show the mining addresses": "マイニング用のアドレスも表示", "the wallet starts.": "ウォレットの起動時に反映されます。", "Show only": "表示する種類", "who or what it is for — visible only to you": "誰に、何のためのものか — あなただけに見えます", "received": "受取", "sent": "送金", "Amounts sent incomplete": "送金額が不完全です", "For at least one payment, the coin spent predates the window examined: its value was not found, so the amount sent cannot be established. These amounts are shown preceded by “≥” — a minimum, not a fact.": "少なくとも 1 件の送金で、使われたコインが調べた範囲より古いため、その金額が見つからず、送金額を確定できません。これらの金額には「≥」が付いています。最小値であり、確定値ではありません。", "Program version": "プログラムのバージョン", "the one you are running — compare it with the version announced in the release": "実行中のバージョンです。リリースで告知されたバージョンと比べてください", "Single-use address": "一度だけ使うアドレス", "Reuse": "再利用", "Scheme": "方式", "Requesting…": "リクエスト中…", "Address not created": "アドレスは作成されませんでした", "Address of another recipient": "別の受取人のアドレス", "not confirmed yet": "まだ確定していません", "Follow this transaction in the explorer": "エクスプローラーでこの取引を確認する", "Reference:": "参照番号:", "Payment rejected": "送金は拒否されました", "Sending…": "送金中…", "Partial history": "一部の履歴", "Your funds are not lost": "資金は失われていません", ": the balance is still correct. Close and reopen the wallet: it will request these blocks from the network again.": "。残高は正しいままです。ウォレットを閉じて開き直すと、これらのブロックをネットワークに再度要求します。", "History unavailable": "履歴を表示できません", "No address derived yet. The button above creates one.": "まだアドレスがありません。上のボタンで作成できます。", "Nothing yet. Your first movements will appear here — receive Q21 from the Receive tab, or find a block from the Mine tab.": "まだ何もありません。最初の入出金はここに表示されます。「受け取る」タブで Q21 を受け取るか、「マイニング」タブでブロックを見つけてください。", "mining rewards: they belong to you, but cannot be used yet": "マイニング報酬:あなたのものですが、まだ使えません", "No block found yet. It is a lottery: the switch above buys attempts, and luck decides when.": "まだブロックは見つかっていません。これは抽選のようなものです。上のスイッチで試行を重ね、いつ当たるかは運次第です。", "Y": "Y", "outgoing": "送金", "incoming": "受取", "Another contact already has this name, or one that looks just like it.": "別の連絡先がすでにこの名前、またはそっくりな名前を使っています。", "Another contact already has this name.": "別の連絡先がすでにこの名前を使っています。", "The other side says this copy is old": "相手は、このコピーが古いと言っています", "It never proved it. If you restored this wallet from a backup, do not close alone: an old copy closed alone can lose the whole channel. If you did not, you can go on.": "相手はそれを証明していません。このウォレットをバックアップから復元した場合は、単独で閉じないでください。古いコピーを単独で閉じると、チャネル全体を失うことがあります。復元していなければ、続けて構いません。", "I did not restore this wallet from a backup": "このウォレットをバックアップから復元していません", "Tick the box first, only if this wallet was not restored from a backup.": "このウォレットをバックアップから復元していない場合のみ、先にチェックを入れてください。", "The other side said this copy is older, without proving it. Close alone only if this wallet was not restored from a backup.": "相手はこのコピーが古いと言いましたが、証明していません。このウォレットをバックアップから復元していない場合のみ、単独で閉じてください。", "This name cannot be used: it looks like another contact's, or imitates letters. Choose another.": "この名前は使えません。別の連絡先の名前に似ているか、文字をまねた記号が含まれています。別の名前にしてください。", "This name is written with characters that imitate letters: write it with ordinary letters.": "この名前には文字をまねた記号が使われています。普通の文字で書いてください。", "⚠ Looks like another contact:": "⚠ 別の連絡先に似ています:", ". Check the address before paying.": "。支払う前にアドレスを確認してください。", "This name looks like another contact's. Check the address character by character.": "この名前は別の連絡先の名前に似ています。アドレスを 1 文字ずつ確認してください。", "This wallet signs with a different signature than the default one, and payment channels need the default one. To open channels, create a new wallet with the default signature.": "このウォレットは既定とは別の署名方式を使っていますが、プライベートチャネルには既定の署名方式が必要です。チャネルを開くには、既定の署名方式で新しいウォレットを作成してください。", "This wallet signs with a different signature than the default one: a closing agreed with the other side would pay it an address it cannot spend. Close the channel alone: your share comes back to your identity address, where a button brings it back to your balance.": "このウォレットは既定とは別の署名方式を使っています。相手と合意して閉じると、このウォレットが使えないアドレスに支払われてしまいます。チャネルは単独で閉じてください。あなたの取り分はアイデンティティアドレスに戻り、ボタンひとつで残高に戻せます。", "Close this channel alone": "このチャネルを単独で閉じる", "The channel closes from this wallet, without the other side. Your share comes back after the delay agreed at the opening.": "チャネルは相手なしで、このウォレットから閉じられます。あなたの取り分は、開設時に合意した期間の後に戻ります。", "You can now open a channel with this contact, or verify it.": "この連絡先とチャネルを開いたり、確認したりできるようになりました。", "Through Tor, this takes up to a minute.": "Tor 経由のため、最大で1分ほどかかります。", "The computers you are connected to are asked where it is.": "接続中のコンピューターに、この連絡先の居場所を問い合わせています。", "Opening in progress": "開設中", "Waiting for a block to include the funding.": "資金のトランザクションがブロックに入るのを待っています。", "The channel opens once the last block is in: payments can start then.": "最後のブロックが入るとチャネルが開き、支払いを始められます。", "Trying to reach this contact…": "この連絡先への接続を試みています…", "Their computer may have just woken up or been updated: this can take a few minutes. The wallet tries again by itself.": "相手のコンピューターはスリープから復帰したばかりか、更新されたばかりかもしれません。数分かかることがあります。ウォレットが自動で再試行します。", "This contact cannot receive calls yet": "この連絡先はまだ着信を受けられません", "But they can call you: ask them to press Connect on their side. Meanwhile, the wallet keeps looking for them.": "ただし、相手からあなたに接続できます。相手側で「接続」を押してもらってください。その間もウォレットは相手を探し続けます。", "This contact cannot be reached for now": "この連絡先には今は接続できません", "Their wallet is probably closed, or their computer asleep. Nothing is lost: press Connect again later, or ask them to call you.": "相手のウォレットが閉じているか、コンピューターがスリープ中のようです。何も失われていません。後でもう一度「接続」を押すか、相手から接続してもらってください。", "But they can call you: ask them to press Connect on their side.": "ただし、相手からあなたに接続できます。相手側で「接続」を押してもらってください。", "Tor is preparing your address: your contacts can call you in a few minutes.": "Tor があなたのアドレスを準備しています。数分後には連絡先から接続できるようになります。", "Your contacts can call you: your address answers.": "連絡先からあなたに接続できます。あなたのアドレスは応答しています。", "Your address does not answer right now. The wallet starts Tor again by itself: nothing to do for now.": "あなたのアドレスは今は応答していません。ウォレットが自動で Tor を再起動します。今は何もする必要はありません。", "Your address is being set up on the network, a few minutes after the wallet opens or the computer wakes: your contacts can call you in a moment.": "ウォレットを開いた後やコンピューターの復帰後、数分であなたのアドレスがネットワーク上に用意されます。まもなく連絡先から接続できるようになります。", "Your contacts cannot call this wallet for now: on the Network page, turn on “Become a node” (with Tor, your address stays hidden). You can still call them.": "今は連絡先からこのウォレットに接続できません。ネットワークのページで「ノードになる」をオンにしてください(Tor を使えばアドレスは隠れたままです)。あなたから相手に接続することはできます。", "It was probably restored from a backup, and can no longer pay or close safely. If you did not restore this wallet from a backup either, close the channel now: the other side gets its share back, and yours comes back after the delay.": "おそらくバックアップから復元されたもので、安全に支払いや閉鎖ができません。このウォレットもバックアップから復元していなければ、今すぐチャネルを閉じてください。相手は自分の取り分を受け取り、あなたの取り分は待機期間の後に戻ります。", "The other side seems to run an older copy": "相手は古いコピーを使っているようです", "Close alone only if this wallet was not restored from a backup: if it was, its latest state is an old one, and closing alone could lose the whole channel.": "このウォレットをバックアップから復元していない場合にのみ、単独で閉じてください。復元した場合、その最新の状態は古いもので、単独で閉じるとチャネル全体を失うことがあります。", "The other side seems to run an older copy of the channel. Close alone only if this wallet was not restored from a backup.": "相手はチャネルの古いコピーを使っているようです。このウォレットをバックアップから復元していない場合にのみ、単独で閉じてください。", "The words changed on the screen: read the new words aloud together, then answer again.": "画面の単語が変わりました。新しい単語を一緒に声に出して読んでから、もう一度答えてください。", "The wallet has stopped": "ウォレットは停止しています", "This page no longer shows anything. Start Q21 Wallet again: it opens a new page. You can close this one.": "このページにはもう何も表示されません。Q21 Wallet をもう一度起動すると、新しいページが開きます。このページは閉じてかまいません。", "The chain was reorganized and this channel's funding must confirm again. Nothing is lost: payments resume by themselves once it does, usually within a few blocks.": "チェーンが再編成されたため、このチャネルの資金をもう一度確認する必要があります。何も失われていません。確認されれば、通常は数ブロックで支払いが自動的に再開します。", "You already have many recent channels with this contact. Closed channels stay watched for about a day for your safety; you can open a new one tomorrow.": "この連絡先とは最近のチャネルがすでに多数あります。閉じたチャネルは安全のため約1日監視されます。明日には新しいチャネルを開けます。", "the wallet has stopped": "ウォレットは停止しました", "the wallet does not answer": "ウォレットが応答しません", "The last addition to this channel is still being secured: you can add again in about a day. Payments go on meanwhile.": "このチャネルへの直前の追加はまだ確定処理中です。約 1 日後に再び追加できます。その間も支払いは続けられます。", "The last 10 blocks came about every minute": "直近 10 ブロックは約 1 分ごとに届きました", "The last 10 blocks came about every 2 minutes": "直近 10 ブロックは約 2 分ごとに届きました", "This addition can no longer happen: a coin it was to add was spent elsewhere. Close the channel without the other side: your share comes back after the channel's delay.": "この追加はもう行えません。追加するはずだったコインが別の場所で使われました。相手なしでチャネルを閉じてください。あなたの取り分はチャネルの待機期間の後に戻ります。", "This addition can no longer happen": "この追加はもう行えません", "A coin it was to add has been spent elsewhere, so it will never be in a block. Payments in this channel cannot resume: close it without the other side, below. Your share comes back to your balance after the channel's delay.": "追加するはずだったコインが別の場所で使われたため、この追加がブロックに入ることはありません。このチャネルでの支払いは再開できません。下のボタンから相手なしで閉じてください。あなたの取り分はチャネルの待機期間の後に残高へ戻ります。", "given up": "放棄", "nothing": "なし", "its name now belongs to someone else": "その名前は現在別の人のものです", "Once the closing fee is paid, your share of this channel would be too small for the chain to keep, and would be lost. Let the other side close it.": "閉鎖手数料を払うと、このチャネルのあなたの取り分はチェーンが保持できないほど小さくなり、失われます。相手側に閉じてもらってください。", "Fee to bring your share to your wallet": "取り分をウォレットへ戻す手数料", "Most it could be, if a tiny leftover can't be returned": "返せないほど小さいおつりが出る場合の上限", "Check that the code written on your sheet is right, without changing anything in your wallet.": "用紙に書いたコードが正しいか確認します。ウォレットは何も変わりません。", "Type it from your sheet: pasting is not accepted here. Only its beginning and its last four characters stay visible.": "用紙を見ながら入力してください。ここでは貼り付けできません。表示されるのは最初の部分と最後の4文字だけです。", "This code is not right.": "このコードは正しくありません。", "Type the code from your sheet: pasting is not accepted here.": "用紙を見ながらコードを入力してください。ここでは貼り付けできません。", "Erased after two minutes without typing.": "2分間入力がなかったため消去しました。", "Too many attempts. Wait a minute.": "試行回数が多すぎます。1分待ってください。", "No peer connected: an entry point refused this connection because too many nodes from your network are already connected to it (at most 4 per home connection).": "接続中のピアがありません。あなたのネットワークからすでに多くのノードが接続しているため、エントリーポイントがこの接続を拒否しました(1 つの回線につき最大 4 台)。", "Starting…": "起動中…", "Speed": "速さ", "Economy: may wait several blocks": "エコノミー: 数ブロック待つことがあります", "Normal": "通常", "Fast: next block, pays more": "高速: 次のブロック、手数料は高め", "The fee follows the speed. When the network is busy, Fast pays more to go first.": "手数料は速さに応じて決まります。ネットワークが混んでいるとき、「高速」は多めに払って先に通ります。", "Accelerate": "加速する", "Accelerate this payment": "この支払いを加速する", "A new transaction from your wallet to itself spends the change of this payment and pays for both: miners take them together, in one of the next blocks.": "あなたのウォレットから自分自身への新しい取引が、この支払いのおつりを使って両方の手数料を払います。マイナーは両方を一緒に、次のいずれかのブロックに入れます。", "Extra fee": "追加の手数料", "Accelerating…": "加速中…", "✓ Payment accelerated": "✓ 支払いを加速しました", "Both should be confirmed in one of the next blocks.": "両方とも次のいずれかのブロックで承認されるはずです。", "This payment could not be accelerated": "この支払いは加速できませんでした", "The network is full: getting in now costs more than the wallet pays on its own. Wait a few blocks, or type a fee yourself.": "ネットワークが満杯です。いま入るには、ウォレットが自動で払う額より多くかかります。数ブロック待つか、手数料を自分で入力してください。", "Your share of this channel is too small to pay the closing fee. Let the other side close it, or close it without the other side.": "このチャネルのあなたの取り分では閉鎖手数料を払えません。相手側に閉じてもらうか、相手なしで閉じてください。", "The network is full": "ネットワークが満杯です", "Yes, I accept": "はい、承諾します", "No, I cancel": "いいえ、取り消します", "Your payment is kept waiting; it will leave as soon as possible. Leave the wallet open.": "支払いを送信待ちにしました。送れるようになりしだい送られます。ウォレットは開いたままにしてください。", "Cancel this payment": "この支払いを取り消す", "Payment canceled. Nothing was sent or debited.": "支払いを取り消しました。何も送られず、引き落とされてもいません。", "Your payment could not leave in 24 hours. Nothing was sent or debited.": "24 時間以内に支払いを送れませんでした。何も送られず、引き落とされてもいません。", "Waiting to leave": "送信待ち", "Maximum fee (Q21)": "最大手数料 (Q21)", "Maximum fee": "最大手数料", "including": "うち", "Q21 waiting to leave": "Q21 が送信待ち", "Leaving now": "送信中", "It is leaving right now and can no longer be canceled.": "いま送信中のため、もう取り消せません。", "Your payment has left.": "支払いは送信されました。", "The maximum fee cannot be lower than the one proposed.": "最大手数料は、提案された額より低くできません。", "The wallet did not answer. You can press “Yes, I accept” again: the payment is never kept twice.": "ウォレットから応答がありません。「はい、承諾します」をもう一度押しても大丈夫です。支払いが二重に送信待ちになることはありません。", "Look at “Waiting to leave”: if the payment is there, you can cancel it.": "「送信待ち」を確認してください。支払いがあれば、そこで取り消せます。", "The list of payments kept waiting could not be read: none of them will leave. Look at your history before sending again.": "送信待ちの支払いの一覧を読み取れませんでした。その中の支払いは送られません。もう一度送る前に、履歴を確認してください。", "Instant payment": "即時支払い", "Right away, with no fee, with these people.": "この人たちとは、すぐに、手数料なしで。", "offline": "オフライン", "busy": "処理中", "a person": "新しい相手", "· updating…": "· 更新中…", "Or an address": "またはアドレス", "online": "オンライン", "Edit": "修正する", "verified": "検証済み", "None": "なし", "Paid": "支払い完了", "Payment on its way": "支払い処理中", "Result not known yet": "結果はまだ不明です", "The wallet did not answer. This page is reading the private channel to find out: do not send again.": "ウォレットから応答がありません。このページがプライベートチャネルを読み取って確認しています。もう一度送らないでください。", "The private channel is closing": "プライベートチャネルを閉じています", "The private channel is closing before this payment was confirmed. What you get back will show whether it counted: look at it before paying again.": "この支払いが確認される前に、プライベートチャネルが閉じられています。もう一度支払う前に、戻ってくる額を確認してください。", "Check before sending again": "再送信する前に確認してください", "Back to home": "ホームに戻る", "Back to the payment": "支払いに戻る", "you can still send": "まだ送れる額", "they can send you": "相手から受け取れる額", "Get my Q21 back": "Q21を戻す", "Between you two": "二人の間の履歴", "You added": "あなたが追加", "If the other person ever put an old balance on the chain, your wallet must be open to correct it in time.": "相手が古い残高をチェーンに出した場合、期限内に訂正するには、あなたのウォレットが開いている必要があります。", "Add a person to instant payment": "即時支払いに相手を追加", "Who?": "相手", "Check together": "一緒に確認", "Their name, their @name or their address": "相手の名前、@名前、またはアドレス", "Their wallet must be open for the next step: you will compare 6 words together.": "次のステップでは、相手のウォレットが開いている必要があります。一緒に6つの単語を比べます。", "In your contacts": "連絡先にいます", "in your contacts": "連絡先にいます", "instant payment on": "即時支払い有効", "Found on the network": "ネットワーク上で見つかりました", "New person": "新しい相手", "Identity address": "アイデンティティアドレス", "It is them": "この人です", "Ask this person for the @name they registered, or for the identity address shown in their private channel tab.": "この人に、登録した@名前か、「プライベートチャネル」タブに表示されるアイデンティティアドレスを聞いてください。", "Try again": "もう一度試す", "Never compare them by a message sent from this computer.": "このコンピューターから送るメッセージで比べてはいけません。", "It is what you will be able to send them instantly. You can add more later, or get it back less the closing fee.": "即時支払いで送れる額です。後で追加することも、閉鎖手数料を差し引いて戻すこともできます。", "Other": "その他", "Nothing shows as opened": "開設されたものは表示されていません", "The wallet did not answer. This page is reading the list of private channels to find out: do not start again.": "ウォレットから応答がありません。このページがプライベートチャネルの一覧を読み取って確認しています。もう一度始めないでください。", "Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.": "この人を知っていて、いま対面で、または以前から知っている番号との通話で話している場合にだけ続けてください。単語が証明するのは、聞こえている声の主のウォレットであることだけで、その声が誰のものかは証明できません。声はまねできます。Q21にはサポート窓口がなく、プロジェクトの誰もウォレットを確認しません。", "Turn it on": "有効にする", "Nothing has left so far": "今のところ何も送られていません", "A payment is being settled. The amounts show again once it is done.": "支払いを処理しています。完了すると金額が再び表示されます。", "A payment left after all": "支払いが後から送られました", "The wallet did not answer, and nothing shows as opened. Look at “Instant payment” on Home in a minute before trying again.": "ウォレットから応答がなく、開設されたものは表示されていません。再試行する前に、1分後にホームの「即時支払い」を確認してください。", "Ask this person for their @name or identity address.": "この人に、@名前かアイデンティティアドレスを聞いてください。", "Closing fee, when you turn it off": "閉鎖手数料（停止するとき）", "waiting for them": "応答待ち", "The opening was given up. Nothing had left your wallet.": "開設を取りやめました。ウォレットからは何も出ていません。", "In your address book": "アドレス帳から", "saved address": "保存済みのアドレス", "Click a person to pay them instantly. The “Send” button is for ordinary transfers, over the chain.": "相手を選ぶと、即時に支払えます。「送る」ボタンは、チェーン上の通常の送金に使います。", "The payment arrives right away, with no fee.": "支払いはすぐに届き、手数料はかかりません。", "Nothing to send for now": "今は送れるQ21がありません", "Too much for this channel": "このチャネルで送れる額を超えています", "Not possible right now": "今は利用できません", "Do not send it again.": "もう一度送らないでください。", "Add Q21 to the channel": "チャネルにQ21を追加", "Send over the chain, with a fee": "チェーンで送る（手数料あり）", "Another payment is being sent. Try again in a few seconds.": "別の支払いを送信中です。数秒後にもう一度お試しください。", "Arrival": "到着", "Right away": "すぐに", "Pay right now": "今すぐ支払う", "the network is confirming it, you can use it afterwards": "ネットワークが承認中です。承認後に使えます", "the network is confirming them, you can use them afterwards": "ネットワークが承認中です。承認後に使えます", "transfer confirmed, added to your balance": "送金が承認され、残高に加わりました", "waiting for the first block": "最初のブロックを待っています", "This wallet is connected to nobody: it sees no new block for now.": "このウォレットは誰とも接続していないため、今は新しいブロックが見えません。", "This wallet is catching up with the network: the count follows.": "このウォレットはネットワークに追いついている途中です。数は後から更新されます。", "paid through the private channel": "プライベートチャネルで支払い", "available for instant payments": "即時支払いに使えます", "Did you mean one of your contacts?": "連絡先のこの人ですか？", "These names are close to each other: check which one it is.": "似た名前があります。どれが正しいか確認してください。", "A registered name looks the same as this one. It may belong to someone else: ask this person for the exact name, letter by letter.": "これとよく似た登録名があります。別の人のものかもしれません。正確な名前を、一文字ずつ本人に確認してください。", "Look for": "検索", "Get your Q21 back": "Q21を戻す", "In the channel, yours": "チャネル内のあなたの分", "Closing fee, taken from your share": "閉鎖手数料（あなたの分から差し引き）", "Usable": "使える時期", "The channel changed since your review: these are the new figures.": "確認中にチャネルが変わりました。新しい金額を表示しています。", "The two wallets do not agree on this channel. The full mode says what can be done.": "2つのウォレットの間で、このチャネルの状態が一致していません。できることは詳細モードで確認できます。", "See the full mode": "詳細モードを見る", "Keep the channel": "チャネルを残す", "The wallet did not answer. This page is reading the private channel to find out: do not start again.": "ウォレットから応答がありません。このページがプライベートチャネルを読み取って確認しています。やり直さないでください。", "The channel is still open": "チャネルはまだ開いています", "Nothing in it was yours.": "このチャネルに、あなたの分はありませんでした。", "Your share joined your balance at the first block.": "あなたの分は、最初のブロックで残高に戻りました。", "You have nothing to do. The blocks that follow make the closing final.": "することはありません。続くブロックで、閉鎖が確定します。", "Keep this wallet open: it may have to answer in time.": "このウォレットを開いたままにしてください。期限内に対応が必要になることがあります。", "· no channel open": "· 開いているチャネルはありません", "being closed": "閉鎖中", "you have nothing to do": "することはありません", "keep this wallet open": "このウォレットを開いたままにしてください", "A private channel is closing": "プライベートチャネルが閉じられています", "A private channel is closed": "プライベートチャネルが閉じられました", "A private channel is being closed on the chain": "プライベートチャネルがチェーン上で閉じられています", "Channel closing": "閉鎖中のチャネル", "Channel closed": "閉じたチャネル", "It is another payment: go on": "別の支払いなので続ける", "A payment through a private channel is on its way: it completes by itself.": "プライベートチャネルでの支払いを処理中です。自動的に完了します。", "Cancel the waiting transfer": "待機中の送金を取り消す", "The wallet did not answer: the payment may have left. Look at Activity before sending again.": "ウォレットが応答しませんでした。送金はすでに出ている可能性があります。もう一度送る前に「履歴」を確認してください。", "the network has confirmed": "ネットワークが承認しました", "From a private channel or a swap": "プライベートチャネルまたは交換から", "Added to your balance": "残高に追加", "Address reusable without weakening the key. A new address per payment is still recommended, for privacy.": "このアドレスは再利用しても鍵は弱くなりません。ただし、プライバシーのため、支払いごとに新しいアドレスを使うことをおすすめします。", "One-time address: Lamport reveals the private key if it signs twice. Never reuse it.": "一度だけ使えるアドレスです。Lamportでは、二度署名すると秘密鍵が明らかになります。絶対に再利用しないでください。", "Q21 arriving": "Q21が届きつつあります", "This transfer is not kept waiting while that payment has no end.": "その支払いが終わるまで、この送金は待機させません。"}};
 const I18N_PATTERNS = {
   "fr": [
     [/^Your payment of ([\d.,]+) Q21 to (.+) cannot leave right away\. Do you want to keep it waiting, for 24 hours at most\? It will leave on its own as soon as possible, with at most ([\d.,]+) Q21 in fees\.$/, "Votre paiement de $1 Q21 à $2 ne peut pas partir tout de suite. Voulez-vous le garder en attente, pendant 24 heures au plus\u00a0? Il partira tout seul dès que possible, avec $3 Q21 de frais au maximum."],
+    [/^([01][.,]\d+) Q21 are in your balance$/, "$1 Q21 est dans votre solde"],
+    [/^([\d.,\u202f ]+) Q21 are in your balance$/, "$1 Q21 sont dans votre solde"],
+    [/^([01][.,]\d+) Q21 are in your balance\.$/, "$1 Q21 est dans votre solde."],
+    [/^([\d.,\u202f ]+) Q21 are in your balance\.$/, "$1 Q21 sont dans votre solde."],
+    [/^([\d.,\u202f ]+) Q21 in the channel are yours\. They join your balance at the first block, in about (.{1,40}), less the closing fee if you asked for the closing\.$/, "Dans le canal, à vous\u00a0: $1 Q21. Ce montant rejoint votre solde au premier bloc, dans environ $2, moins les frais de fermeture si c'est vous qui l'avez demandée."],
+    [/^Until the first block, do not leave your wallet closed for more than (.{1,40})\.$/, "Jusqu'au premier bloc, ne laissez pas votre portefeuille fermé plus de $1."],
+    [/^(.{1,64}) is offline\. If their wallet had not signed yet, the closing completes when it is back\. If it does not come back, the full mode says what can be done\.$/, "$1 est hors ligne. Si son portefeuille n'avait pas encore signé, la fermeture se terminera à son retour. S'il ne revient pas, le mode complet dit ce qui est possible."],
+    [/^([01][.,]\d{3,8}) ready$/, "$1 prêt"],
+    [/^([01][.,]\d+) Q21 are arriving$/, "$1 Q21 arrive"],
+    [/^([\d.,\u202f ]+) Q21 are arriving$/, "$1 Q21 arrivent"],
+    [/^([01][.,]\d+) Q21 were added to your balance$/, "$1 Q21 a été ajouté à votre solde"],
+    [/^([\d.,\u202f ]+) Q21 were added to your balance$/, "$1 Q21 ont été ajoutés à votre solde"],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 to (.{1,64}) is waiting, and will leave by itself\. If this payment replaces it, cancel it first\.$/, "Un virement de $1 Q21 à $2 est en attente et partira tout seul. Si ce paiement le remplace, annulez-le d'abord."],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 is waiting, and will leave by itself\. If this payment replaces it, cancel it first\.$/, "Un virement de $1 Q21 est en attente et partira tout seul. Si ce paiement le remplace, annulez-le d'abord."],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 to (.{1,64}) is leaving right now\. If this payment replaces it, do not make this one\.$/, "Un virement de $1 Q21 à $2 est en train de partir. Si ce paiement le remplace, ne le faites pas."],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 is leaving right now\. If this payment replaces it, do not make this one\.$/, "Un virement de $1 Q21 est en train de partir. Si ce paiement le remplace, ne le faites pas."],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 had no answer: it may have left\. Look at History before paying again\.$/, "Un virement de $1 Q21 est resté sans réponse\u00a0: il est peut-être parti. Regardez l'historique avant de payer de nouveau."],
+    [/^An instant payment to (.{1,64}) has no end yet\. If this transfer replaces it, both could go out\.$/, "Un paiement instantané à $1 n'est pas encore terminé. Si ce virement le remplace, les deux pourraient partir."],
+    [/^closing · ([01]) of (\d+) blocks?$/, "fermeture · $1\u00a0bloc\u00a0sur\u00a0$2"],
+    [/^closing · (\d+) of (\d+) blocks?$/, "fermeture · $1\u00a0blocs\u00a0sur\u00a0$2"],
+    [/^In the channel, (.{1,64})'s$/, "Dans le canal, à $1"],
+    [/^after the first block, about (.{1,40})$/, "après le premier bloc, environ $1"],
+    [/^The channel closes\. You will no longer be able to pay (.{1,64}) instantly, unless you open another one\.$/, "Le canal se ferme. Vous ne pourrez plus payer $1 en instantané, sauf si vous en ouvrez un autre."],
+    [/^The private channel with (.{1,64}) is busy\. Try again in a few seconds\.$/, "Le canal privé avec $1 est occupé. Réessayez dans quelques secondes."],
+    [/^A payment with (.{1,64}) has no end yet\. The channel can be closed once it has one\.$/, "Un paiement avec $1 n'est pas encore terminé. Le canal pourra être fermé ensuite."],
+    [/^(.{1,64}) is offline: the two wallets must be open to close the channel together\. Wait for them, or see the full mode\.$/, "$1 est hors ligne\u00a0: vos deux portefeuilles doivent être ouverts pour fermer le canal ensemble. Attendez son retour, ou voyez le mode complet."],
+    [/^Nothing shows as closing\. You can ask again from the screen of ([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})\.$/, "Rien n'apparaît comme en cours de fermeture. Vous pouvez recommencer depuis l'écran d'$1."],
+    [/^Nothing shows as closing\. You can ask again from the screen of (.{1,64})\.$/, "Rien n'apparaît comme en cours de fermeture. Vous pouvez recommencer depuis l'écran de $1."],
+    [/^The channel with (.{1,64}) is closing$/, "Le canal avec $1 se ferme"],
+    [/^The channel with (.{1,64}) is closed$/, "Le canal avec $1 est fermé"],
+    [/^The channel with (.{1,64}) is being closed on the chain$/, "Le canal avec $1 est en train d'être fermé sur la chaîne"],
+    [/^([01][.,]\d+) Q21 in the channel are yours$/, "$1 Q21 dans le canal est à vous"],
+    [/^([\d.,\u202f ]+) Q21 in the channel are yours$/, "$1 Q21 dans le canal sont à vous"],
+    [/^([\d.,\u202f ]+) Q21 in the channel are yours\. They join your balance at the first block, in about (.{1,40}), less the closing fee\.$/, "Dans le canal, à vous\u00a0: $1 Q21. Ce montant rejoint votre solde au premier bloc, dans environ $2, moins les frais de fermeture."],
+    [/^Keep this wallet open: it may have to answer in time\. What is yours comes back after a safety delay, in about (.{1,40})\.$/, "Gardez ce portefeuille ouvert\u00a0: il devra peut-être répondre à temps. Ce qui est à vous revient après un délai de sécurité, dans environ $1."],
+    [/^Channel closing with (.{1,64})$/, "Canal en cours de fermeture avec $1"],
+    [/^Channel closed with (.{1,64})$/, "Canal fermé avec $1"],
+    [/^No block for (\d+) minutes: the network is waiting for a miner\.$/, "Aucun bloc depuis $1 minutes\u00a0: le réseau attend un mineur."],
+    [/^(.{1,64}) is opening a channel with you$/, "$1 ouvre un canal avec vous"],
+    [/^(.{1,64}) set aside ([\d.,\u202f ]+) Q21 to pay you instantly\. The network is confirming it: ready in about (.{1,40})\.$/, "$1 a mis $2 Q21 de côté pour vous payer en instantané. Le réseau confirme\u00a0: ce sera prêt dans environ $3."],
+    [/^You have nothing to pay and nothing to do: just keep this wallet open\. Once (.{1,64}) has paid you, you can send some back\.$/, "Vous n'avez rien à payer et rien à faire\u00a0: gardez seulement ce portefeuille ouvert. Dès que $1 vous aura payé, vous pourrez lui en renvoyer."],
+    [/^(.{1,64}) can now pay you right away, with no fee\. What you receive, you can send back the same way\.$/, "$1 peut maintenant vous payer tout de suite, sans frais. Ce que vous recevez, vous pourrez le renvoyer de la même façon."],
+    [/^You received ([\d.,\u202f ]+) Q21 from ([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})$/, "Vous avez reçu $1 Q21 d'$2"],
+    [/^You received ([\d.,\u202f ]+) Q21 from (.{1,64})$/, "Vous avez reçu $1 Q21 de $2"],
+    [/^You received ([\d.,\u202f ]+) Q21$/, "Vous avez reçu $1 Q21"],
+    [/^instant payment, (.{1,40})$/, "paiement instantané, $1"],
+    [/^(\d+) instant payments, the last at (.{1,40})$/, "$1 paiements instantanés, le dernier à $2"],
+    [/^(\d+) instant payments, the last on (.{1,40})$/, "$1 paiements instantanés, le dernier le $2"],
+    [/^A transfer is arriving: ([\d.,\u202f ]+) Q21$/, "Un virement arrive\u00a0: $1 Q21"],
+    [/^(\d+) transfers are arriving: ([\d.,\u202f ]+) Q21$/, "$1 virements arrivent\u00a0: $2 Q21"],
+    [/^(\d+) transfers confirmed, added to your balance$/, "$1 virements confirmés, ajoutés à votre solde"],
+    [/^Up to ([\d.,\u202f ]+) Q21$/, "Jusqu'à $1 Q21"],
+    [/^You have no Q21 to send (.{1,64}) instantly for now\. What .{1,64} pays you becomes available right away\.$/, "Vous n'avez pas de Q21 à envoyer à $1 en instantané pour l'instant. Ce que $1 vous paie devient disponible tout de suite."],
+    [/^Send ([\d.,\u202f ]+) over the chain, with a fee$/, "Envoyer $1 par la chaîne, avec des frais"],
+    [/^Use ([\d.,\u202f ]+)$/, "Mettre $1"],
+    [/^To pay (.{1,64}) over the chain, enter their address\.$/, "Pour payer $1 par la chaîne, saisissez son adresse."],
+    [/^An instant payment of ([\d.,\u202f ]+) Q21 to (.{1,64}) has not left so far, but it still can\. If this transfer replaces it, both could go out\.$/, "Un paiement instantané de $1 Q21 à $2 n'est pas parti pour le moment, mais il peut encore partir. Si ce virement le remplace, les deux pourraient partir."],
+    [/^Pay ([\d.,\u202f ]+) Q21 to (.{1,64})$/, "Payer $1 Q21 à $2"],
+    [/^Pay (.{1,64}) again$/, "Payer $1 à nouveau"],
+    [/^Turn on instant payment with this person\. You set an amount aside once, and it is ready in about (.+)\. Then each payment leaves right away, with no fee\. What you did not send comes back to you when you turn it off, less the closing fee\.$/, "Activez le paiement instantané avec cette personne. Vous mettez un montant de côté une seule fois, prêt dans environ $1. Ensuite, chaque paiement part tout de suite, sans frais. Ce que vous n'avez pas envoyé vous revient quand vous l'arrêtez, moins les frais de fermeture."],
+    [/^· ([01]) of (\d+) (?:people|person) connected$/, "· $1 connecté sur $2"],
+    [/^· (\d+) of (\d+) (?:people|person) connected$/, "· $1 connectés sur $2"],
+    [/^([01][.,]\d\d) ready$/, "$1 prêt"],
+    [/^([\d.,\u202f ]+) ready$/, "$1 prêts"],
+    [/^opening · ([01]) of (\d+) blocks?$/, "ouverture · $1 bloc sur $2"],
+    [/^opening · (\d+) of (\d+) blocks?$/, "ouverture · $1 blocs sur $2"],
+    [/^(.{1,64}) is offline: an instant payment needs their wallet open\.$/, "$1 est hors ligne\u00a0: pour un paiement instantané, son portefeuille doit être ouvert."],
+    [/^The most you can send (.{1,64}) in one instant payment is ([\d.,\u202f ]+) Q21\.$/, "Vous pouvez envoyer au plus $2 Q21 à $1 en un seul paiement instantané."],
+    [/^A payment to (.{1,64}) is on its way: it completes by itself once they are back\.$/, "Un paiement à $1 est en route\u00a0: il aboutira tout seul dès que $1 sera de nouveau en ligne."],
+    [/^A payment with (.{1,64}) is finishing\. Try again in a few seconds\.$/, "Un paiement avec $1 se termine. Réessayez dans quelques secondes."],
+    [/^Left to send to (.{1,64})$/, "Vous pourrez encore lui envoyer"],
+    [/^An instant payment is final as soon as ([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})'s wallet has accepted it\.$/, "Un paiement instantané est définitif dès que le portefeuille d'$1 l'a accepté."],
+    [/^An instant payment is final as soon as (.{1,64})'s wallet has accepted it\.$/, "Un paiement instantané est définitif dès que le portefeuille de $1 l'a accepté."],
+    [/^Paid in ([01][.,]\d) seconds$/, "Payé en $1 seconde"],
+    [/^Paid in (\d+[.,]\d) seconds$/, "Payé en $1 secondes"],
+    [/^Paid in less than (0[.,]1) second$/, "Payé en moins de $1 seconde"],
+    [/^(.{1,64}) received ([\d.,\u202f ]+) Q21\. No fee\.$/, "$1 a reçu $2 Q21, sans frais."],
+    [/^Your payment has left, but ([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})'s wallet has not confirmed it yet\. It completes by itself: do not send it again\.$/, "Votre paiement est parti, mais le portefeuille d'$1 ne l'a pas encore confirmé. Il aboutira tout seul\u00a0: ne l'envoyez pas une seconde fois."],
+    [/^Your payment has left, but (.{1,64})'s wallet has not confirmed it yet\. It completes by itself: do not send it again\.$/, "Votre paiement est parti, mais le portefeuille de $1 ne l'a pas encore confirmé. Il aboutira tout seul\u00a0: ne l'envoyez pas une seconde fois."],
+    [/^The private channel with (.{1,64}) changed in the meantime, and this page cannot tell whether your payment is part of it\. Look at the last payments between you two before sending again\.$/, "Le canal privé avec $1 a changé entre-temps, et cette page ne peut pas dire si votre paiement en fait partie. Regardez les derniers paiements entre vous deux avant d'envoyer de nouveau."],
+    [/^With (.{1,64})$/, "Avec $1"],
+    [/^You → (.{1,64})$/, "Vous → $1"],
+    [/^(.{1,64}) → you$/, "$1 → vous"],
+    [/^(.{1,64}) added$/, "$1 a ajouté"],
+    [/^While this is on, do not leave your wallet closed for more than (.+)\.$/, "Tant que c'est activé, ne laissez pas votre portefeuille fermé plus de $1."],
+    [/^Turn on instant payment with (.{1,64})$/, "Activer le paiement instantané avec $1"],
+    [/^Compare these (\d+) words with (.{1,64})$/, "Comparez ces $1 mots avec $2"],
+    [/^How much to set aside with (.{1,64})\?$/, "Combien mettre de côté avec $1\u00a0?"],
+    [/^You can set aside up to ([\d.,\u202f ]+) Q21\.$/, "Vous pouvez mettre de côté jusqu'à $1 Q21."],
+    [/^The least you can set aside is ([\d.,\u202f ]+) Q21\.$/, "Vous devez mettre de côté au moins $1 Q21."],
+    [/^Set aside with (.{1,64})$/, "Mis de côté avec $1"],
+    [/^about ([\d.,]+) days$/, "environ $1 jours"],
+    [/^about ([\d.,]+ ?(?:s|min|h|secondes|minutes|jours|秒|分|時間|日))$/, "environ $1"],
+    [/^([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})'s wallet must be open and connected now, and each time you pay them\.$/, "Le portefeuille d'$1 doit être ouvert et connecté maintenant, et à chaque paiement."],
+    [/^(.{1,64})'s wallet must be open and connected now, and each time you pay them\.$/, "Le portefeuille de $1 doit être ouvert et connecté maintenant, et à chaque paiement."],
+    [/^If (.{1,64}) cannot be reached, getting this amount back takes about (.+)\.$/, "Si $1 est injoignable, récupérer ce montant prend environ $2."],
+    [/^On its way with (.{1,64})$/, "C'est parti avec $1"],
+    [/^([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})'s wallet has not answered yet\. No Q21 has left your wallet\.$/, "Le portefeuille d'$1 n'a pas encore répondu. Aucun Q21 n'a quitté votre portefeuille."],
+    [/^(.{1,64})'s wallet has not answered yet\. No Q21 has left your wallet\.$/, "Le portefeuille de $1 n'a pas encore répondu. Aucun Q21 n'a quitté votre portefeuille."],
+    [/^The network is confirming the ([\d.,\u202f ]+) Q21 you set aside\. Instant payment will be ready in about (.+)\.$/, "Le réseau confirme les $1 Q21 mis de côté. Le paiement instantané sera prêt dans environ $2."],
+    [/^([01]) of (\d+) blocks?$/, "$1 bloc sur $2"],
+    [/^(\d+) of (\d+) blocks?$/, "$1 blocs sur $2"],
+    [/^You can keep using the wallet\. (.{1,64}) will show in color in “Instant payment” as soon as it is ready\.$/, "Vous pouvez continuer à utiliser le portefeuille. $1 apparaîtra en couleur dans «\u00a0Paiement instantané\u00a0» dès que tout sera prêt."],
+    [/^([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})'s wallet did not answer in time\. Look at “Instant payment” on Home in a minute before trying again\.$/, "Le portefeuille d'$1 n'a pas répondu à temps. Regardez «\u00a0Paiement instantané\u00a0» sur l'accueil dans une minute avant de réessayer."],
+    [/^(.{1,64})'s wallet did not answer in time\. Look at “Instant payment” on Home in a minute before trying again\.$/, "Le portefeuille de $1 n'a pas répondu à temps. Regardez «\u00a0Paiement instantané\u00a0» sur l'accueil dans une minute avant de réessayer."],
+    [/^Instant payment is on with (.{1,64})$/, "Le paiement instantané est activé avec $1"],
+    [/^You can send them up to ([\d.,\u202f ]+) Q21, right away and with no fee\.$/, "Vous pouvez lui envoyer jusqu'à $1 Q21, tout de suite et sans frais."],
+    [/^Pay (.{1,64})$/, "Payer $1"],
+    [/^Do you pay (.{1,64}) often\?$/, "Vous payez souvent $1\u00a0?"],
+    [/^([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})'s wallet must be open for this\.$/, "Le portefeuille d'$1 doit être ouvert pour cela."],
+    [/^(.{1,64})'s wallet must be open for this\.$/, "Le portefeuille de $1 doit être ouvert pour cela."],
+    [/^(\d+) payments in (\d+) days$/, "$1 paiements en $2 jours"],
+    [/^Instant payment to (.{1,64})$/, "Paiement instantané à $1"],
+    [/^Instant payment from ([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})$/, "Paiement instantané d'$1"],
+    [/^Instant payment from (.{1,64})$/, "Paiement instantané de $1"],
+    [/^This page keeps watching the private channel with (.{1,64}): if this payment leaves later, it will say so\.$/, "Cette page continue de surveiller le canal privé avec $1\u00a0: si ce paiement part plus tard, elle vous le dira."],
+    [/^The private channel with (.{1,64}) changed since your review\. This payment was most likely not made: look at the last payments between you two before sending again\.$/, "Le canal privé avec $1 a changé depuis que vous avez relu ce paiement. Ce paiement n'a sans doute pas été effectué\u00a0: regardez les derniers paiements entre vous deux avant d'envoyer de nouveau."],
+    [/^Your payment of ([\d.,\u202f ]+) Q21 to (.{1,64}), which had not left, has now been made\. Do not send it again\.$/, "Votre paiement de $1 Q21 à $2, qui n'était pas parti, vient d'être effectué. Ne l'envoyez pas de nouveau."],
+    [/^([\d.,]+) min long$/, "$1 minutes"],
+    [/^([\d.,]+) h long$/, "$1 h"],
+    [/^([\d.,]+) s long$/, "$1 secondes"],
+    [/^([\d.,]+) days long$/, "$1 jours"],
+    [/^Address saved under “(.{1,64})” in your address book: check it is the right person\.$/, "Adresse enregistrée sous «\u00a0$1\u00a0» dans votre carnet\u00a0: vérifiez que c'est bien la bonne personne."],
+    [/^The private channel with (.{1,64}) changed since your review, so this page sent nothing\. Look at the last payments between you two: if this one is not there, start again\.$/, "Le canal privé avec $1 a changé depuis que vous avez relu ce paiement\u00a0: cette page n'a rien envoyé. Regardez les derniers paiements entre vous deux\u00a0: si celui-ci n'y est pas, recommencez."],
+    [/^([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})'s @name now belongs to someone else\. This contact still leads to the wallet you added\.$/, "Le @nom d'$1 appartient maintenant à quelqu'un d'autre. Ce contact mène toujours au portefeuille que vous avez ajouté."],
+    [/^(.{1,64})'s @name now belongs to someone else\. This contact still leads to the wallet you added\.$/, "Le @nom de $1 appartient maintenant à quelqu'un d'autre. Ce contact mène toujours au portefeuille que vous avez ajouté."],
+    [/^This is not your contact (.{1,64}): it is another wallet\.$/, "Ce n'est pas votre contact $1\u00a0: c'est un autre portefeuille."],
+    [/^Waiting for ([AEIOUaeiouÀÂÄÉÈÊËÎÏÔÖÙÛÜàâäéèêëîïôöùûü].{0,63})'s wallet$/, "En attente du portefeuille d'$1"],
+    [/^Waiting for (.{1,64})'s wallet$/, "En attente du portefeuille de $1"],
     [/^(\d+) h (\d+) min left$/, "encore $1 h $2 min"],
     [/^(\d+) min left$/, "encore $1 min"],
     [/^The network is full: getting in now costs more than the wallet pays on its own\. Wait a few blocks, or type a fee yourself\. Fee needed now: (.+) Q21\.$/, "Le réseau est plein : y entrer maintenant coûte plus que ce que le portefeuille paie de lui-même. Attendez quelques blocs, ou tapez vous-même des frais. Frais nécessaires maintenant : $1 Q21."],
@@ -1839,6 +2304,124 @@ const I18N_PATTERNS = {
   ],
   "ja": [
     [/^Your payment of ([\d.,]+) Q21 to (.+) cannot leave right away\. Do you want to keep it waiting, for 24 hours at most\? It will leave on its own as soon as possible, with at most ([\d.,]+) Q21 in fees\.$/, "$2 宛ての $1 Q21 の支払いは、すぐには送れません。最長 24 時間、送信待ちにしておきますか? 送れるようになりしだい自動で送られます。手数料は最大 $3 Q21 です。"],
+    [/^([01][.,]\d+) Q21 are in your balance$/, "$1 Q21が残高に戻りました"],
+    [/^([\d.,\u202f ]+) Q21 are in your balance$/, "$1 Q21が残高に戻りました"],
+    [/^([01][.,]\d+) Q21 are in your balance\.$/, "$1 Q21が残高に戻りました。"],
+    [/^([\d.,\u202f ]+) Q21 are in your balance\.$/, "$1 Q21が残高に戻りました。"],
+    [/^([\d.,\u202f ]+) Q21 in the channel are yours\. They join your balance at the first block, in about (.{1,40}), less the closing fee if you asked for the closing\.$/, "チャネル内のあなたの分は$1 Q21です。約$2後の最初のブロックで残高に戻ります。閉鎖を求めたのがあなたの場合は、閉鎖手数料が差し引かれます。"],
+    [/^Until the first block, do not leave your wallet closed for more than (.{1,40})\.$/, "最初のブロックまで、ウォレットを$1より長く閉じたままにしないでください。"],
+    [/^(.{1,64}) is offline\. If their wallet had not signed yet, the closing completes when it is back\. If it does not come back, the full mode says what can be done\.$/, "$1さんはオフラインです。相手のウォレットがまだ署名していない場合、閉鎖は復帰したときに完了します。復帰しない場合にできることは、詳細モードで確認できます。"],
+    [/^([01][.,]\d{3,8}) ready$/, "$1 送金可能"],
+    [/^([01][.,]\d+) Q21 are arriving$/, "$1 Q21が届きつつあります"],
+    [/^([\d.,\u202f ]+) Q21 are arriving$/, "$1 Q21が届きつつあります"],
+    [/^([01][.,]\d+) Q21 were added to your balance$/, "$1 Q21が残高に加わりました"],
+    [/^([\d.,\u202f ]+) Q21 were added to your balance$/, "$1 Q21が残高に加わりました"],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 to (.{1,64}) is waiting, and will leave by itself\. If this payment replaces it, cancel it first\.$/, "$2さんへの$1 Q21の送金が待機中で、自動的に送られます。この支払いをその代わりにする場合は、先に取り消してください。"],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 is waiting, and will leave by itself\. If this payment replaces it, cancel it first\.$/, "$1 Q21の送金が待機中で、自動的に送られます。この支払いをその代わりにする場合は、先に取り消してください。"],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 to (.{1,64}) is leaving right now\. If this payment replaces it, do not make this one\.$/, "$2さんへの$1 Q21の送金が、いま送られています。この支払いがその代わりなら、支払わないでください。"],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 is leaving right now\. If this payment replaces it, do not make this one\.$/, "$1 Q21の送金が、いま送られています。この支払いがその代わりなら、支払わないでください。"],
+    [/^A transfer of ([\d.,\u202f ]+) Q21 had no answer: it may have left\. Look at History before paying again\.$/, "$1 Q21の送金に応答がありませんでした。すでに送られた可能性があります。もう一度支払う前に履歴を確認してください。"],
+    [/^An instant payment to (.{1,64}) has no end yet\. If this transfer replaces it, both could go out\.$/, "$1さんへの即時支払いがまだ終わっていません。この送金をその代わりにすると、両方が送られるおそれがあります。"],
+    [/^closing · ([01]) of (\d+) blocks?$/, "閉鎖中 · $2ブロック中$1"],
+    [/^closing · (\d+) of (\d+) blocks?$/, "閉鎖中 · $2ブロック中$1"],
+    [/^In the channel, (.{1,64})'s$/, "チャネル内の$1さんの分"],
+    [/^after the first block, about (.{1,40})$/, "最初のブロックの後、約$1"],
+    [/^The channel closes\. You will no longer be able to pay (.{1,64}) instantly, unless you open another one\.$/, "チャネルが閉じられます。別のチャネルを開かない限り、$1さんに即時に支払えなくなります。"],
+    [/^The private channel with (.{1,64}) is busy\. Try again in a few seconds\.$/, "$1さんとのプライベートチャネルは処理中です。数秒後にもう一度お試しください。"],
+    [/^A payment with (.{1,64}) has no end yet\. The channel can be closed once it has one\.$/, "$1さんとの支払いがまだ終わっていません。終わった後にチャネルを閉じられます。"],
+    [/^(.{1,64}) is offline: the two wallets must be open to close the channel together\. Wait for them, or see the full mode\.$/, "$1さんはオフラインです。一緒にチャネルを閉じるには、両方のウォレットが開いている必要があります。相手の復帰を待つか、詳細モードを見てください。"],
+    [/^Nothing shows as closing\. You can ask again from the screen of (.{1,64})\.$/, "閉鎖中のものは表示されていません。$1さんの画面からもう一度始められます。"],
+    [/^The channel with (.{1,64}) is closing$/, "$1さんとのチャネルが閉じられています"],
+    [/^The channel with (.{1,64}) is closed$/, "$1さんとのチャネルが閉じられました"],
+    [/^The channel with (.{1,64}) is being closed on the chain$/, "$1さんとのチャネルがチェーン上で閉じられています"],
+    [/^([01][.,]\d+) Q21 in the channel are yours$/, "チャネル内の$1 Q21はあなたの分です"],
+    [/^([\d.,\u202f ]+) Q21 in the channel are yours$/, "チャネル内の$1 Q21はあなたの分です"],
+    [/^([\d.,\u202f ]+) Q21 in the channel are yours\. They join your balance at the first block, in about (.{1,40}), less the closing fee\.$/, "チャネル内のあなたの分は$1 Q21です。約$2後の最初のブロックで、閉鎖手数料を差し引いて残高に戻ります。"],
+    [/^Keep this wallet open: it may have to answer in time\. What is yours comes back after a safety delay, in about (.{1,40})\.$/, "このウォレットを開いたままにしてください。期限内に対応が必要になることがあります。あなたの分は、安全のための待ち時間の後、約$1後に戻ります。"],
+    [/^Channel closing with (.{1,64})$/, "$1さんとのチャネル（閉鎖中）"],
+    [/^Channel closed with (.{1,64})$/, "$1さんと閉じたチャネル"],
+    [/^No block for (\d+) minutes: the network is waiting for a miner\.$/, "$1分間、新しいブロックがありません。ネットワークはマイナーを待っています。"],
+    [/^(.{1,64}) is opening a channel with you$/, "$1さんがあなたとのチャネルを開設しています"],
+    [/^(.{1,64}) set aside ([\d.,\u202f ]+) Q21 to pay you instantly\. The network is confirming it: ready in about (.{1,40})\.$/, "$1さんが、あなたへの即時支払い用に$2 Q21を取り分けました。ネットワークが承認中で、約$3後に使えるようになります。"],
+    [/^You have nothing to pay and nothing to do: just keep this wallet open\. Once (.{1,64}) has paid you, you can send some back\.$/, "支払うものも、することもありません。このウォレットを開いたままにしておいてください。$1さんから支払いを受けると、こちらからも送れるようになります。"],
+    [/^(.{1,64}) can now pay you right away, with no fee\. What you receive, you can send back the same way\.$/, "$1さんから、すぐに、手数料なしで支払いを受けられます。受け取った分は、同じ方法で送り返せます。"],
+    [/^You received ([\d.,\u202f ]+) Q21 from (.{1,64})$/, "$2さんから$1 Q21を受け取りました"],
+    [/^You received ([\d.,\u202f ]+) Q21$/, "$1 Q21を受け取りました"],
+    [/^instant payment, (.{1,40})$/, "即時支払い、$1"],
+    [/^(\d+) instant payments, the last at (.{1,40})$/, "即時支払い$1件、最後は$2"],
+    [/^(\d+) instant payments, the last on (.{1,40})$/, "即時支払い$1件、最後は$2"],
+    [/^A transfer is arriving: ([\d.,\u202f ]+) Q21$/, "送金が届きつつあります：$1 Q21"],
+    [/^(\d+) transfers are arriving: ([\d.,\u202f ]+) Q21$/, "$1件の送金が届きつつあります：合計$2 Q21"],
+    [/^(\d+) transfers confirmed, added to your balance$/, "$1件の送金が承認され、残高に加わりました"],
+    [/^Up to ([\d.,\u202f ]+) Q21$/, "最大$1 Q21"],
+    [/^You have no Q21 to send (.{1,64}) instantly for now\. What .{1,64} pays you becomes available right away\.$/, "今は$1さんに即時に送れるQ21がありません。$1さんから受け取った分は、すぐに使えるようになります。"],
+    [/^Send ([\d.,\u202f ]+) over the chain, with a fee$/, "$1をチェーンで送る（手数料あり）"],
+    [/^Use ([\d.,\u202f ]+)$/, "$1にする"],
+    [/^To pay (.{1,64}) over the chain, enter their address\.$/, "$1さんにチェーンで支払うには、相手のアドレスを入力してください。"],
+    [/^An instant payment of ([\d.,\u202f ]+) Q21 to (.{1,64}) has not left so far, but it still can\. If this transfer replaces it, both could go out\.$/, "$2さんへの$1 Q21の即時支払いはまだ送られていませんが、これから送られる可能性があります。この送金をその代わりにすると、両方が送られるおそれがあります。"],
+    [/^Pay ([\d.,\u202f ]+) Q21 to (.{1,64})$/, "$2さんに$1 Q21を支払う"],
+    [/^Pay (.{1,64}) again$/, "$1さんにもう一度支払う"],
+    [/^Turn on instant payment with this person\. You set an amount aside once, and it is ready in about (.+)\. Then each payment leaves right away, with no fee\. What you did not send comes back to you when you turn it off, less the closing fee\.$/, "この相手との即時支払いを有効にしましょう。金額を一度だけ取り分け、約$1後に使えるようになります。その後の支払いはすぐに、手数料なしで送られます。送らなかった分は、停止すると、閉鎖手数料を差し引いて戻ります。"],
+    [/^· ([01]) of (\d+) (?:people|person) connected$/, "· $2人中$1人が接続中"],
+    [/^· (\d+) of (\d+) (?:people|person) connected$/, "· $2人中$1人が接続中"],
+    [/^([01][.,]\d\d) ready$/, "$1 送金可能"],
+    [/^([\d.,\u202f ]+) ready$/, "$1 送金可能"],
+    [/^opening · ([01]) of (\d+) blocks?$/, "開設中 · $2ブロック中$1"],
+    [/^opening · (\d+) of (\d+) blocks?$/, "開設中 · $2ブロック中$1"],
+    [/^(.{1,64}) is offline: an instant payment needs their wallet open\.$/, "$1さんはオフラインです。即時支払いには、相手のウォレットが開いている必要があります。"],
+    [/^The most you can send (.{1,64}) in one instant payment is ([\d.,\u202f ]+) Q21\.$/, "$1さんへの即時支払いは、1回につき最大$2 Q21です。"],
+    [/^A payment to (.{1,64}) is on its way: it completes by itself once they are back\.$/, "$1さんへの支払いは処理中です。相手がオンラインに戻ると自動的に完了します。"],
+    [/^A payment with (.{1,64}) is finishing\. Try again in a few seconds\.$/, "$1さんとの支払いを完了しています。数秒後にもう一度お試しください。"],
+    [/^Left to send to (.{1,64})$/, "$1さんに送れる残り"],
+    [/^An instant payment is final as soon as (.{1,64})'s wallet has accepted it\.$/, "即時支払いは、$1さんのウォレットが受け入れた時点で確定します。"],
+    [/^Paid in ([01][.,]\d) seconds$/, "$1秒で支払い完了"],
+    [/^Paid in (\d+[.,]\d) seconds$/, "$1秒で支払い完了"],
+    [/^Paid in less than (0[.,]1) second$/, "$1秒未満で支払い完了"],
+    [/^(.{1,64}) received ([\d.,\u202f ]+) Q21\. No fee\.$/, "$1さんが$2 Q21を受け取りました。手数料はかかっていません。"],
+    [/^Your payment has left, but (.{1,64})'s wallet has not confirmed it yet\. It completes by itself: do not send it again\.$/, "支払いは送られましたが、$1さんのウォレットがまだ確認していません。自動的に完了するので、もう一度送らないでください。"],
+    [/^The private channel with (.{1,64}) changed in the meantime, and this page cannot tell whether your payment is part of it\. Look at the last payments between you two before sending again\.$/, "その間に$1さんとのプライベートチャネルが変わりました。あなたの支払いが含まれているかどうか、このページからは判断できません。再送信する前に、二人の間の最近の支払いを確認してください。"],
+    [/^With (.{1,64})$/, "$1さんと"],
+    [/^You → (.{1,64})$/, "あなた → $1"],
+    [/^(.{1,64}) → you$/, "$1 → あなた"],
+    [/^(.{1,64}) added$/, "$1さんが追加"],
+    [/^While this is on, do not leave your wallet closed for more than (.+)\.$/, "有効な間は、ウォレットを$1より長く閉じたままにしないでください。"],
+    [/^Turn on instant payment with (.{1,64})$/, "$1さんとの即時支払いを有効にする"],
+    [/^Compare these (\d+) words with (.{1,64})$/, "$2さんとこの$1つの単語を比べてください"],
+    [/^How much to set aside with (.{1,64})\?$/, "$1さんとの間にいくら取り分けますか？"],
+    [/^You can set aside up to ([\d.,\u202f ]+) Q21\.$/, "最大$1 Q21まで取り分けられます。"],
+    [/^The least you can set aside is ([\d.,\u202f ]+) Q21\.$/, "取り分ける額は$1 Q21以上にしてください。"],
+    [/^Set aside with (.{1,64})$/, "$1さんとの取り分け額"],
+    [/^about ([\d.,]+) days$/, "約$1日"],
+    [/^about ([\d.,]+ ?(?:s|min|h|secondes|minutes|jours|秒|分|時間|日))$/, "約$1"],
+    [/^(.{1,64})'s wallet must be open and connected now, and each time you pay them\.$/, "$1さんのウォレットは、今も、支払うたびにも、開いて接続している必要があります。"],
+    [/^If (.{1,64}) cannot be reached, getting this amount back takes about (.+)\.$/, "$1さんに連絡がつかない場合、この額を戻すには約$2かかります。"],
+    [/^On its way with (.{1,64})$/, "$1さんとの準備が始まりました"],
+    [/^(.{1,64})'s wallet has not answered yet\. No Q21 has left your wallet\.$/, "$1さんのウォレットはまだ応答していません。Q21はまだあなたのウォレットから出ていません。"],
+    [/^The network is confirming the ([\d.,\u202f ]+) Q21 you set aside\. Instant payment will be ready in about (.+)\.$/, "取り分けた$1 Q21をネットワークが承認しています。即時支払いは約$2後に使えます。"],
+    [/^([01]) of (\d+) blocks?$/, "$2ブロック中$1"],
+    [/^(\d+) of (\d+) blocks?$/, "$2ブロック中$1"],
+    [/^You can keep using the wallet\. (.{1,64}) will show in color in “Instant payment” as soon as it is ready\.$/, "ウォレットはそのまま使えます。準備ができると、$1さんが「即時支払い」にカラーで表示されます。"],
+    [/^(.{1,64})'s wallet did not answer in time\. Look at “Instant payment” on Home in a minute before trying again\.$/, "$1さんのウォレットが時間内に応答しませんでした。再試行する前に、1分後にホームの「即時支払い」を確認してください。"],
+    [/^Instant payment is on with (.{1,64})$/, "$1さんとの即時支払いが有効になりました"],
+    [/^You can send them up to ([\d.,\u202f ]+) Q21, right away and with no fee\.$/, "最大$1 Q21まで、すぐに手数料なしで送れます。"],
+    [/^Pay (.{1,64})$/, "$1さんに支払う"],
+    [/^Do you pay (.{1,64}) often\?$/, "$1さんによく支払いますか？"],
+    [/^(.{1,64})'s wallet must be open for this\.$/, "これには$1さんのウォレットが開いている必要があります。"],
+    [/^(\d+) payments in (\d+) days$/, "$2日間で$1回の支払い"],
+    [/^Instant payment to (.{1,64})$/, "$1さんへの即時支払い"],
+    [/^Instant payment from (.{1,64})$/, "$1さんからの即時支払い"],
+    [/^This page keeps watching the private channel with (.{1,64}): if this payment leaves later, it will say so\.$/, "このページは$1さんとのプライベートチャネルを見守り続けます。この支払いが後から送られた場合は、お知らせします。"],
+    [/^The private channel with (.{1,64}) changed since your review\. This payment was most likely not made: look at the last payments between you two before sending again\.$/, "確認した後に$1さんとのプライベートチャネルが変わりました。この支払いはおそらく行われていません。再送信する前に、二人の間の最近の支払いを確認してください。"],
+    [/^Your payment of ([\d.,\u202f ]+) Q21 to (.{1,64}), which had not left, has now been made\. Do not send it again\.$/, "まだ送られていなかった$2さんへの$1 Q21の支払いが、いま行われました。もう一度送らないでください。"],
+    [/^([\d.,]+) min long$/, "$1分"],
+    [/^([\d.,]+) h long$/, "$1時間"],
+    [/^([\d.,]+) s long$/, "$1秒"],
+    [/^([\d.,]+) days long$/, "$1日"],
+    [/^Address saved under “(.{1,64})” in your address book: check it is the right person\.$/, "アドレス帳に「$1」として保存されたアドレスです。正しい相手か確認してください。"],
+    [/^The private channel with (.{1,64}) changed since your review, so this page sent nothing\. Look at the last payments between you two: if this one is not there, start again\.$/, "確認した後に$1さんとのプライベートチャネルが変わったため、このページは何も送っていません。二人の間の最近の支払いを見て、この支払いがなければ、もう一度やり直してください。"],
+    [/^(.{1,64})'s @name now belongs to someone else\. This contact still leads to the wallet you added\.$/, "$1さんの@名前は、いま別の人のものです。この連絡先は、あなたが追加したウォレットのままです。"],
+    [/^This is not your contact (.{1,64}): it is another wallet\.$/, "これは連絡先の$1さんではありません。別のウォレットです。"],
+    [/^Waiting for (.{1,64})'s wallet$/, "$1さんのウォレットを待っています"],
     [/^(\d+) h (\d+) min left$/, "残り $1 時間 $2 分"],
     [/^(\d+) min left$/, "残り $1 分"],
     [/^The network is full: getting in now costs more than the wallet pays on its own\. Wait a few blocks, or type a fee yourself\. Fee needed now: (.+) Q21\.$/, "ネットワークが満杯です。いま入るには、ウォレットが自動で払う額より多くかかります。数ブロック待つか、手数料を自分で入力してください。いま必要な手数料: $1 Q21。"],
@@ -1927,7 +2510,7 @@ const I18N_PATTERNS = {
     [/^Starting: restoring pending transactions \((.+) of (.+)\)…$/, "起動中：保留中の取引を復元しています（$1 / $2）…"],
   ]
 };
-const I18N_PREFIXES = {"fr": {"Tor is starting: ": "Tor démarre\u00a0: ", "The Tor setting could not be changed: ": "Le réglage Tor n'a pas pu être changé : ", "Could not reach the node: ": "Impossible d'interroger le nœud : ", "Fee estimate failed: ": "Frais non estimés : ", "Information unavailable: ": "Informations indisponibles : ", "Could not read the balance again; payment stopped: ": "Solde non relu, envoi interrompu : ", "Name not saved: ": "Nom non enregistré : ", "The setting could not be changed: ": "Le réglage n'a pas pu être changé : ", "Mining could not be turned on: ": "Le minage n'a pas pu être activé : ", "Mining could not be turned off: ": "Le minage n'a pas pu être arrêté : ", "Could not read the balance again; nothing was opened: ": "Relecture du solde impossible\u00a0; rien n'a été ouvert\u00a0: ", "via Tor · ": "via Tor · ", "Arriving, not yours yet: + ": "En cours d'arrivée, pas encore à vous\u00a0: + ", "Amount added: ": "Montant ajouté\u00a0: ", "Technical detail: ": "Détail technique\u00a0: ", "This address is already in your contacts, as ": "Cette adresse est déjà dans vos contacts, sous le nom ", "Your contacts could not be read: ": "Vos contacts n'ont pas pu être lus\u00a0: ", "Another contact already has this name, or one that looks just like it: ": "Un autre contact porte déjà ce nom, ou un nom qui lui ressemble à s'y méprendre\u00a0: "}, "ja": {"Tor is starting: ": "Torを起動中: ", "Could not reach the node: ": "ノードに問い合わせできません: ", "Fee estimate failed: ": "手数料を見積れません: ", "Insufficient funds: ": "残高不足: ", "Name not saved: ": "名前を保存できませんでした: ", "Could not read the balance again; nothing was opened: ": "残高を再読み込みできなかったため、何も開設していません: ", "via Tor · ": "Tor経由 · ", "Arriving, not yours yet: + ": "到着中、まだ確定していません: + ", "Amount added: ": "追加額: ", "Technical detail: ": "技術的な詳細: ", "This address is already in your contacts, as ": "このアドレスはすでに連絡先にあります。名前: ", "Your contacts could not be read: ": "連絡先を読み込めませんでした: ", "The Tor setting could not be changed: ": "Tor の設定を変更できませんでした: ", "Information unavailable: ": "情報を取得できません: ", "Could not read the balance again; payment stopped: ": "残高を再取得できなかったため、送金を中止しました: ", "The setting could not be changed: ": "設定を変更できませんでした: ", "Mining could not be turned on: ": "マイニングを開始できませんでした: ", "Mining could not be turned off: ": "マイニングを停止できませんでした: ", "Another contact already has this name, or one that looks just like it: ": "別の連絡先がすでにこの名前、またはそっくりな名前を使っています: "}};
+const I18N_PREFIXES = {"fr": {"Tor is starting: ": "Tor démarre\u00a0: ", "The Tor setting could not be changed: ": "Le réglage Tor n'a pas pu être changé : ", "Could not reach the node: ": "Impossible d'interroger le nœud : ", "Fee estimate failed: ": "Frais non estimés : ", "Information unavailable: ": "Informations indisponibles : ", "Could not read the balance again; payment stopped: ": "Solde non relu, envoi interrompu : ", "Name not saved: ": "Nom non enregistré : ", "The setting could not be changed: ": "Le réglage n'a pas pu être changé : ", "Mining could not be turned on: ": "Le minage n'a pas pu être activé : ", "Mining could not be turned off: ": "Le minage n'a pas pu être arrêté : ", "Could not read the balance again; nothing was opened: ": "Relecture du solde impossible\u00a0; rien n'a été ouvert\u00a0: ", "via Tor · ": "via Tor · ", "Arriving, not yours yet: + ": "En cours d'arrivée, pas encore à vous\u00a0: + ", "Amount added: ": "Montant ajouté\u00a0: ", "Technical detail: ": "Détail technique\u00a0: ", "This address is already in your contacts, as ": "Cette adresse est déjà dans vos contacts, sous le nom ", "Your contacts could not be read: ": "Vos contacts n'ont pas pu être lus\u00a0: ", "Another contact already has this name, or one that looks just like it: ": "Un autre contact porte déjà ce nom, ou un nom qui lui ressemble à s'y méprendre\u00a0: "}, "ja": {"Tor is starting: ": "Torを起動中: ", "Could not reach the node: ": "ノードに問い合わせできません: ", "Fee estimate failed: ": "手数料を見積れません: ", "Name not saved: ": "名前を保存できませんでした: ", "Could not read the balance again; nothing was opened: ": "残高を再読み込みできなかったため、何も開設していません: ", "via Tor · ": "Tor経由 · ", "Arriving, not yours yet: + ": "到着中、まだ確定していません: + ", "Amount added: ": "追加額: ", "Technical detail: ": "技術的な詳細: ", "This address is already in your contacts, as ": "このアドレスはすでに連絡先にあります。名前: ", "Your contacts could not be read: ": "連絡先を読み込めませんでした: ", "The Tor setting could not be changed: ": "Tor の設定を変更できませんでした: ", "Information unavailable: ": "情報を取得できません: ", "Could not read the balance again; payment stopped: ": "残高を再取得できなかったため、送金を中止しました: ", "The setting could not be changed: ": "設定を変更できませんでした: ", "Mining could not be turned on: ": "マイニングを開始できませんでした: ", "Mining could not be turned off: ": "マイニングを停止できませんでした: ", "Another contact already has this name, or one that looks just like it: ": "別の連絡先がすでにこの名前、またはそっくりな名前を使っています: "}};
 let LANG = "en";
 
 // Dates and numbers follow the language too: "08/12/2025" does not read like
@@ -2408,6 +2991,8 @@ const VIEWS = ["balance","mine","receive","network","send","channels","activity"
 
 function show(name){
   holdLeave();
+  // Looked at: a transfer without an answer is there, or it is not.
+  if (name === "activity") chainUnsure = [];
   for (const v of VIEWS){
     document.getElementById("view-" + v).hidden = (v !== name);
   }
@@ -3129,7 +3714,10 @@ document.getElementById("send-form").addEventListener("submit", async ev => {
         : "")
     + `<div class="l"><span class="k">Amount</span><span class="v">${esc(q21FromUnits(d.amount))} Q21</span></div>`
     ).join("");
-  document.getElementById("recap").innerHTML = recapRows
+  // An instant payment that has no end, or may still leave: said here too, to
+  // whoever takes this way round the simple mode.
+  const open = await instFreshLines();
+  document.getElementById("recap").innerHTML = recapRows + html(open)
     + `<div class="l"><span class="k">Fee</span><span class="v">${esc(q21FromUnits(fee))} Q21</span></div>`
     + `<div class="l total"><span class="k">Total debited</span><span class="v">${esc(q21FromUnits(total))} Q21</span></div>`
     + `<div class="l"><span class="k">Balance after</span><span class="v">${esc(q21FromUnits(spendable - total))} Q21</span></div>`;
@@ -3232,6 +3820,15 @@ document.getElementById("send-button").addEventListener("click", async () => {
         priority: ["economy", "normal", "fast"].includes(chosen) ? chosen : "normal",
         out: document.getElementById("send-result"), mode: "full", refusal: e.message,
         title: "Payment rejected", kept: fullHoldKept, round: ticket});
+      return;
+    }
+    // No answer is not a refusal: the payment may have left.
+    if (instNoAnswer(e)){
+      preparedSend = null;
+      chainUnsure = p.destinations ? p.destinations.map(d => ({address: d.address, units: d.amount})) : [{address: p.address, units: p.amount}];
+      document.getElementById("confirmation").hidden = true;
+      document.getElementById("send-form").hidden = false;
+      document.getElementById("send-result").innerHTML = `<div class="warn"><h3>Result unknown</h3><p>The wallet did not answer: the payment may have left. Look at Activity before sending again.</p></div>`;
       return;
     }
     const plain = sendProblem(e.message);
@@ -3952,6 +4549,7 @@ refresh();
 
 let lastHeight = null, lastSample = 0, blockSpeed = 0;
 
+let lastSync = null;
 function pulse(sync){
   const t = Date.now();
   if (lastHeight !== null && t > lastSample){
@@ -3962,6 +4560,7 @@ function pulse(sync){
   }
   lastHeight = Number(sync.height);
   lastSample = t;
+  lastSync = sync;
 
   const gauge = document.getElementById("sync-gauge");
   const target = Number(sync.network_height) || 1;
@@ -4818,6 +5417,15 @@ async function holdOffer(o){
     if (!hold) o.out.innerHTML = holdRefusal(h, String(o.refusal));
   };
   if (o.round !== undefined && o.round !== holdRound) return stale();
+  // A payment kept waiting leaves by itself, with nobody to look again: not
+  // while an instant payment it may replace has no end, or may still leave.
+  // One to somebody else holds back nothing.
+  const open = instOpenLines(h.destinations.map(d => d.address));
+  if (open){
+    o.out.innerHTML = holdRefusal(h, String(o.refusal)) + html(`<div class="recap">${html(open)}</div>
+      <p class="help">This transfer is not kept waiting while that payment has no end.</p>`);
+    return;
+  }
   const round = ++holdRound;
   try{
     // The only call before a yes: it writes nothing on the node.
@@ -5227,6 +5835,8 @@ document.addEventListener("click", async ev => {
     if (card) card.insertAdjacentHTML("beforeend", html(`<p class="help">${esc(heldProblem)}</p>`));
     paintHeld(true);
   }
+  // Canceled from the review of an instant payment: it no longer says it.
+  if (instPay !== null) paintInstantPay();
   refresh();
 });
 
@@ -5251,6 +5861,7 @@ let MODE = "simple";
 
 function setMode(m){
   holdLeave();
+  if (m === "full") instLeavePay();
   MODE = m === "full" ? "full" : "simple";
   document.body.classList.toggle("mode-simple", MODE === "simple");
   document.body.classList.toggle("mode-full", MODE === "full");
@@ -5258,6 +5869,7 @@ function setMode(m){
     b.setAttribute("aria-pressed", b.dataset.mode === MODE ? "true" : "false");
   }
   if (MODE === "simple") simpleTick();
+  if (MODE === "simple") instTick();
   if (MODE === "simple" && SCREEN === "send") paintSimpleContacts();
 }
 
@@ -5373,7 +5985,8 @@ function longWhen(ts){
 function simpleMoveRow(m, long){
   const mining = String(m.kind) === "mining";
   const out = !mining && !!m.net_out;
-  const title = m.purpose === "name" ? "Name registration"
+  const back = instBackTitle(m);
+  const title = m.purpose === "name" ? "Name registration" : back !== null ? back
     : (mining ? "Mining reward" : (out ? "Payment sent" : "Payment received"));
   const value = out
     ? "− " + (m.amount_out_known === false ? "≥ " : "") + simpleRowAmount(unitsOf(m.net_out), true)
@@ -5392,9 +6005,10 @@ function simpleMoveRow(m, long){
 
 function paintSimpleRecent(h){
   const zone = document.getElementById("s-recent");
-  const list = (h && Array.isArray(h.movements)) ? h.movements.slice(0, 3) : [];
+  const all = (h && Array.isArray(h.movements)) ? h.movements : [];
+  const list = instWith(all, "all", all.length < 3).slice(0, 3);
   zone.innerHTML = list.length
-    ? list.map(m => simpleMoveRow(m, false)).join("")
+    ? list.map(m => m.instant ? instMoveRow(m, false) : simpleMoveRow(m, false)).join("")
     : html(`<p class="help">Nothing yet. Press the button to mine, or receive Q21.</p>`);
 }
 
@@ -5410,12 +6024,19 @@ async function simpleTick(){
     const [balance, mining] = await Promise.all([call("getbalance"), call("getmining")]);
     paintSimpleBalance(balance);
     paintSimpleMining(mining);
+    // A payment kept waiting, or a block, changes what can be sent.
+    if (SCREEN === "send" && sAvail !== null && sendableOf(balance) !== sAvail){
+      sAvail = sendableOf(balance);
+      paintSimpleSendFigures();
+    }
+    chainNews();
     // The history is read again when a block arrives, or every half minute
     // for a payment still waiting: not at every tick, it costs a chain scan.
     if (lastHeight !== simpleSeenHeight || Date.now() - simpleSeenAt > 30000){
       simpleSeenHeight = lastHeight;
       simpleSeenAt = Date.now();
       simpleHistory = await call("listtransactions", '{"limit":3}');
+      await chainNames(simpleHistory);
       simpleHistoryLang = null;
       if (SCREEN === "history") simpleHistoryLoad(false);
     }
@@ -5456,18 +6077,30 @@ let SCREEN = "home";
 
 function showSimple(name){
   holdLeave();
-  SCREEN = S_SCREENS.includes(name) ? name : "home";
-  for (const n of S_SCREENS){
+  if (SCREEN === "pay" && name !== "pay") instLeavePay();
+  if (SCREEN === "send" && name !== "send") instLeaveSend();
+  // Paying a person and adding one have a screen of their own and no button in
+  // the bar: Home stays lit for the first, and the screen it was started from
+  // for the second.
+  SCREEN = S_SCREENS.includes(name) || name === "add" || name === "pay" ? name : "home";
+  for (const n of [...S_SCREENS, "add", "pay"]){
     document.getElementById("s-" + n).hidden = (n !== SCREEN);
   }
+  if (SCREEN !== "add") instAddLeave();
+  const lit = SCREEN === "pay" ? "home" : SCREEN === "add" && instAdd !== null ? instAdd.from : SCREEN;
   for (const b of document.querySelectorAll("#s-nav button[data-s]")){
-    if (b.dataset.s === SCREEN) b.setAttribute("aria-current", "page");
+    if (b.dataset.s === lit) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   }
   if (SCREEN === "send") simpleSendOpen();
+  if (SCREEN === "pay") instOpenPay();
   if (SCREEN === "receive") simpleReceiveOpen();
   if (SCREEN === "history") simpleHistoryLoad(true);
+  // Looked at: a transfer without an answer is there, or it is not.
+  if (SCREEN === "history") chainUnsure = [];
   if (SCREEN === "home") heldRefresh(false);
+  if (SCREEN === "add") paintInstantAdd();
+  if (SCREEN !== "add") instTick();
   window.scrollTo(0, 0);
 }
 
@@ -5488,21 +6121,14 @@ let sPrepared = null;
 let sSendBusy = false;
 
 async function simpleSendOpen(){
+  instPaintSend();
   await loadBook();
-  paintSimpleContacts();
-  simpleWho();
+  instPaintSend();
   try{
     const b = await call("getbalance");
     sAvail = sendableOf(b);
     paintSimpleSendFigures();
   }catch(e){ /* the general refresh already reports the failure */ }
-}
-
-function paintSimpleContacts(){
-  document.getElementById("s-contacts-zone").hidden = !addressBook.length;
-  const typed = bookKey(document.getElementById("s-to").value);
-  document.getElementById("s-contacts").innerHTML = addressBook.map(e =>
-    `<button type="button" class="s-chip" data-to="${esc(e.address)}" aria-pressed="${esc(bookKey(e.address) === typed ? "true" : "false")}" translate="no">${esc((e.looks_like ? "⚠ " : "") + e.name)}</button>`).join("");
 }
 
 // The contact's name under the field, when the address typed is one.
@@ -5586,6 +6212,7 @@ function paintSimpleRecap(){
         ? `<div class="l"><span class="k">Contact</span><span class="v" translate="no">${esc(name)}</span></div>`
           + (bookTwin(p.address) ? `<div class="l warn-line"><span class="k">⚠</span><span class="v">This name looks like another contact's. Check the address character by character.</span></div>` : "")
         : "")
+    + html(instRecapLines())
     + `<div class="l"><span class="k">Recipient</span><span class="v chunks" translate="no">${html(chunks(p.address, 8).map(g => `<span class="chunk">${esc(g)}</span>`).join(" "))}</span></div>`
     + (name === null
         ? `<div class="l warn-line"><span class="k">⚠</span><span class="v">Not in your contacts. Compare the whole address with the person, group by group: a program can replace a copied address with one that starts and ends the same.</span></div>`
@@ -5639,6 +6266,9 @@ async function simplePrepare(address, units){
     out.innerHTML = short(total);
     return;
   }
+  // The holder left this screen meanwhile: no review waits for them there,
+  // ready to pay someone they may since have paid otherwise.
+  if (MODE !== "simple" || SCREEN !== "send") return;
   // The address the node read, written back in its standard form: the one
   // shown is the one paid.
   const to = String(p.address);
@@ -5652,8 +6282,8 @@ async function simplePrepare(address, units){
 
 document.getElementById("s-send-form").addEventListener("submit", async ev => {
   ev.preventDefault();
-  if (sSendBusy) return;
   const out = document.getElementById("s-send-result");
+  if (sSendBusy){ instSayBusy(out); return; }
   out.innerHTML = "";
   const refuse = m => { out.innerHTML = simpleProblemCard("Payment not prepared", m); };
   const address = document.getElementById("s-to").value.trim();
@@ -5669,6 +6299,7 @@ document.getElementById("s-send-form").addEventListener("submit", async ev => {
   const fields = Array.from(document.getElementById("s-send-form").elements);
   for (const f of fields) f.disabled = true;
   try{
+    if (await instBefore(out, address, units)) return;
     await simplePrepare(address, units);
   }finally{
     sSendBusy = false;
@@ -5700,6 +6331,15 @@ document.getElementById("s-send-now").addEventListener("click", async () => {
   b.textContent = "Sending…";
   const p = sPrepared;
   const out = document.getElementById("s-send-result");
+  // An instant payment may have left since the review, from here or elsewhere.
+  if (await instBefore(out, p.address, p.units)){
+    sSendBusy = false;
+    b.disabled = false;
+    back.disabled = false;
+    b.textContent = "Send now";
+    simpleSendReset();
+    return;
+  }
   // The integers go out as digits, never through a `Number`. No fee is
   // written: the node computes it on the transaction it builds, at the speed
   // chosen, and the fee confirmed is the most it may take.
@@ -5724,6 +6364,7 @@ document.getElementById("s-send-now").addEventListener("click", async () => {
     // No answer is not a refusal: the node may have sent the payment before
     // the connection dropped. Nothing is claimed either way.
     if (/the wallet does not answer|the wallet has stopped/i.test(m) || failure instanceof SyntaxError){
+      chainUnsure = [{address: p.address, units: p.units}];
       out.innerHTML = html(`<div class="warn"><h3>Result unknown</h3><p>The wallet did not answer: the payment may have left. Look at History before sending again.</p></div>`);
       return;
     }
@@ -5733,6 +6374,8 @@ document.getElementById("s-send-now").addEventListener("click", async () => {
       // review fails, its own words stay.
       await simplePrepare(p.address, p.units);
       if (!document.getElementById("s-confirm").hidden) out.innerHTML = simpleProblemCard("Payment rejected", m, true);
+      // Left meanwhile: no new review waits there, and the refusal is said.
+      else if (SCREEN !== "send") out.innerHTML = simpleProblemCard("Payment rejected", m, true);
       return;
     }
     // The network filled up between the review and the click: nothing was
@@ -5751,9 +6394,11 @@ document.getElementById("s-send-now").addEventListener("click", async () => {
     return;
   }
   // The payment has left. Nothing below may turn it into a refusal.
+  instGoOn = null;
   document.getElementById("s-amount").value = "";
   document.getElementById("s-to").value = "";
-  simpleWho();
+  instChain = null;
+  instPaintSend();
   const waits = p.priority === "economy" || !!(r && r.may_wait);
   const feeRow = (r && r.fee)
     ? html(`<div class="l"><span class="k">Fee</span><span class="v">${esc(simpleExact(unitsOf(r.fee)))} Q21</span></div>`)
@@ -5790,7 +6435,8 @@ function simpleHoldKept(){
   simpleSendReset();
   document.getElementById("s-amount").value = "";
   document.getElementById("s-to").value = "";
-  simpleWho();
+  instChain = null;
+  instPaintSend();
 }
 
 // Saving a new contact, and gathering small coins, are done in the full
@@ -5897,6 +6543,8 @@ async function simpleHistoryLoad(reset){
   try{
     const h = await call("listtransactions", '{"limit":' + limit + ',"kind":"' + kind + '"}');
     if (round !== sHistoryRound) return;
+    await chainNames(h);
+    if (round !== sHistoryRound) return;
     sHistory = h;
     paintSimpleHistory(h, limit);
   }catch(e){
@@ -5916,15 +6564,16 @@ function paintSimpleHistory(h, limit){
   sHistoryLang = LANG;
   const zone = document.getElementById("s-history-list");
   const list = Array.isArray(h.movements) ? h.movements : [];
+  const asked = limit || sLimit;
+  const all = instWith(list, sKind, list.length < asked);
   const notes = (Number(h.unreadable_blocks) > 0
       ? html(`<p class="help">Some blocks could not be read: the full mode says what to do.</p>`)
       : (h.complete_history === false
         ? html(`<p class="help">Only recent movements are shown. Older ones are not lost: they are in your balance.</p>`)
         : ""));
-  zone.innerHTML = list.length
-    ? list.map(m => simpleMoveRow(m, true)).join("") + notes
+  zone.innerHTML = all.length
+    ? all.map(m => m.instant ? instMoveRow(m, true) : simpleMoveRow(m, true)).join("") + notes
     : html(`<p class="help">${esc(sKind === "all" ? "Nothing yet. Press the button to mine, or receive Q21." : "Nothing of this kind yet.")}</p>`) + notes;
-  const asked = limit || sLimit;
   document.getElementById("s-more").hidden = list.length < asked || asked >= 2000;
 }
 
@@ -6159,6 +6808,2813 @@ function qrSvg(text){
   svg.append(ground, marks);
   return svg;
 }
+
+// ---------------------------------------------------------------------------
+// Instant payment (simple mode)
+// ---------------------------------------------------------------------------
+//
+// The people one has a private channel with, on Home, and the screen where
+// each one is paid. The channel is the full mode's, read with the same calls:
+// what changes is that it is shown as a person. The Send screen is the chain's
+// alone, and leads to nobody of them.
+//
+// Every figure comes from the node. What can be sent now is its `sendable`,
+// and nothing is computed around it: one payment goes through one channel, so
+// two channels with the same person are never added up. A person is the
+// contact whose key the channel's peer proved (`peer_owner`), never a name.
+const INST_EVERY_MS = 6000;
+const INST_STATUS_MS = 60000, INST_SLOW_MS = 15000;
+
+let instOn = false, instStatusAt = 0, instTicking = false, instRound = 0, instTurn = 0;
+// The last contacts and channels read, and whether the newest reading failed:
+// the screen then keeps what it shows, and says it is being read again. A
+// person is never shown offline because a reading failed.
+let instContacts = [], instChannels = [], instStale = false;
+// The block interval of the node, and the terms of an opening.
+let instInfo = null;
+// Folded for this session only: each launch opens it again, as nothing but
+// the session token is kept by this page.
+let instFolded = false;
+let instHomeKey = null;
+
+const INST_BOLT = '<svg class="i-bolt" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h6l-1 8 9-12h-6z"></path></svg>';
+
+function instContact(owner){
+  return instContacts.find(c => String(c.owner) === String(owner)) || null;
+}
+
+function instChannelsOf(c){
+  return instChannels.filter(ch => String(ch.peer_owner) === String(c.owner) && !channelDone(ch));
+}
+
+function instOnline(c){ return c.connected === true; }
+
+// --- An opening the other wallet has not answered.
+//
+// An opening is asked of the other wallet. Until it has answered, nothing is
+// on the chain and nothing is set aside: the person is shown as waited for.
+// They are not asked again meanwhile, since the late answer to the first
+// request would meet the second one. The node itself takes no answer after
+// two minutes; past three, nothing holds them back from being added again.
+const INST_OPEN_FOR_MS = 180000;
+// The people asked from this page, and when each opening without an answer
+// was first seen.
+const instAsked = new Map(), instUnheard = new Map();
+
+// Whether the coins of an opening have left for the chain. The side that
+// opens sends them once the other one has signed; that one knows them by
+// their transaction alone.
+function instFunded(ch){
+  return String(ch.phase) === "funded" || (ch.we_funded === false && !!ch.funding_txid);
+}
+
+function instUnanswered(ch){ return String(ch.phase) === "opening" && !instFunded(ch); }
+
+// Each reading: an answer ends the wait for it.
+function instHeard(){
+  const waited = new Set();
+  for (const ch of instChannels){
+    const id = String(ch.channel_id), owner = String(ch.peer_owner), asked = instAsked.get(owner);
+    if (instUnanswered(ch)){
+      waited.add(id);
+      if (!instUnheard.has(id)) instUnheard.set(id, Date.now());
+    } else if (asked && !asked.ids.includes(id)) instAsked.delete(owner);
+  }
+  for (const id of [...instUnheard.keys()]) if (!waited.has(id)) instUnheard.delete(id);
+}
+
+// Whether this person may still answer: asked by this page, or by an opening
+// of the list, not long ago.
+function instWaited(owner){
+  const soon = at => at !== undefined && Date.now() - at < INST_OPEN_FOR_MS;
+  const asked = instAsked.get(owner);
+  return (!!asked && soon(asked.at)) || instChannels.some(ch => String(ch.peer_owner) === owner && instUnanswered(ch)
+    && soon(instUnheard.get(String(ch.channel_id))));
+}
+
+// Whether the node would take a payment on this channel now: each condition
+// is one of its refusals. A contact connected on another link than the
+// channel's own shows here as `synced` false.
+function instPayable(ch, c){
+  return String(ch.phase) === "open" && instOnline(c)
+    && ch.synced === true && ch.in_flight === false
+    && (ch.splice === null || ch.splice === undefined)
+    && ch.behind !== true && ch.funding_gone !== true;
+}
+
+// The channel a payment to this person goes through: of those that can pay
+// now, the one that can send the most. The largest, never the sum.
+function instBest(c){
+  let best = null;
+  for (const ch of instChannelsOf(c)){
+    if (!instPayable(ch, c)) continue;
+    const can = channelSendable(ch);
+    if (best === null || can > best.can
+        || (can === best.can && String(ch.channel_id) < String(best.ch.channel_id))) best = {ch: ch, can: can};
+  }
+  return best;
+}
+
+// How far a channel is on its way out. "closing": the closing both sides
+// agreed on, the only phase the node gives to it. "alone": one side put its own
+// state on the chain, or the node corrects an old one, or the channel cannot
+// be trusted any more; this wallet may have to answer, and must stay open.
+// "done": the transaction that ends it is buried.
+function instStage(ch){
+  const phase = String(ch.phase);
+  if (channelDone(ch)) return "done";
+  if (phase === "closing" && ch.behind !== true && ch.funding_gone !== true) return "closing";
+  return ["closing", "forcing", "penalised"].includes(phase) ? "alone" : "live";
+}
+
+// The channel with this person that is on its way out, if any: the one that
+// asks for care first.
+function instClosing(c){
+  const mine = instChannelsOf(c);
+  return mine.find(ch => instStage(ch) === "alone") || mine.find(ch => instStage(ch) === "closing") || null;
+}
+
+// Where a person stands: null without any channel in use or on its way.
+// "asked" is an opening they have not answered.
+// "closing" is a channel both sides agreed to close; "alone", one that ends any
+// other way, which is never told as the first.
+// "busy" is a payment settling or a link coming back, seconds; "adding" and
+// "waiting" are up to the chain; "older" is a copy that cannot pay any more.
+function instState(c){
+  const mine = instChannelsOf(c);
+  const open = mine.filter(ch => String(ch.phase) === "open");
+  if (!open.length){
+    const next = mine.find(ch => ["opening", "funded"].includes(String(ch.phase)) && instFunded(ch));
+    if (next) return {kind: "opening", ch: next};
+    if (instWaited(String(c.owner))) return {kind: "asked"};
+    const last = instClosing(c);
+    return last ? {kind: instStage(last), ch: last} : null;
+  }
+  const best = instBest(c);
+  if (best) return {kind: "ready", can: best.can, ch: best.ch};
+  if (!instOnline(c)) return {kind: "offline"};
+  if (open.every(ch => ch.behind === true)) return {kind: "older"};
+  const live = open.filter(ch => ch.behind !== true);
+  if (live.every(ch => ch.funding_gone === true)) return {kind: "waiting"};
+  if (live.every(ch => ch.splice || ch.funding_gone === true)) return {kind: "adding"};
+  return {kind: "busy"};
+}
+
+// The first letter of a name, whole even outside the basic plane.
+function instLetter(name){
+  const t = Array.from(String(name).trim());
+  return t.length ? t[0].toUpperCase() : "?";
+}
+
+// A channel in use, not one still to come.
+function instLinked(s){ return s !== null && !["opening", "asked", "closing", "alone"].includes(s.kind); }
+
+// Someone another channel can be opened with: none, or one that is closing.
+function instFree(s){ return s === null || s.kind === "closing" || s.kind === "alone"; }
+
+function instBlocks(n){ return n + (n === 1 ? " block" : " blocks"); }
+
+// Since when this page has watched the chain without seeing a block come. The
+// time a block bears is its miner's, and this page may be on another computer
+// than the node: it counts by its own clock, from what it saw itself, and
+// starts again whenever it stopped looking (asleep, out of sight, no answer).
+const INST_QUIET_MS = 600000, INST_GAP_MS = 60000;
+let instQuiet = {height: null, since: 0, last: 0};
+function instWatchBlocks(){
+  const t = Date.now();
+  if (lastHeight === null || lastHeight !== instQuiet.height || t - instQuiet.last > INST_GAP_MS || t - lastSample > INST_GAP_MS)
+    instQuiet = {height: lastHeight, since: t, last: t};
+  else instQuiet.last = t;
+}
+
+// What holds the blocks back, for someone who waits for them: this wallet
+// alone or behind, or a network where no block comes. Nothing under ten
+// minutes, which is an ordinary wait.
+function instNoBlock(){
+  if (lastSync === null) return "";
+  const says = Number(lastSync.peers) === 0 ? "This wallet is connected to nobody: it sees no new block for now."
+    : lastSync.synced !== true ? "This wallet is catching up with the network: the count follows."
+    : instQuiet.last - instQuiet.since < INST_QUIET_MS ? ""
+    : "No block for " + Math.floor((instQuiet.last - instQuiet.since) / 60000) + " minutes: the network is waiting for a miner.";
+  return says ? html(`<p class="help i-quietnet">${esc(says)}</p>`) : "";
+}
+
+// The blocks over a transaction, as many bars as it waits for, and their
+// count. Before the node has seen it in a block there is nothing to count.
+function instBars(n, depth, seen){
+  const cells = Array.from({length: Math.min(depth, 12)}, (x, i) => `<i class="${html(i * depth < n * Math.min(depth, 12) ? "on" : "")}"></i>`).join("");
+  return html(`<div><div class="i-blocks" aria-hidden="true">${html(cells)}</div><p class="help">${esc(seen ? n + " of " + instBlocks(depth) : "waiting for the first block")}</p>${html(instNoBlock())}</div>`);
+}
+
+function instSubText(c, s){
+  // Whole under the hundredth, where a cut would read as nothing.
+  if (s.kind === "ready") return s.can > 0n ? simpleRowAmount(s.can, false) + " ready" : "online";
+  if (s.kind === "asked") return "waiting for them";
+  if (s.kind === "opening"){
+    // The same count on the two sides: each node counts the blocks itself.
+    const [n, depth] = openProgress(s.ch);
+    return n > 0 ? "opening · " + n + " of " + instBlocks(depth) : "opening";
+  }
+  if (s.kind === "alone") return "being closed";
+  if (s.kind === "closing"){
+    const [n, depth] = closeProgress(s.ch);
+    return n > 0 ? "closing · " + n + " of " + instBlocks(depth) : "closing";
+  }
+  if (s.kind === "busy") return "busy";
+  if (s.kind === "adding") return "adding Q21";
+  if (s.kind === "waiting") return "waiting";
+  return s.kind === "older" ? "older copy" : "offline";
+}
+
+// In color: the person is there. A copy that cannot pay stays gray.
+function instLit(s){ return s.kind === "ready" || s.kind === "busy" || s.kind === "adding" || s.kind === "waiting"; }
+
+function instBubble(c, s){
+  // Another channel with them on its way out: said besides, not instead.
+  const last = instFree(s) ? null : instClosing(c);
+  return html(`<button type="button" class="i-person${html(instLit(s) ? " on" : "")}" data-inst="${esc(String(c.owner))}"><span class="i-face" translate="no" aria-hidden="true">${esc(instLetter(c.label))}<span class="i-tag">${render(raw(INST_BOLT))}</span></span>
+    <span class="who"><b translate="no">${esc(c.label)}</b><span class="sub">${esc(instSubText(c, s))}</span>${html(last ? `<span class="sub">${esc(instSubText(c, {kind: instStage(last), ch: last}))}</span>` : "")}</span></button>`);
+}
+
+// The section of Home. Rebuilt only when what it shows changes, so that a
+// refresh never moves a face from under a finger.
+function paintInstantHome(){
+  const box = document.getElementById("s-instant");
+  box.hidden = !instOn;
+  if (!instOn) return;
+  const rows = instContacts.map(c => [c, instState(c)]).filter(r => r[1] !== null);
+  const linked = rows.filter(r => instLinked(r[1]));
+  const there = linked.filter(r => instOnline(r[0])).length;
+  const count = instStale ? "· updating…"
+    : linked.length ? "· " + there + " of " + linked.length + (linked.length === 1 ? " person connected" : " people connected")
+    : rows.some(r => instFree(r[1])) ? "· no channel open" : "";
+  const people = rows.map(r => instBubble(r[0], r[1])).join("");
+  const key = JSON.stringify([LANG, count, people]);
+  if (key === instHomeKey) return;
+  instHomeKey = key;
+  document.getElementById("s-instant-count").textContent = count;
+  document.getElementById("s-instant-legend").hidden = !rows.length;
+  document.getElementById("s-instant-people").innerHTML = people +
+    html(`<button type="button" class="i-person add" data-inst-new><span class="i-face" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg></span>
+      <span class="who"><b>Add</b><span class="sub">a person</span></span></button>`);
+}
+
+document.getElementById("s-instant-fold").addEventListener("click", () => {
+  instFolded = !instFolded;
+  document.getElementById("s-instant-fold").setAttribute("aria-expanded", instFolded ? "false" : "true");
+  document.getElementById("s-instant-body").hidden = instFolded;
+  document.getElementById("s-instant-lead").hidden = instFolded;
+  document.getElementById("s-instant").classList.toggle("folded", instFolded);
+});
+
+// The contacts and the channels, read together. Two readings may overlap (a
+// review reads again by itself): the newest one alone is kept. True: this one.
+async function instRead(){
+  const round = ++instRound;
+  const [people, list] = await Promise.all([call("contactlist"), call("channellist")]);
+  if (round !== instRound) return false;
+  instContacts = Array.isArray(people) ? people.filter(c => OWNER_HEX.test(String(c.owner))) : [];
+  instChannels = Array.isArray(list) ? list.filter(ch => CHANNEL_ID.test(String(ch.channel_id))) : [];
+  instStale = false;
+  instHeard();
+  instMark();
+  // The node forgets which transaction ended a channel once it is put away:
+  // this page keeps it, and the name with it.
+  for (const ch of instChannels) if (ch.close_txid) instBack.set(String(ch.close_txid), String(ch.channel_id));
+  for (const ch of instChannels) if (ch.funding_txid) instFundings.add(String(ch.funding_txid));
+  return true;
+}
+
+// From which state the payments of a channel are news to this page: the one it
+// was at for a channel that was there at the first reading, the start for one
+// opened since. A channel first listed later, though its funding is older than
+// that reading, was there too.
+const instMarks = new Map();
+let instSince = null;
+function instMark(){
+  const first = instSince === null, tip = lastHeight === null ? null : Number(lastHeight);
+  if (first || instSince === -1) instSince = tip === null ? -1 : tip;
+  for (const ch of instChannels){
+    const cid = String(ch.channel_id), at = ch.funding_height;
+    if (instMarks.has(cid)) continue;
+    const before = first || (at !== null && at !== undefined && (instSince === -1 || Number(at) < instSince));
+    instMarks.set(cid, before ? Number(ch.state) || 0 : 0);
+  }
+}
+
+// --- Paying one person, and the Send screen.
+//
+// The screen of a person is reached from their face on Home, and shows nobody
+// else. Nothing in it goes over the chain, and nothing switches by itself: when
+// the channel cannot carry the payment, the screen says why, and sending over
+// the chain is a button that leads to Send. Send is the chain's alone: the
+// address book, an address, a fee.
+let instTo = null;
+// Whose amount is in the field: one typed for a person never waits there for
+// another.
+let instTyped = null;
+// A payment refused while another screen was shown: its words are still there
+// when their screen opens again.
+let instRefused = null;
+// The person a transfer over the chain was asked for from their screen: the
+// address this page wrote in Send for them, if any, the name it is saved
+// under, and whether the holder wrote in the field since.
+let instChain = null;
+let instCardsKey = null;
+
+const INST_BACK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>';
+
+// The address-book entry of a contact, when exactly one has the same name.
+// Its address is the only one an ordinary payment to them can go to: the
+// identity address of a contact receives no payment. An entry the book warns
+// about keeps its own place in the list, with its warning.
+function instBookOf(c){
+  const same = addressBook.filter(e => bookKey(e.name) === bookKey(c.label));
+  return same.length === 1 && !same[0].looks_like ? same[0] : null;
+}
+
+// The people of the address book: those with a private channel are among them
+// like anyone else, since only a transfer over the chain leaves from here.
+function paintSimpleContacts(){
+  const typed = bookKey(document.getElementById("s-to").value);
+  document.getElementById("s-contacts-zone").hidden = !addressBook.length;
+  document.getElementById("s-to-label").textContent = addressBook.length ? "Or an address" : "Recipient address";
+  const cards = addressBook.map(e => {
+    const often = instOffer !== null && instOffer.key === bookKey(e.address);
+    return html(`<button type="button" class="i-card" data-to="${esc(e.address)}" aria-pressed="${esc(typed !== "" && bookKey(e.address) === typed ? "true" : "false")}"><span class="i-mini" translate="no" aria-hidden="true">${esc(instLetter(e.name))}</span>
+      <span class="who"><b translate="no">${esc((e.looks_like ? "⚠ " : "") + e.name)}</b><span class="sub">${esc(often ? instOffer.count + " payments in " + INST_OFTEN_DAYS + " days" : "saved address")}</span></span></button>`);
+  }).join("");
+  if (cards === instCardsKey) return;
+  instCardsKey = cards;
+  document.getElementById("s-contacts").innerHTML = cards;
+}
+
+// What the channel with the person on screen can do with the amount typed.
+// "gone": no channel in use with them. "instant", with what can be sent.
+// "busy": a payment with them is finishing. "empty": nothing on our side of it
+// to send. "no": it cannot carry the payment, and `why` says what stops it.
+function instRoute(){
+  const c = instOn && instTo ? instContact(instTo) : null;
+  const s = c ? instState(c) : null;
+  if (!instLinked(s)) return {way: "gone"};
+  if (s.kind === "busy") return {way: "busy", c: c};
+  if (s.kind !== "ready") return {way: "no", c: c, why: s.kind};
+  const pick = instPick(c);
+  if (pick === null) return {way: "busy", c: c};
+  // The node takes a payment of any amount up to this one: only nothing at
+  // all is nothing to send.
+  if (pick.can <= 0n) return {way: "empty", c: c, ch: pick.ch};
+  const amount = unitsFromQ21(document.getElementById("s-pay-amount").value);
+  if (amount !== null && amount > pick.can) return {way: "no", c: c, why: "amount", can: pick.can, ch: pick.ch};
+  return {way: "instant", c: c, can: pick.can, ch: pick.ch};
+}
+
+// A payment with this person that has no end yet. Nothing then offers to pay
+// them another way: it would be a second payment.
+function instUnsettled(c){
+  return instChannelsOf(c).some(ch => ch.in_flight === true)
+    || (instPay !== null && instPay.owner === String(c.owner) && ["sending", "way", "unknown"].includes(instPay.step));
+}
+
+// The registry gave the name of a contact to another key. The contact stays
+// the wallet it was: only its @name no longer leads there.
+function instMovedName(label){
+  return label + "'s @name now belongs to someone else. This contact still leads to the wallet you added.";
+}
+
+// Why the channel with the person on screen cannot carry the payment.
+function instWhy(r){
+  const name = String(r.c.label);
+  if (r.why === "amount") return "The most you can send " + name + " in one instant payment is " + instExact(r.can) + " Q21.";
+  if (r.why === "adding") return channelProblem("coins are being added");
+  if (r.why === "waiting") return channelProblem("funding is no longer confirmed");
+  if (r.why === "older") return channelProblem("older than your contact");
+  // A payment signed before they left is still theirs to receive.
+  if (instChannelsOf(r.c).some(ch => ch.in_flight === true))
+    return "A payment to " + name + " is on its way: it completes by itself once they are back.";
+  return name + " is offline: an instant payment needs their wallet open.";
+}
+
+// The face, the title and where the person is: the head of their screen, and
+// of the review.
+function instHead(c, title, step){
+  const on = instOnline(c), s = instState(c), lit = s !== null && instLit(s);
+  return html(`<span class="i-face${html(lit ? " on" : "")}" translate="no" aria-hidden="true">${esc(instLetter(c.label))}${html(lit ? `<span class="i-tag">${render(raw(INST_BOLT))}</span>` : "")}</span>
+    <span class="who"><h2 class="s-h" id="${esc(step)}" tabindex="-1">${esc(title)}</h2><span class="sub${html(on ? " on" : "")}"><i class="i-dot"></i><span>${esc(on ? "online" : "offline")}</span><span aria-hidden="true">·</span><span>${esc(c.verified === true ? "verified" : "not verified")}</span></span></span>`);
+}
+
+// The screen of a person, before the review: written again at each reading,
+// where it changed.
+function instPaintPay(){
+  const r = instRoute();
+  document.getElementById("s-pay-amount").placeholder = LANG === "fr" ? "0,00000000" : "0.00000000";
+  if (r.way === "gone") return;
+  const name = String(r.c.label);
+  const typed = unitsFromQ21(document.getElementById("s-pay-amount").value);
+  const amount = typed !== null && typed > 0n ? typed : null;
+  const inFlight = r.way === "no" && r.why === "offline" && instChannelsOf(r.c).some(ch => ch.in_flight === true);
+  const quick = r.way === "instant" || r.way === "busy";
+  const moved = r.c.name_moved === true ? html(`<span class="i-moved">${esc(instMovedName(name))}</span>`) : "";
+  instWrite("s-pay-person", instHead(r.c, "Pay " + name, "s-pay-title"));
+
+  const banner = document.getElementById("s-instant-banner"), why = document.getElementById("s-instant-why");
+  banner.hidden = !quick;
+  why.hidden = quick;
+  if (r.way === "instant") instWrite("s-instant-banner", html(`${render(raw(INST_BOLT))}<span class="who"><b>${esc("Up to " + instExact(r.can) + " Q21")}</b><span>The payment arrives right away, with no fee.</span>${html(moved)}</span>`));
+  if (r.way === "busy") instWrite("s-instant-banner", html(`<span class="spinner" aria-hidden="true"></span><span class="who"><b>Instant payment</b><span>${esc("A payment with " + name + " is finishing. Try again in a few seconds.")}</span>${html(moved)}</span>`));
+  if (!quick){
+    const title = r.way === "empty" ? "Nothing to send for now" : r.why === "amount" ? "Too much for this channel"
+      : inFlight ? "Payment on its way" : "Not possible right now";
+    const text = r.way === "empty" ? "You have no Q21 to send " + name + " instantly for now. What " + name + " pays you becomes available right away." : instWhy(r);
+    instWrite("s-instant-why", html(`${render(raw(INST_BOLT))}<span class="who"><b>${esc(title)}</b><span>${esc(text)}</span>${html(inFlight ? `<span>Do not send it again.</span>` : "")}${html(moved)}</span>`));
+  }
+
+  // Without a payment to type, no field; but one with something in it does
+  // not go away under the hand that typed it.
+  document.getElementById("s-pay-amount-zone").hidden = r.way === "empty" || (r.way === "no" && r.why !== "amount" && !document.getElementById("s-pay-amount").value.trim());
+  const go = document.getElementById("s-pay-review");
+  go.hidden = !quick;
+  go.disabled = r.way !== "instant" || sSendBusy;
+
+  // What else can be done, each one a press.
+  const can = r.ch ? r.ch.splices === true : false;
+  // Theirs to ask for whatever stops the payments: the review says whether it
+  // can be done now.
+  const mine = r.ch || instChannelsOf(r.c).filter(ch => String(ch.phase) === "open").sort((x, y) => channelOwned(y) > channelOwned(x) ? 1 : -1)[0];
+  const back = mine && channelOwned(mine) > 0n && !instUnsettled(r.c) ? html(`<button type="button" class="s-link" data-inst-close="${esc(String(mine.channel_id))}">Get my Q21 back</button>`) : "";
+  const quiet = links => links ? html(`<div class="i-quiet">${html(links)}</div>`) : "";
+  const add = can ? html(`<button type="button" class="s-ghost" data-inst-add="${esc(String(r.ch.channel_id))}">Add Q21</button>`) : "";
+  const over = instUnsettled(r.c) ? "" : html(`<button type="button" class="s-ghost i-over" data-pay-chain>${esc(amount !== null && r.way !== "empty"
+    ? "Send " + instExact(amount) + " over the chain, with a fee" : "Send over the chain, with a fee")}</button>`);
+  let ways = "";
+  if (r.way === "instant") ways = quiet(html(`${html(can ? `<button type="button" class="s-link" data-inst-add="${esc(String(r.ch.channel_id))}">Add Q21 to the channel</button>` : "")}${html(back)}`));
+  else if (r.way === "empty") ways = html(`${html(add ? `<div class="i-two">${html(add)}</div>` : "")}${html(over)}${html(quiet(back))}`);
+  else if (r.why === "amount") ways = html(`<div class="i-two"><button type="button" class="s-go" data-pay-use>${esc("Use " + instExact(r.can))}</button>${html(add)}</div>${html(over)}`);
+  else if (r.way === "no") ways = html(`${html(over)}${html(quiet(back))}`);
+  instWrite("s-pay-ways", ways);
+}
+
+// The screen of one person. A review of a transfer left open in Send is over:
+// this person may be the one it was for, and be paid twice.
+function instShowPay(owner){
+  if (sPrepared !== null && !sSendBusy){
+    simpleSendReset();
+    instLeaveSend();
+  }
+  instTo = owner;
+  if (instTyped !== owner){
+    document.getElementById("s-pay-amount").value = "";
+    instTyped = owner;
+  }
+  if (instRefused !== owner) document.getElementById("s-pay-result").innerHTML = "";
+  instRefused = null;
+  showSimple("pay");
+  if (SCREEN === "pay" && instPay === null) document.getElementById("s-pay-amount").focus();
+}
+
+// The screen of a person opened: a payment whose end was seen leaves the place
+// to the form, and so does one that completes by itself. One under way, one
+// whose end is not known and one whose end was not seen come first, whoever
+// they are for.
+function instOpenPay(){
+  if (instPay !== null && !["sending", "unknown"].includes(instPay.step)){
+    if (instPay.missed) instPay.missed = false; else instPay = null;
+  }
+  // Nobody to pay any more, and nothing to tell: not an empty screen.
+  if (instPay === null && instRoute().way === "gone") return void showSimple("home");
+  if (instShut !== null && !instShut.busy) instShut = null;
+  paintInstantShut();
+  paintInstantPay();
+  instPaintPay();
+}
+
+// Their screen is left: a review left behind is over. The same person paid
+// meanwhile over the chain would not move the channel, and the review would
+// pay them a second time.
+function instLeavePay(){
+  if (instShut !== null && !instShut.busy){
+    instShut = null;
+    paintInstantShut();
+    document.getElementById("s-pay-form").hidden = instPay !== null;
+  }
+  if (instPay === null || instPay.step !== "review") return;
+  instPay = null;
+  paintInstantPay();
+}
+
+// The person left the list: the channel is closed, or they are no contact any
+// more. Home then, unless the end of a payment is on screen.
+function instGone(){
+  if (sSendBusy || instRoute().way !== "gone") return false;
+  if (instPay !== null && instPay.step !== "review") return false;
+  showSimple("home");
+  return true;
+}
+
+// A payment is leaving from the other screen: this one waits, and says so.
+function instSayBusy(out){
+  out.innerHTML = html(`<div class="note"><p>Another payment is being sent. Try again in a few seconds.</p></div>`);
+}
+
+// Over the chain, because the holder pressed it: the Send screen, with the
+// amount typed, and the address when the address book has one for that name
+// and the name still is theirs. Nothing is prepared.
+function instOverChain(c){
+  if (sSendBusy || instUnsettled(c)) return;
+  const typed = document.getElementById("s-pay-amount");
+  simpleSendReset();
+  clearTimeout(sToHistory);
+  document.getElementById("s-send-result").innerHTML = "";
+  document.getElementById("s-to").value = "";
+  document.getElementById("s-amount").value = unitsFromQ21(typed.value) === null ? "" : typed.value.trim();
+  typed.value = "";
+  instChain = {owner: String(c.owner), name: String(c.label), filled: "", book: "", typed: false};
+  showSimple("send");
+  document.getElementById(document.getElementById("s-to").value ? "s-amount" : "s-to").focus();
+}
+
+// Only a name links the two: nothing proves the address is theirs. Said under
+// the field, and again in the review.
+function instSavedUnder(name){
+  return "Address saved under “" + name + "” in your address book: check it is the right person.";
+}
+
+// The Send screen, and what it says of the person a transfer was asked for.
+function instPaintSend(){
+  const field = document.getElementById("s-to");
+  const c = instChain === null ? null : instContact(instChain.owner);
+  const moved = c !== null && c.name_moved === true;
+  if (instChain !== null && sPrepared === null && !sSendBusy){
+    const known = c !== null && !moved ? instBookOf(c) : null;
+    const address = known === null ? "" : String(known.address);
+    // The entry changed or went: so does the address this page had written.
+    if (instChain.filled && address !== instChain.filled){
+      if (field.value === instChain.filled) field.value = "";
+      instChain.filled = "";
+    }
+    if (address && !instChain.typed && !field.value.trim()){
+      field.value = address;
+      Object.assign(instChain, {filled: address, book: String(known.name)});
+    }
+  }
+  const says = instChain === null ? "" : instChain.filled ? instSavedUnder(instChain.book)
+    : field.value.trim() ? "" : "To pay " + instChain.name + " over the chain, enter their address.";
+  const note = (says ? html(`<p>${esc(says)}</p>`) : "") + (moved ? html(`<span class="i-moved">${esc(instMovedName(c.label))}</span>`) : "");
+  document.getElementById("s-chain-note").hidden = !note;
+  instWrite("s-chain-note", note);
+  simpleWho();
+  paintSimpleContacts();
+  instSuggest();
+}
+
+// What the review of a transfer says besides its figures: an address this page
+// wrote from a name alone, and an instant payment that may still leave.
+function instRecapLines(){
+  return (instChain !== null && instChain.filled ? html(`<div class="l warn-line"><span class="k">⚠</span><span class="v">${esc(instSavedUnder(instChain.book))}</span></div>`) : "") + instOpenLines();
+}
+
+// Send is left: what this page wrote there for a person goes with them. What
+// was typed by hand stays, and so does a review.
+function instLeaveSend(){
+  // What was gone on with was for the transfer in view.
+  instGoOn = null;
+  if (instChain === null || sPrepared !== null || sSendBusy) return;
+  const field = document.getElementById("s-to");
+  if (!field.value.trim() || field.value === instChain.filled){
+    field.value = "";
+    document.getElementById("s-amount").value = "";
+  }
+  instChain = null;
+}
+
+// Someone else of the address book, or an address typed: the entry this page
+// had chosen no longer counts.
+document.getElementById("s-contacts").addEventListener("click", ev => {
+  if (!ev.target.closest("button[data-to]")) return;
+  instChain = null;
+  instPaintSend();
+});
+document.getElementById("s-to").addEventListener("input", () => {
+  if (instChain !== null) Object.assign(instChain, {filled: "", typed: true});
+  instPaintSend();
+});
+
+document.getElementById("s-pay-amount").addEventListener("input", () => {
+  document.getElementById("s-pay-result").innerHTML = "";
+  instPaintPay();
+});
+
+document.getElementById("s-pay-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const out = document.getElementById("s-pay-result");
+  if (sSendBusy){ instSayBusy(out); return; }
+  out.innerHTML = "";
+  const r = instRoute();
+  if (r.way !== "instant"){ instPaintPay(); return; }
+  const units = unitsFromQ21(document.getElementById("s-pay-amount").value);
+  if (units === null || units <= 0n){
+    out.innerHTML = simpleProblemCard("Payment not prepared", units === null
+      ? "Invalid amount. Expected a number in Q21, with at most eight decimal places." : "The amount must be greater than zero.");
+    return;
+  }
+  sSendBusy = true;
+  // Nothing in the form moves while the channel is read again: the review
+  // must show what was typed when "Review" was pressed, and nothing else.
+  const fields = Array.from(document.getElementById("s-pay-form").elements);
+  for (const f of fields) f.disabled = true;
+  try{
+    await instReview(String(r.c.owner), units);
+  }finally{
+    sSendBusy = false;
+    for (const f of fields) f.disabled = false;
+    instPaintPay();
+  }
+});
+
+document.getElementById("s-pay-ways").addEventListener("click", ev => {
+  const b = ev.target.closest("button");
+  if (!b || b.disabled) return;
+  if (sSendBusy) return void instSayBusy(document.getElementById("s-pay-result"));
+  const r = instRoute();
+  if (r.way === "gone") return;
+  if (b.matches("[data-pay-chain]")) return void instOverChain(r.c);
+  if (b.dataset.instAdd) return void instToChannel(b.dataset.instAdd, "add");
+  if (b.dataset.instClose) return void instShutOpen(r.c, b.dataset.instClose);
+  if (b.matches("[data-pay-use]") && r.why === "amount"){
+    // All of it, to the unit: what the button says, without its separators.
+    document.getElementById("s-pay-amount").value = simpleExact(r.can).replace(/[.,]?0+$/, "");
+    instPaintPay();
+    document.getElementById("s-pay-amount").focus();
+  }
+});
+
+// A face on Home leads to the screen of that person.
+document.getElementById("s-instant-people").addEventListener("click", ev => {
+  if (ev.target.closest("button[data-inst-new]")) return void instAddOpen("home");
+  const b = ev.target.closest("button[data-inst]");
+  if (!b) return;
+  const c = instContact(b.dataset.inst);
+  const s = c ? instState(c) : null;
+  if (s === null) return;
+  if (!instLinked(s)) return void instAddFollow(String(c.owner));
+  instShowPay(String(c.owner));
+});
+
+// --- An instant payment: reviewed, sent once, and its end told as it is.
+//
+// `instPay` is the one on screen. Its steps: "review", "sending", then
+// "paid" (settled, its time measured), "late" (paid, the time unknown),
+// "way" (signed, the other wallet has not confirmed it), "unknown" (no
+// answer), "unsent", "moved" and "closing". The three outcomes of a request
+// are never mixed up: a payment that may have left is never called refused,
+// and this page never sends one again by itself.
+//
+// The request names the state of the channel that was reviewed. The node pays
+// at that state or not at all, and a payment moves it: whatever became of a
+// request without an answer, one sent after it for the same state cannot be a
+// second payment.
+let instPay = null;
+let instPayKey = null;
+// A payment found not to have left, until the channel moves: the request may
+// still be on its way inside the node, so the next one to the same person
+// goes through the same channel, at the same state.
+let instLost = null;
+// The payments between the two of us, for the panel beside the result.
+let instPast = {cid: "", state: null, list: []};
+const INST_FOLLOW_MS = 2000, INST_FOLLOW_SLOW_MS = 6000, INST_FOLLOW_FAST_FOR_MS = 30000;
+
+const INST_SINCE = 8;
+
+// An amount whole, to the unit, without its useless zeros: never cut.
+function instExact(units){
+  const u = BigInt(units);
+  const part = String(u % UNITS_PER_Q21).padStart(8, "0").replace(/0+$/, "").padEnd(2, "0");
+  return (u / UNITS_PER_Q21).toLocaleString(q21Locale()) + (LANG === "fr" ? "," : ".") + part;
+}
+
+// The channel a payment to this person goes through.
+function instPick(c){
+  const lost = instLost !== null && instLost.owner === String(c.owner)
+    ? instChannels.find(ch => String(ch.channel_id) === instLost.cid) : null;
+  if (!lost) return instBest(c);
+  return instPayable(lost, c) ? {ch: lost, can: channelSendable(lost)} : null;
+}
+
+// Whether a request that seemed lost ended up moving its channel: then its
+// end is looked for first, and nothing new is prepared.
+function instLostMoved(){
+  if (instLost === null) return false;
+  const ch = instChannels.find(x => String(x.channel_id) === instLost.cid);
+  if (!ch || String(ch.phase) !== "open" || ch.in_flight === true || Number(ch.state) !== instLost.state){
+    instPay = Object.assign({}, instLost, {step: "unknown"});
+    instLost = null;
+    paintInstantPay();
+    instFollow(instPay);
+    return true;
+  }
+  return false;
+}
+
+// The instant payments of this wallet that have no end yet: the one of this
+// page, and those of the channels, whoever asked for them (another tab, the
+// full mode, this page before it was loaded again). "signed": it is made, and
+// completes by itself. A payment the other person is making is none of them.
+function instOpenEnds(){
+  const out = [], p = instPay;
+  if (p !== null && ["sending", "way", "unknown"].includes(p.step))
+    out.push({owner: p.owner, name: p.name, cid: p.cid, state: p.state, signed: p.step === "way"});
+  for (const ch of instChannels){
+    if (ch.in_flight !== true || (channelUnits(ch.pending_incoming) || 0n) > 0n) continue;
+    const cid = String(ch.channel_id), mine = out.find(o => o.cid === cid), c = instContact(ch.peer_owner);
+    if (mine) mine.signed = true;
+    else out.push({owner: String(ch.peer_owner), name: c ? String(c.label) : "", cid: cid, state: Number(ch.state), signed: true});
+  }
+  return out;
+}
+
+// Whether a transfer to this address may be for that person. Only another name
+// of the address book says that it is not: an address nobody vouches for may
+// be anyone's.
+const instForWhom = new Map();
+function instMaybeFor(address, o){
+  if (instForWhom.get(bookKey(address)) === o.owner) return true;
+  const name = bookName(address);
+  return name === null || !o.name || bookKey(name) === bookKey(o.name);
+}
+
+// The transfer the holder said to go on with, though a payment to the same
+// person has no end: that one, over those payments, and no other.
+let instGoOn = null, instGoAsk = null;
+// The person a transfer was held back for: were their payment to be made after
+// all, nothing is left in Send ready to pay them again.
+let instHeldBack = null;
+
+// Before anything goes over the chain, at the review and again when it is
+// sent, whoever it is for: whether an instant payment to the same person has
+// no end yet, or seemed lost and left after all. Then it is shown, and nothing
+// is prepared. Nothing either when that cannot be read. Tells whether to stop.
+async function instBefore(out, address, units){
+  const lost = instLost !== null, open = instOpenEnds().length > 0;
+  if (instChain !== null) instForWhom.set(bookKey(address), instChain.owner);
+  try{
+    await instRead();
+  }catch(e){
+    // A node without channels has nothing to be read.
+    if (!lost && !open) return false;
+    out.innerHTML = html(channelRefusal("Payment not prepared", e));
+    return true;
+  }
+  // Its end came meanwhile, and was said: the holder reads it first.
+  if (lost && (instLost === null || instLostMoved())){
+    document.getElementById("s-amount").value = "";
+    if (instPay !== null && SCREEN === "send") instShowEnd();
+    return true;
+  }
+  const ends = instOpenEnds().filter(o => instMaybeFor(address, o));
+  if (!ends.length) return false;
+  const asked = JSON.stringify([bookKey(address), units.toString(), ends.map(o => [o.cid, o.state])]);
+  if (asked === instGoOn) return false;
+  instHeldBack = ends.map(o => o.owner);
+  // Not known yet, and nothing signed: the channel tells within seconds, and
+  // there is nothing to go on over before it has.
+  if (ends.some(o => !o.signed) && SCREEN === "send"){ instShowEnd(); return true; }
+  const o = ends[0], c = instContact(o.owner);
+  instGoAsk = asked;
+  out.innerHTML = html(`<div class="warn"><h3>Payment on its way</h3><p>${esc(!o.name ? "A payment through a private channel is on its way: it completes by itself."
+    : c && instOnline(c) ? "A payment with " + o.name + " is finishing. Try again in a few seconds."
+    : "A payment to " + o.name + " is on its way: it completes by itself once they are back.")}</p><p>Do not send it again.</p>
+    <p><button type="button" class="s-ghost" data-send-on>It is another payment: go on</button></p></div>`);
+  return true;
+}
+
+// The same, once the channels are read again; as last read if they cannot be.
+async function instFreshLines(){
+  try{ await instRead(); }catch(e){ /* a node without channels, or no answer */ }
+  return instOpenLines();
+}
+
+// The other way round: what is on its way to a person over the chain without
+// an end, before they are paid through their channel. A payment kept waiting
+// because the network was full leaves by itself, hours later; a transfer that
+// had no answer may have left. Each could be paid a second time here.
+let chainUnsure = [];
+function instChainEnds(p){
+  const out = [], who = {owner: p.owner, name: p.name};
+  for (const h of (heldList || [])){
+    const state = String(h && h.state), to = (Array.isArray(h.destinations) ? h.destinations : []).filter(d => instMaybeFor(String(d.address), who));
+    if (!to.length || !["waiting", "departing"].includes(state)) continue;
+    const named = to.some(d => bookName(String(d.address)) !== null || instForWhom.has(bookKey(String(d.address))));
+    const what = "A transfer of " + instExact(to.reduce((sum, d) => sum + unitsOf(d.units), 0n)) + " Q21" + (named ? " to " + p.name : ""), id = heldIdText(h.id);
+    out.push(state === "waiting" ? {text: what + " is waiting, and will leave by itself. If this payment replaces it, cancel it first.", id: id}
+      : {text: what + " is leaving right now. If this payment replaces it, do not make this one.", id: null});
+  }
+  for (const t of chainUnsure) if (instMaybeFor(t.address, who))
+    out.push({text: "A transfer of " + instExact(t.units) + " Q21 had no answer: it may have left. Look at History before paying again.", id: null});
+  return out.map(o => html(`<div class="warn"><p>${esc(o.text)}</p>${html(o.id === null ? "" : `<p><button type="button" class="s-ghost" data-held-cancel="${esc(o.id)}">Cancel the waiting transfer</button></p>`)}</div>`)).join("");
+}
+
+// The payment of this page that has no end, on the screen where it is told.
+function instShowEnd(){
+  instTo = instPay.owner;
+  showSimple("pay");
+}
+
+document.getElementById("s-send-result").addEventListener("click", ev => {
+  if (!ev.target.closest("button[data-send-on]") || instGoAsk === null || sSendBusy) return;
+  instGoOn = instGoAsk;
+  instGoAsk = null;
+  document.getElementById("s-send-form").requestSubmit();
+});
+
+// What a transfer must say of the instant payments that may still leave, or
+// have no end: it could be a second payment. Given addresses: only the payments
+// to a person one of them may be for.
+function instOpenLines(addresses){
+  const lines = [], may = o => addresses === undefined || addresses.some(a => instMaybeFor(a, o));
+  if (instLost !== null && may(instLost)) lines.push("An instant payment of " + instExact(instLost.amount) + " Q21 to " + instLost.name + " has not left so far, but it still can. If this transfer replaces it, both could go out.");
+  for (const o of instOpenEnds()) if (o.name && may(o)) lines.push("An instant payment to " + o.name + " has no end yet. If this transfer replaces it, both could go out.");
+  return lines.map(t => html(`<div class="l warn-line"><span class="k">⚠</span><span class="v">${esc(t)}</span></div>`)).join("");
+}
+
+async function instReview(owner, amount){
+  const out = document.getElementById("s-pay-result");
+  try{
+    await instRead();
+  }catch(e){
+    out.innerHTML = html(channelRefusal("Payment not prepared", e));
+    return;
+  }
+  if (instLost !== null && instLost.owner === owner && instLostMoved()) return;
+  // What waits to leave over the chain, and the names it bears.
+  await heldRefresh(true);
+  if ((heldList || []).some(h => ["waiting", "departing"].includes(String(h.state)))) await loadBook();
+  // The holder left meanwhile: no review waits for them there.
+  if (MODE !== "simple" || SCREEN !== "pay") return;
+  const c = instContact(owner);
+  const best = c && instTo === owner ? instPick(c) : null;
+  const state = best ? Number(best.ch.state) : NaN;
+  if (best === null || amount > best.can || !Number.isSafeInteger(state)){
+    // The person left, or the channel moved: the screen says what it can do
+    // now, and nothing is prepared until "Review" is pressed again.
+    instPaintPay();
+    return;
+  }
+  instPay = {step: "review", owner: owner, name: String(c.label), sure: c.verified === true, moved: c.name_moved === true,
+             cid: String(best.ch.channel_id), amount: amount, state: state, had: channelUnits(best.ch.local_balance), left: instLeft(c, best.ch, amount), again: instLost !== null && instLost.owner === owner};
+  paintInstantPay();
+}
+
+// The channel moved while the review was on screen: the other person paid, or
+// a request this page knows nothing of went through (sent from another tab,
+// or before this page was loaded again). The review ends there and nothing is
+// sent from it. Its state is what keeps two requests for the same payment
+// from both paying: taking the new one would let the second go. The payments
+// since are shown, and another payment needs another review. Tells whether
+// the review ended.
+function instReviewAgain(){
+  const p = instPay;
+  if (p === null || p.step !== "review" || instStale) return false;
+  if (p.again) return instLostMoved();
+  const ch = instChannels.find(x => String(x.channel_id) === p.cid);
+  if (!ch || Number(ch.state) === p.state) return false;
+  instEnd(p, "moved", {unsent: true});
+  return true;
+}
+
+// What can still be sent to them after this payment, in one payment.
+function instLeft(c, used, amount){
+  let left = channelSendable(used) - amount;
+  for (const ch of instChannelsOf(c)){
+    if (ch !== used && instPayable(ch, c) && channelSendable(ch) > left) left = channelSendable(ch);
+  }
+  return left;
+}
+
+function instRow(label, value){
+  return html(`<div class="l"><span class="k">${esc(label)}</span><span class="v">${html(value)}</span></div>`);
+}
+
+function instReviewCard(p){
+  const going = p.step === "sending";
+  return html(`<div class="s-card i-narrow">
+    <button type="button" class="i-back" data-inst-edit${html(going ? " disabled" : "")}>${render(raw(INST_BACK))}<span>Edit</span></button>
+    <div class="i-payhead">${html(instHead(instContact(p.owner) || {owner: p.owner, label: p.name, verified: p.sure}, "Pay " + instExact(p.amount) + " Q21 to " + p.name, "s-instant-step"))}</div>
+    <div class="i-rows">
+      ${html(instRow("Amount", `<span class="num">${esc(instExact(p.amount))} Q21</span>`))}
+      ${html(instRow("Fee", `<span>None</span>`))}
+      ${html(instRow("Arrival", `<span class="way">${render(raw(INST_BOLT))}<span>Right away</span></span>`))}
+      ${html(instRow("Left to send to " + p.name, `<span class="num">${esc(instExact(p.left))} Q21</span>`))}
+    </div>
+    ${html(p.moved ? `<div class="warn"><p>${esc(instMovedName(p.name))}</p></div>` : "")}
+    ${html(instChainEnds(p))}
+    ${html(p.sure ? "" : assumeBlock())}
+    <p class="i-lead">${esc("An instant payment is final as soon as " + p.name + "'s wallet has accepted it.")}</p>
+    <div class="i-two">
+      <button type="button" class="s-go" data-inst-send${html(going || !p.sure ? " disabled" : "")}>${render(raw(INST_BOLT))}<span>${esc(going ? "Sending…" : "Pay right now")}</span></button>
+      <button type="button" class="s-ghost" data-inst-edit${html(going ? " disabled" : "")}>Edit</button>
+    </div></div>`);
+}
+
+// The time a payment took, from the call to its answer: measured, then cut to
+// the tenth. A figure this page did not measure is never written.
+function instTook(ms){
+  const tenths = Math.floor(ms / 100);
+  const mark = LANG === "fr" ? "," : ".";
+  if (tenths < 1) return "Paid in less than 0" + mark + "1 second";
+  return "Paid in " + Math.floor(tenths / 10) + mark + (tenths % 10) + " seconds";
+}
+
+function instOutcome(p){
+  const got = p.name + " received " + instExact(p.amount) + " Q21. No fee.";
+  if (p.step === "paid") return {good: true, title: instTook(p.ms), text: got};
+  if (p.step === "late") return {good: true, title: "Paid", text: got};
+  if (p.step === "way") return {wait: true, title: "Payment on its way",
+    text: "Your payment has left, but " + p.name + "'s wallet has not confirmed it yet. It completes by itself: do not send it again."};
+  if (p.step === "unknown") return {wait: true, title: "Result not known yet",
+    text: "The wallet did not answer. This page is reading the private channel to find out: do not send again."};
+  if (p.step === "unsent") return {title: "Nothing has left so far",
+    text: "This page keeps watching the private channel with " + p.name + ": if this payment leaves later, it will say so."};
+  if (p.step === "closing") return {title: "The private channel is closing",
+    text: "The private channel is closing before this payment was confirmed. What you get back will show whether it counted: look at it before paying again."};
+  if (p.unsent) return {title: "Check before sending again",
+    text: "The private channel with " + p.name + " changed since your review, so this page sent nothing. Look at the last payments between you two: if this one is not there, start again."};
+  if (p.refused) return {title: "Check before sending again",
+    text: "The private channel with " + p.name + " changed since your review. This payment was most likely not made: look at the last payments between you two before sending again."};
+  return {title: "Check before sending again",
+    text: "The private channel with " + p.name + " changed in the meantime, and this page cannot tell whether your payment is part of it. Look at the last payments between you two before sending again."};
+}
+
+// How long the wallet may stay closed while a channel is open: half the
+// shortest delay of the channels with this person, so that there is always
+// time left to answer. In the node's figures, never one of this page.
+function instSpan(blocks){
+  const t = blocksDuration(blocks, instInfo).replace(/^about /, "").replace(/\.0(?= )/, "");
+  // Put in a sentence, it is already in the reader's words, as a figure is.
+  const own = q21Translate((LANG === "fr" ? t.replace(".", ",") : t) + " long");
+  return own === null ? t : own;
+}
+
+function instWatch(delays){
+  const least = delays.map(Number).filter(d => Number.isSafeInteger(d) && d > 0).sort((a, b) => a - b)[0];
+  if (!least) return "";
+  return html(`<p class="help">${esc("While this is on, do not leave your wallet closed for more than " + instSpan(Math.floor(least / 2)) + ".")} <span>If the other person ever put an old balance on the chain, your wallet must be open to correct it in time.</span></p>`);
+}
+
+function instPastRow(p, r){
+  const dir = String(r.direction);
+  const units = channelUnits(r.amount);
+  const word = dir === "sent" ? "You → " + p.name : dir === "received" ? p.name + " → you"
+    : dir === "added" ? "You added" : p.name + " added";
+  const plus = dir === "received";
+  return html(`<div class="i-past${html(plus ? " plus" : "")}">${render(raw(INST_BOLT))}<span class="who"><b>${esc(word)}</b><span class="when">${esc(historyDate(r.time))}</span></span>
+    <span class="num">${esc((dir === "sent" ? "− " : "+ ") + (units === null ? "—" : instExact(units)))}</span></div>`);
+}
+
+// The panel beside the result: what the two of us can still send each other.
+function instWithCard(p){
+  const c = instContact(p.owner);
+  const ch = instChannels.find(x => String(x.channel_id) === p.cid);
+  if (!c || !ch || String(ch.phase) !== "open") return "";
+  // The figures from before the payment are not shown after it; and while one
+  // settles, the node's are still those: none is shown until it is done.
+  if ((p.step === "paid" || p.step === "late") && Number(ch.state) === p.state) return "";
+  const settling = ch.in_flight === true;
+  const can = channelSendable(ch), back = channelReceivable(ch);
+  const share = can + back > 0n ? (can * 100n) / (can + back) : 0n;
+  // The last three; for a channel that moved, all that came since the review.
+  const kept = instPast.cid === p.cid ? instPast.list : [];
+  const since = p.step === "moved" ? kept.filter(r => Number(r.state) > p.state).slice(-INST_SINCE) : [];
+  const rows = (since.length ? since : kept.slice(-3)).slice().reverse();
+  const more = ch.splices === true && instPayable(ch, c)
+    ? html(`<button type="button" class="s-ghost" data-inst-add="${esc(p.cid)}">Add Q21</button>`) : "";
+  return html(`<div class="s-card i-with">
+    <div class="i-withhead"><span class="i-mini ring" translate="no" aria-hidden="true">${esc(instLetter(p.name))}</span>
+      <span class="who"><b>${esc("With " + p.name)}</b><span class="sub${html(instOnline(c) ? " on" : "")}"><i class="i-dot"></i><span>${esc(instOnline(c) ? "online" : "offline")}</span><span aria-hidden="true">·</span><span>${esc(c.verified === true ? "verified" : "not verified")}</span></span></span></div>
+    ${html(settling ? `<p class="i-settling"><span class="spinner" aria-hidden="true"></span><span>A payment is being settled. The amounts show again once it is done.</span></p>` : `<div class="i-tiles"><div><b class="num">${esc(instExact(can))}</b><span>you can still send</span></div>
+      <div><b class="num">${esc(instExact(back))}</b><span>they can send you</span></div></div>
+    <div class="i-gauge" aria-hidden="true"><i style="width:${esc(share.toString())}%"></i></div>`)}
+    <div class="i-two">${html(more)}<button type="button" class="s-ghost" data-inst-close="${esc(p.cid)}">Get my Q21 back</button></div>
+    ${html(rows.length ? `<div><h3 class="i-h3">Between you two</h3>${html(rows.map(r => instPastRow(p, r)).join(""))}</div>` : "")}
+    ${html(instWatch(instChannelsOf(c).map(x => x.delay)))}</div>`);
+}
+
+const INST_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>';
+const INST_ALERT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v8"></path><path d="M12 18h.01"></path></svg>';
+
+function instResultCard(p){
+  const o = instOutcome(p);
+  const icon = o.wait ? raw('<span class="spinner"></span>') : raw(o.good ? INST_CHECK : INST_ALERT);
+  // Only a payment that ended can be followed by another from here.
+  const next = o.wait ? "" : html(`<button type="button" class="s-ghost" data-inst-again>${esc(o.good ? "Pay " + p.name + " again" : "Back to the payment")}</button>`);
+  return html(`<div class="i-done">
+    <div class="s-card i-end"><div class="i-endtext">
+        <span class="i-seal${html(o.good ? "" : " warm")}">${render(icon)}</span>
+        <h2 class="i-big" id="s-instant-step" tabindex="-1">${esc(o.title)}</h2>
+        <p>${esc(o.text)}</p></div>
+      <div class="i-two"><button type="button" class="s-go" data-inst-home>Back to home</button>${html(next)}</div></div>
+    ${html(instWithCard(p))}</div>`);
+}
+
+// Where the focus is in the card, so that it is there again once a figure or
+// the language changed: by what a button does, never by its place alone.
+const INST_SPOTS = ["#s-instant-step", "[data-inst-send]", "[data-inst-edit]", "[data-assume]", "[data-inst-home]", "[data-inst-again]",
+  "[data-inst-add]", "[data-inst-close]"];
+function instSpot(zone){
+  const e = document.activeElement;
+  if (!e || !zone.contains(e)) return null;
+  const q = INST_SPOTS.find(x => e.matches(x));
+  return q ? {q: q, i: Array.from(zone.querySelectorAll(q)).indexOf(e)} : null;
+}
+
+// The tick of a person not verified, given for this very payment.
+function instTicked(zone, p){
+  const tick = zone.querySelector("input[data-assume]"), go = zone.querySelector("button[data-inst-send]");
+  if (tick) tick.checked = true;
+  if (go && p.step === "review") go.disabled = false;
+}
+
+// The review, then the result, in the place of the form. The focus moves to
+// the title of a new step, for a reader who does not see it change.
+function paintInstantPay(){
+  const zone = document.getElementById("s-instant-pay");
+  const p = instPay;
+  zone.hidden = p === null;
+  // The place of the form of this screen, and of no other.
+  document.getElementById("s-pay-form").hidden = p !== null || instShut !== null;
+  if (p === null){ zone.innerHTML = ""; instPayKey = null; return; }
+  const markup = p.step === "review" || p.step === "sending" ? instReviewCard(p) : instResultCard(p);
+  if (markup === instPayKey) return;
+  const turned = instPayKey === null || zone.dataset.step !== p.step;
+  const spot = turned ? null : instSpot(zone);
+  const tick = zone.querySelector("input[data-assume]");
+  const ticked = tick !== null && tick.checked === true;
+  instPayKey = markup;
+  zone.dataset.step = p.step;
+  zone.innerHTML = markup;
+  if (ticked) instTicked(zone, p);
+  if (spot !== null){
+    const e = zone.querySelectorAll(spot.q)[spot.i];
+    if (e) e.focus({preventScroll: true});
+  }
+  if (turned && p.step !== "sending" && MODE === "simple" && SCREEN === "pay"){
+    const h = document.getElementById("s-instant-step");
+    window.scrollTo(0, 0);
+    if (h) h.focus({preventScroll: true});
+  }
+}
+
+function instEnd(p, step, more){
+  // An end that came while another screen was shown is kept for the next time
+  // this one opens.
+  Object.assign(p, {step: step, missed: MODE !== "simple" || SCREEN !== "pay"}, more || {});
+  if (step !== "unsent" && instLost !== null && instLost.cid === p.cid) instLost = null;
+  if (p.full === true && MODE === "full"){
+    const o = instOutcome(p);
+    channelNote(`<div class="${html(o.good ? "note" : "warn")}"><h3>${esc(o.title)}</h3><p>${esc(o.text)}</p></div>`);
+  }
+  paintInstantPay();
+  instBeside(p);
+}
+
+// The figures beside the result, read again once the payment has ended.
+async function instBeside(p, read){
+  try{
+    if (read !== true) await instRead();
+    const ch = instChannels.find(x => String(x.channel_id) === p.cid);
+    if (ch && ch.in_flight !== true && (instPast.cid !== p.cid || instPast.state !== Number(ch.state))){
+      const list = await call("channelhistory", '{"channel_id":' + JSON.stringify(p.cid) + '}');
+      const all = Array.isArray(list) ? list : [];
+      // Its line is written just after the state: without it, read again.
+      const last = all.length ? Number(all[all.length - 1].state) : -1;
+      instPast = {cid: p.cid, state: last >= Number(ch.state) ? last : null, list: all};
+    }
+  }catch(e){ return; }
+  if (instPay === p) paintInstantPay();
+}
+
+// Whether a failure is the node's own refusal, or no answer that was read.
+// A page that cannot tell says it does not know.
+function instNoAnswer(e){
+  return !(e instanceof Error) || Object.getPrototypeOf(e) !== Error.prototype
+    || /the wallet does not answer|the wallet has stopped/i.test(String(e.message));
+}
+
+async function instSend(){
+  const p = instPay;
+  if (p === null || p.step !== "review" || sSendBusy) return;
+  sSendBusy = true;
+  p.step = "sending";
+  paintInstantPay();
+  // The amount leaves as digits, with the state of the channel reviewed.
+  const params = '{"channel_id":' + JSON.stringify(p.cid) + ',"amount":' + p.amount.toString() +
+                 ',"expect_state":' + String(p.state) + '}';
+  let r = null, failure = null, ms = 0;
+  const start = performance.now();
+  try{
+    r = await call("channelpay", params);
+    ms = performance.now() - start;
+  }catch(e){
+    failure = e;
+  }finally{
+    sSendBusy = false;
+  }
+  const status = r === null || r === undefined ? "" : String(r.status);
+  if (failure === null && status === "settled"){
+    instPaid(p.owner);
+    instEnd(p, "paid", {ms: ms});
+    return;
+  }
+  // Signed, and not confirmed yet: it completes by itself, even when the
+  // other wallet left during the payment.
+  if (failure === null ? status === "pending" : /completes when the channel reconnects/i.test(String(failure.message))){
+    instPaid(p.owner);
+    instEnd(p, "way");
+    instFollow(p);
+    return;
+  }
+  // A refusal is believed once the channel says the same: a browser may send
+  // a request again by itself when its connection drops, and the answer read
+  // is then the one to the second copy, refused because the first one paid.
+  const told = failure !== null && !instNoAnswer(failure);
+  let same = false, looked = false;
+  if (told){
+    try{
+      const ch = await call("channelinfo", '{"channel_id":' + JSON.stringify(p.cid) + '}');
+      same = Number(ch.state) === p.state && ch.in_flight !== true;
+      looked = true;
+    }catch(e){ /* not known, then */ }
+  }
+  if (instPay !== p) return;
+  // Refused, and the channel is not where it was: another payment went
+  // through it, from this wallet or from theirs. A line of its history with
+  // the same amount proves nothing about this one: it is never called paid,
+  // and the last payments are shown to look at.
+  if (told && looked && !same){
+    instEnd(p, "moved", {refused: !p.again});
+    return;
+  }
+  if (!same){
+    instEnd(p, "unknown");
+    instFollow(p);
+    return;
+  }
+  // Refused, and nothing moved: back to the form, as it was typed.
+  instPay = null;
+  paintInstantPay();
+  if (MODE !== "simple" || SCREEN !== "pay") instRefused = p.owner;
+  document.getElementById("s-pay-result").innerHTML =
+    html(channelRefusal("Payment not made", failure, `<p>No funds have moved.</p>`));
+  try{ await instRead(); }catch(e){ /* the next reading says it */ }
+  instPaintPay();
+}
+
+// The payment to this person has left: their field is empty for the next one.
+function instPaid(owner){
+  if (instTyped === owner) document.getElementById("s-pay-amount").value = "";
+  if (instHeldBack !== null && instHeldBack.includes(owner)){
+    document.getElementById("s-amount").value = "";
+    instHeldBack = null;
+  }
+  instPaintPay();
+}
+
+// Whether the channel proves that this very payment was made, when no answer
+// said so: a single line since the state reviewed, sent, of its amount, and
+// our side of the channel lower by exactly that. Anything else came with it,
+// or in its place, and is not told as this payment.
+function instProved(p, ch, fresh){
+  const have = channelUnits(ch.local_balance);
+  return fresh.length === 1 && String(fresh[0].direction) === "sent" && channelUnits(fresh[0].amount) === p.amount
+    && p.had !== null && have !== null && p.had - have === p.amount;
+}
+
+// Whether the history is still behind the channel: its line is written just
+// after the state.
+function instLineLate(ch, fresh){
+  return !fresh.length || Number(fresh[fresh.length - 1].state) < Number(ch.state);
+}
+
+// A payment asked for in the full mode, and left without an answer: followed
+// from here on like one of this mode, and its end told there.
+function instTakeUp(p){
+  if (instPay !== null && ["sending", "way", "unknown"].includes(instPay.step)) return;
+  instPay = {step: "unknown", full: true, owner: p.owner, name: p.name, sure: true, moved: false, cid: p.cid, amount: p.amount, state: p.state, had: p.had, left: 0n, again: false};
+  paintInstantPay();
+  instFollow(instPay);
+}
+
+// Reads the channel until the payment on screen has an end. Nothing here
+// sends anything.
+async function instFollow(p){
+  const since = Date.now();
+  let calm = 0, bare = 0;
+  while (instPay === p && (p.step === "way" || p.step === "unknown")){
+    const wait = Date.now() - since < INST_FOLLOW_FAST_FOR_MS ? INST_FOLLOW_MS : INST_FOLLOW_SLOW_MS;
+    await new Promise(ok => setTimeout(ok, wait));
+    if (instPay !== p || pageEnded) return;
+    let ch, list;
+    try{
+      ch = await call("channelinfo", '{"channel_id":' + JSON.stringify(p.cid) + '}');
+      if (String(ch.phase) === "open" && ch.in_flight === true){ calm = 0; continue; }
+      if (String(ch.phase) === "open" && Number(ch.state) === p.state){
+        // Signed: it cannot stay there, the other wallet is only away.
+        if (p.step === "way") continue;
+        // Seen twice in a row, so that a request just received has its turn.
+        if (++calm < 2) continue;
+        instLost = {owner: p.owner, name: p.name, cid: p.cid, amount: p.amount, state: p.state, had: p.had};
+        // Ready to be paid again, in their own field and in no other.
+        document.getElementById("s-pay-amount").value = simpleExact(p.amount).replace(/[.,]?0+$/, "");
+        instTyped = p.owner;
+        instEnd(p, "unsent");
+        instWatchLost(instLost);
+        return;
+      }
+      list = await call("channelhistory", '{"channel_id":' + JSON.stringify(p.cid) + '}');
+    }catch(e){
+      calm = 0;
+      continue;
+    }
+    if (instPay !== p) return;
+    const fresh = (Array.isArray(list) ? list : []).filter(r => Number(r.state) > p.state);
+    if (instProved(p, ch, fresh) || (p.step === "way" && String(ch.phase) === "open")){ instPaid(p.owner); instEnd(p, "late"); return; }
+    if (p.step === "way"){ instEnd(p, "closing"); return; }
+    if (instLineLate(ch, fresh) && ++bare < 3) continue;
+    instEnd(p, "moved");
+    return;
+  }
+}
+
+// A payment that had not left is watched as long as the page is open, in
+// every screen and in both modes: the request may still reach the node. If
+// the channel moves, the request can no longer pass, and what is known is
+// said where the holder is: the payment was made, or this page cannot tell.
+async function instWatchLost(lost){
+  let bare = 0;
+  while (instLost === lost && !pageEnded){
+    await new Promise(ok => setTimeout(ok, INST_FOLLOW_SLOW_MS));
+    if (instLost !== lost || pageEnded) return;
+    // A second request for it is under way: its own answer comes first.
+    if (instPay !== null && instPay.step === "sending") continue;
+    let ch, list;
+    const id = '{"channel_id":' + JSON.stringify(lost.cid) + '}';
+    try{
+      ch = await call("channelinfo", id);
+      if (ch.in_flight === true || Number(ch.state) === lost.state) continue;
+      list = (await call("channelhistory", id)).filter(r => Number(r.state) > lost.state);
+    }catch(e){ continue; }
+    if (instLost !== lost || (instPay !== null && instPay.step === "sending")) continue;
+    const made = instProved(lost, ch, list);
+    if (!made && instLineLate(ch, list) && ++bare < 3) continue;
+    instLost = null;
+    if (made) instPaid(lost.owner);
+    // A transfer reviewed while it could still leave is reviewed again, with
+    // what is known now.
+    if (sPrepared !== null && !sSendBusy) simpleSendReset();
+    if (made && instChain !== null && instChain.owner === lost.owner) document.getElementById("s-amount").value = "";
+    // On screen, or about to be sent again: the card says it. Elsewhere, a
+    // note over every page does.
+    if (instPay !== null && instPay.cid === lost.cid && ["unsent", "review"].includes(instPay.step)){
+      instEnd(instPay, made ? "late" : "moved", {amount: lost.amount});
+      if (MODE === "simple" && SCREEN === "pay") return;
+    }
+    const other = instOutcome({step: "moved", name: lost.name, amount: lost.amount});
+    document.getElementById("instant-late-title").textContent = made ? "A payment left after all" : other.title;
+    document.getElementById("instant-late-text").textContent = made
+      ? "Your payment of " + instExact(lost.amount) + " Q21 to " + lost.name + ", which had not left, has now been made. Do not send it again."
+      : other.text;
+    document.getElementById("instant-late").hidden = false;
+    return;
+  }
+}
+
+document.getElementById("instant-late-hide").addEventListener("click", () => {
+  document.getElementById("instant-late").hidden = true;
+});
+
+document.getElementById("s-instant-pay").addEventListener("change", ev => {
+  if (!ev.target.matches("input[data-assume]") || instPay === null || instPay.step !== "review") return;
+  const b = document.querySelector("#s-instant-pay button[data-inst-send]");
+  if (b) b.disabled = !ev.target.checked;
+});
+
+document.getElementById("s-instant-pay").addEventListener("click", ev => {
+  const b = ev.target.closest("button");
+  if (!b || b.disabled || instPay === null) return;
+  if (b.matches("[data-inst-send]")){
+    const tick = document.querySelector("#s-instant-pay input[data-assume]");
+    if (!instPay.sure && !(tick && tick.checked)) return;
+    if (sSendBusy && instPay.step === "review") return void instSayBusy(document.getElementById("s-pay-result"));
+    document.getElementById("s-pay-result").innerHTML = "";
+    instSend();
+    return;
+  }
+  if (sSendBusy) return;
+  if (b.matches("[data-inst-home]")){ showSimple("home"); return; }
+  if (b.matches("[data-inst-edit]") || b.matches("[data-inst-again]")){
+    // The payment is this person's, whoever's screen was asked for.
+    const owner = instPay.owner;
+    instPay = null;
+    paintInstantPay();
+    instTo = owner;
+    if (instGone()) return;
+    instShowPay(owner);
+    return;
+  }
+  if (b.dataset.instAdd) instToChannel(b.dataset.instAdd, "add");
+  if (b.dataset.instClose){
+    const c = instContact(instPay.owner);
+    if (!c) return;
+    // A payment without an end stays in view until it has one.
+    if (instUnsettled(c)){
+      document.getElementById("s-pay-result").innerHTML = html(`<div class="note"><p>${esc(instShutWhy(c, instChannels.find(x => String(x.channel_id) === b.dataset.instClose)))}</p></div>`);
+      return;
+    }
+    instPay = null;
+    instTo = String(c.owner);
+    paintInstantPay();
+    instShutOpen(c, b.dataset.instClose);
+  }
+});
+
+// Adding to a channel stays the full mode's, and so does every closing but
+// the one both sides agree on: what leads there opens the right channel, with
+// the full mode's own reviews.
+async function instToChannel(cid, what){
+  if (!CHANNEL_ID.test(cid)) return;
+  setMode("full");
+  show("channels");
+  for (let i = 0; i < 40 && !channelById(cid); i++){
+    await loadChannels();
+    if (!channelById(cid)) await new Promise(ok => setTimeout(ok, 250));
+  }
+  const ch = channelById(cid);
+  if (!ch || MODE !== "full") return;
+  const c = contactOfChannel(ch);
+  const main = !!c && contactLink(c) === ch;
+  selectPanel(main ? String(c.owner) : null, main ? null : cid);
+  if (what === "add") paintSpliceForm(cid);
+  if (what === "close") paintCloseDialog(cid);
+}
+
+// --- Getting one's Q21 back: the channel closed by the two sides together,
+// from the screen of the person.
+//
+// The review shows the node's figures: what each side has in the channel, and
+// the closing fee, apart. What will come back is never worked out here: it is
+// read once it is there. Nothing is asked for before the button, and the
+// button asks for what was reviewed. Closing alone is another decision, with a
+// long delay and dangers of its own: it stays the full mode's, and is never
+// offered here after a failure.
+let instShut = null;
+// The channels this page asked to close, so that it is not told of it as news.
+const instShutAsked = new Map();
+
+// What keeps the channel from being closed together now, or nothing.
+function instShutWhy(c, ch){
+  const name = String(c.label), busy = "The private channel with " + name + " is busy. Try again in a few seconds.";
+  if (!ch) return busy;
+  if (ch.behind === true) return channelProblem("older than your contact");
+  if (ch.behind_claimed === true || ch.peer_behind === true) return "The two wallets do not agree on this channel. The full mode says what can be done.";
+  if (instUnsettled(c) || (instLost !== null && instLost.cid === String(ch.channel_id)))
+    return "A payment with " + name + " has no end yet. The channel can be closed once it has one.";
+  if (ch.splice) return channelProblem("coins are being added");
+  if (ch.funding_gone === true) return channelProblem("funding is no longer confirmed");
+  if (!instOnline(c)) return name + " is offline: the two wallets must be open to close the channel together. Wait for them, or see the full mode.";
+  return String(ch.phase) === "open" && ch.synced === true ? "" : busy;
+}
+
+async function instShutOpen(c, cid){
+  if (sSendBusy || !CHANNEL_ID.test(cid)) return;
+  document.getElementById("s-pay-result").innerHTML = "";
+  instShut = {owner: String(c.owner), name: String(c.label), cid: cid, busy: false, state: null, owned: 0n, theirs: 0n};
+  instShutFigures();
+  document.getElementById("s-pay-form").hidden = true;
+  paintInstantShut();
+  window.scrollTo(0, 0);
+  const h = document.getElementById("s-shut-title");
+  if (h) h.focus({preventScroll: true});
+  // The fee is the node's: read before it is shown.
+  if (instInfo === null){
+    try{ instInfo = await call("getinfo"); }catch(e){ return; }
+    if (instShut !== null) paintInstantShut();
+  }
+}
+
+// The figures under review, as last read. Tells whether they changed.
+function instShutFigures(){
+  const s = instShut, ch = instChannels.find(x => String(x.channel_id) === s.cid);
+  if (!ch) return true;
+  const was = [s.state, s.owned, s.theirs].join();
+  Object.assign(s, {state: Number(ch.state), owned: channelOwned(ch), theirs: channelUnits(ch.remote_balance) || 0n});
+  return was !== [s.state, s.owned, s.theirs].join();
+}
+
+function paintInstantShut(){
+  const zone = document.getElementById("s-pay-close"), s = instShut;
+  zone.hidden = s === null;
+  if (s === null){ instWrite("s-pay-close", ""); return; }
+  const c = instContact(s.owner), ch = instChannels.find(x => String(x.channel_id) === s.cid);
+  if (!c) return;
+  if (!s.busy && instShutFigures()) s.changed = s.shown === true;
+  const why = s.busy ? "" : instShutWhy(c, ch), fee = instInfo && instInfo.channel_terms && instInfo.channel_terms.close_fee ? unitsOf(instInfo.channel_terms.close_fee) : null;
+  const num = v => html(`<span class="num">${esc(instExact(v))} Q21</span>`);
+  s.shown = why === "";
+  instWrite("s-pay-close", html(`<div class="s-card i-narrow">
+    <button type="button" class="i-back" data-shut-keep${html(s.busy ? " disabled" : "")}>${render(raw(INST_BACK))}<span translate="no">${esc(s.name)}</span></button>
+    <div class="i-payhead">${html(instHead(c, "Get your Q21 back", "s-shut-title"))}</div>
+    ${html(why ? `<div class="i-why i-row">${render(raw(INST_BOLT))}<span class="who"><b>Not possible right now</b><span>${esc(why)}</span></span></div>`
+    : `${html(s.changed ? `<div class="note"><p>The channel changed since your review: these are the new figures.</p></div>` : "")}<div class="i-rows">
+      ${html(instRow("In the channel, yours", num(s.owned)))}
+      ${html(instRow("In the channel, " + s.name + "'s", num(s.theirs)))}
+      ${html(fee === null ? "" : instRow(s.owned > fee ? "Closing fee, taken from your share" : "Closing fee", num(fee)))}
+      ${html(instRow("Usable", `<span>${esc("after the first block, about " + instSpan(1))}</span>`))}
+    </div>
+    <p class="i-lead">${esc("The channel closes. You will no longer be able to pay " + s.name + " instantly, unless you open another one.")}</p>`)}
+    <div class="i-two">${html(why ? `<button type="button" class="s-go" data-shut-keep>Keep the channel</button><button type="button" class="s-ghost" data-shut-full>See the full mode</button>`
+    : `<button type="button" class="s-go" data-shut-go${html(s.busy || fee === null ? " disabled" : "")}>${esc(s.busy ? "Closing…" : "Close the channel")}</button><button type="button" class="s-ghost" data-shut-keep${html(s.busy ? " disabled" : "")}>Keep the channel</button>`)}</div></div>`));
+}
+
+document.getElementById("s-pay-close").addEventListener("click", ev => {
+  const b = ev.target.closest("button");
+  if (!b || b.disabled || instShut === null || instShut.busy) return;
+  if (b.matches("[data-shut-full]")) return void instToChannel(instShut.cid, "close");
+  if (b.matches("[data-shut-keep]")){
+    instShut = null;
+    paintInstantShut();
+    paintInstantPay();
+    instPaintPay();
+    return;
+  }
+  if (b.matches("[data-shut-go]")) return void instShutGo();
+});
+
+// The closing asked for: the channel read once more, and nothing asked if it
+// is not the one that was reviewed.
+async function instShutGo(){
+  const s = instShut, out = document.getElementById("s-pay-result");
+  if (s === null || s.busy) return;
+  if (sSendBusy) return void instSayBusy(out);
+  s.busy = true;
+  sSendBusy = true;
+  out.innerHTML = "";
+  paintInstantShut();
+  let failure = null, asked = false;
+  try{
+    await instRead();
+    const c = instContact(s.owner), ch = instChannels.find(x => String(x.channel_id) === s.cid);
+    const now = await call("channelinfo", '{"channel_id":' + JSON.stringify(s.cid) + '}');
+    if (c && ch && !instShutWhy(c, ch) && String(now.phase) === "open" && now.in_flight !== true
+        && Number(now.state) === s.state && channelOwned(now) === s.owned){
+      asked = true;
+      await askClose(s.cid);
+    }
+  }catch(e){
+    failure = e;
+  }finally{
+    s.busy = false;
+    sSendBusy = false;
+  }
+  const away = MODE !== "simple" || SCREEN !== "pay";
+  // Agreed, and the other wallet left before it was signed: it completes when
+  // the two meet again. No answer: the channel says what became of it.
+  const later = failure !== null && /completes when the channel reconnects/i.test(String(failure.message));
+  if (asked && (failure === null || later || instNoAnswer(failure))){
+    instShutAsked.set(s.cid, {at: Date.now(), lost: failure !== null && !later});
+    instShut = null;
+    paintInstantShut();
+    document.getElementById("s-pay-form").hidden = instPay !== null;
+    if (!away) instEndShow(s.owner, s.name, s.cid);
+    return;
+  }
+  // Nothing was asked, or the node refused: said, and the figures are read
+  // again. No other way to close is offered.
+  if (failure !== null){
+    if (away) instRefused = s.owner;
+    out.innerHTML = html(channelRefusal("Channel not closed", failure, `<p>No funds have moved.</p>`));
+  }
+  if (away) instShut = null;
+  paintInstantShut();
+}
+
+// The card that follows a closing: the one a face on Home leads to.
+function instEndShow(owner, name, cid){
+  instAddRound++;
+  instAdd = {step: 4, from: "home", owner: owner, name: name, ids: [], lost: false, close: cid};
+  showSimple("add");
+}
+
+// Where the closing of a channel is, on either side. Whose idea it was is not
+// something the node keeps, and the card does not say.
+function instEndCard(a){
+  const ch = instChannels.find(x => String(x.channel_id) === a.close), end = instEnds.get(a.close), asked = instShutAsked.get(a.close);
+  const home = html(`<button type="button" class="s-go" data-add-home>Back to home</button>`);
+  const face = html(`<span class="i-face big"><span translate="no" aria-hidden="true">${esc(instLetter(a.name))}</span></span>`);
+  const tip = text => html(`<div class="i-tip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg><span>${esc(text)}</span></div>`);
+  const stage = ch ? instStage(ch) : "done";
+  const waited = !asked || Date.now() - asked.at >= INST_OPEN_FOR_MS;
+  if (stage === "live" && (waited || asked.lost)){
+    return html(`<div class="i-endtext"><span class="i-seal warm">${render(raw(waited ? INST_ALERT : '<span class="spinner"></span>'))}</span><h2 class="i-big">${esc(waited ? "The channel is still open" : "Result not known yet")}</h2>
+      <p>${esc(waited ? "Nothing shows as closing. You can ask again from the screen of " + a.name + "."
+        : "The wallet did not answer. This page is reading the private channel to find out: do not start again.")}</p></div>${html(home)}`);
+  }
+  if (stage === "done"){
+    const got = end && typeof end.got === "bigint" && end.got > 0n ? end.got : null;
+    return html(`<div class="i-endtext"><span class="i-seal">${render(raw(INST_CHECK))}</span><h2 class="i-big">${esc("The channel with " + a.name + " is closed")}</h2>
+      ${html(got === null ? "" : `<p>${esc(instExact(got) + " Q21 are in your balance.")}</p>`)}</div>${html(home)}`);
+  }
+  // Not a closing both agreed on: what must be done is said, and the rest is
+  // the full mode's.
+  if (stage === "alone"){
+    const left = releaseLeft(ch);
+    return html(`<div class="i-endtext"><span class="i-seal warm">${render(raw(INST_ALERT))}</span><h2 class="i-big">${esc("The channel with " + a.name + " is being closed on the chain")}</h2>
+      <p>${esc("Keep this wallet open: it may have to answer in time." + (left === null ? "" : " What is yours comes back after a safety delay, in about " + instSpan(Math.max(1, left)) + "."))}</p>${html(instNoBlock())}</div>
+      <div class="i-two"><button type="button" class="s-go" data-add-see="${esc(a.close)}">See the full mode</button><button type="button" class="s-ghost" data-add-home>Back to home</button></div>`);
+  }
+  const [n, depth] = closeProgress(ch), seen = ch.close_height !== null && ch.close_height !== undefined;
+  const owned = channelOwned(ch), c = instContact(a.owner);
+  const mine = owned <= 0n ? "Nothing in it was yours." : seen ? "Your share joined your balance at the first block."
+    : instExact(owned) + " Q21 in the channel are yours. They join your balance at the first block, in about " + instSpan(1) + (asked ? ", less the closing fee." : ", less the closing fee if you asked for the closing.");
+  // Until a block has it, the channel can still be cheated on, as when it was
+  // open: half its delay, as said beside a payment.
+  const delay = Number(ch.delay), away = !seen && !!c && !instOnline(c);
+  const until = !seen && Number.isSafeInteger(delay) && delay > 1 ? html(`<p class="help">${esc("Until the first block, do not leave your wallet closed for more than " + instSpan(Math.floor(delay / 2)) + ".")}</p>`) : "";
+  return html(`<div class="i-endtext">${html(face)}<h2 class="i-big">${esc("The channel with " + a.name + " is closing")}</h2>
+      <p>${esc(mine)}</p></div>
+    ${html(instBars(n, depth, seen))}
+    ${html(tip(away ? a.name + " is offline. If their wallet had not signed yet, the closing completes when it is back. If it does not come back, the full mode says what can be done."
+      : "You have nothing to do. The blocks that follow make the closing final."))}${html(until)}
+    ${html(away ? `<div class="i-two">${html(home)}<button type="button" class="s-ghost" data-add-see="${esc(a.close)}">See the full mode</button></div>` : home)}`);
+}
+
+// What became of the channels since the last look, told once in a line under
+// the bar. A channel found on its way out when the page opens is no news.
+const instEnds = new Map();
+let instEnding = false;
+async function instEndNews(){
+  // What came back may take the node a while to find: one look at a time.
+  if (instEnding) return;
+  instEnding = true;
+  try{ await instEndLook(); }finally{ instEnding = false; }
+}
+async function instEndLook(){
+  let told = false;
+  for (const ch of instChannels){
+    const cid = String(ch.channel_id), stage = instStage(ch), was = instEnds.get(cid);
+    if (was !== undefined && ch.close_txid) was.txid = String(ch.close_txid);
+    if (was === undefined){ instEnds.set(cid, {stage: stage, txid: ch.close_txid ? String(ch.close_txid) : ""}); continue; }
+    if (was.stage === stage) continue;
+    const c = instContact(ch.peer_owner), at = Math.floor(Date.now() / 1000), key = "end " + cid;
+    let units = channelOwned(ch);
+    if (stage === "done"){
+      // What came back is read, never worked out. Not read yet: said later.
+      let got;
+      try{ got = await instGot(cid, was.txid); }catch(e){ continue; }
+      if (got === undefined) continue;
+      was.got = got;
+      units = got === null ? 0n : got;
+    }
+    was.stage = stage;
+    strips.delete(key);
+    told = true;
+    // A channel put back in use by a reorganization has no line. The one who
+    // asked from this page is looking at it: only its end is told.
+    if (stage === "live" || (stage === "closing" && instShutAsked.has(cid))) continue;
+    strips.set(key, {kind: stage, units: units, count: 1, at: at, name: c ? String(c.label) : ""});
+  }
+  if (told) paintStrips();
+}
+
+// What the transaction that ended a channel paid this wallet: its line in the
+// list of what was received, or, once the node has put the channel away, what
+// it wrote down itself. Null when nothing came back or nobody can tell;
+// undefined while it is not confirmed.
+async function instGot(cid, txid){
+  if (txid){
+    const h = await call("listtransactions", '{"kind":"receive","limit":100}');
+    const row = (h && Array.isArray(h.movements) ? h.movements : []).find(m => String(m.txid) === txid);
+    if (row) return row.pending === true ? undefined : unitsOf(row.received);
+  }
+  const list = await call("channelarchive");
+  const a = (Array.isArray(list) ? list : []).find(x => String(x.channel_id) === cid);
+  return a && a.came_back !== null && a.came_back !== undefined ? BigInt(a.came_back) : null;
+}
+
+// The movement that brought back what was in a channel, by the transaction or,
+// once it is put away, by its block and its amount: no payment from anybody.
+function instBackTitle(m){
+  if (String(m.kind) !== "receive") return null;
+  const txid = String(m.txid), ch = instChannels.find(x => String(x.close_txid) === txid || String(x.channel_id) === instBack.get(txid));
+  const over = ch ? null : (instArchived === null ? [] : instArchived.list).find(a => a.closed_height !== null && a.closed_height !== undefined && a.came_back !== null && a.came_back !== undefined
+    && String(a.closed_height) === String(m.height) && BigInt(a.came_back) === unitsOf(m.received));
+  const c = ch ? instContact(ch.peer_owner) : over ? instContact(over.peer_owner) : null;
+  if (!ch && !over){
+    if (instBack.has(txid)) return "From a private channel or a swap";
+    // Not looked at yet, or it cannot be told: no word on where it is from.
+    if (m.pending === true) return chainKnown.get(txid) === false ? null : "Q21 arriving";
+    return chainKnown.get(txid) === null ? "Added to your balance" : null;
+  }
+  return (m.pending === true ? "Channel closing" : "Channel closed") + (c ? " with " + c.label : "");
+}
+
+// --- Adding a person: who, the words read together, the amount, and the
+// opening followed until it is ready.
+//
+// The steps are the full mode's (its Private channel tab), one at a time:
+// the same calls, the same checks and the same words of caution. Nothing is
+// opened with a person whose words were not compared, and the sum set aside
+// leaves only from the last step, whose figures are the node's.
+//
+// `instAdd` is the addition under way: `step` 1 to 4, `from` the screen it
+// started from, `owner` the contact once chosen. `ids` are the channels that
+// existed before the opening asked for.
+let instAdd = null;
+let instAddRound = 0;
+let instAddKeys = {};
+let instFindSeq = 0, instFindTimer = null;
+// The verification of the person being added, as the node last gave it.
+let instWordsSeen = null;
+const INST_PRESETS = [10n, 20n, 50n];
+
+// Writes a zone only when what it says changed: a refresh never moves a
+// button from under a finger, nor a word from under the eyes.
+function instWrite(id, markup){
+  if (instAddKeys[id] === markup) return;
+  instAddKeys[id] = markup;
+  document.getElementById(id).innerHTML = markup;
+}
+
+// Another screen: what was under way for this person stops there.
+function instAddLeave(){
+  if (instAdd === null) return;
+  instAdd = null;
+  instAddRound++;
+  verifyKey = null;
+}
+
+// `ask`: opened for someone known by an address only. No name is looked for
+// in their place: whoever registered it would be shown as them.
+function instAddOpen(from, ask){
+  instAddRound++;
+  instAdd = {step: 1, from: from, owner: "", name: "", ids: [], ask: ask === true};
+  instWordsSeen = null;
+  document.getElementById("s-add-field").value = "";
+  showSimple("add");
+  instFind();
+  document.getElementById("s-add-field").focus();
+}
+
+// An opening asked for or on its way: straight to where it stands.
+function instAddFollow(owner){
+  const c = instContact(owner);
+  if (!c) return;
+  instAddRound++;
+  const asked = instAsked.get(owner), s = instState(c);
+  instAdd = {step: 4, from: "home", owner: owner, name: String(c.label), ids: asked ? asked.ids : [], lost: !!asked && asked.lost,
+    close: s !== null && instFree(s) ? String(s.ch.channel_id) : ""};
+  showSimple("add");
+}
+
+function instAddStep(step){
+  instAdd.step = step;
+  instWrite("s-add-note", "");
+  verifyKey = null;
+  paintInstantAdd();
+  window.scrollTo(0, 0);
+  document.getElementById("s-add-title").focus({preventScroll: true});
+}
+
+function instFace(name, big){
+  return html(`<span class="i-mini${html(big ? " big" : "")}" translate="no" aria-hidden="true">${esc(instLetter(name))}</span>`);
+}
+
+// --- Step 1: who. A contact by its name, or someone by the name they
+// registered or by their identity address. What is typed is looked for by
+// itself, half a second after the last key.
+function instFound(c){
+  const s = instState(c);
+  const on = instOnline(c);
+  return html(`<button type="button" class="i-found" data-add-pick="${esc(String(c.owner))}">${render(raw(instFace(c.label, true)))}
+    <span class="who"><b><span translate="no">${esc(c.label)}</span>${html(c.name ? `<span aria-hidden="true"> · </span><span translate="no">${esc("@" + c.name)}</span>` : "")}</b><span class="sub${html(on ? " on" : "")}"><i class="i-dot"></i><span>${esc(on ? "online" : "offline")}</span><span aria-hidden="true">·</span><span>${esc(instFree(s) ? "in your contacts" : instLinked(s) ? "instant payment on" : s.kind === "asked" ? "waiting for them" : "opening")}</span></span>${html(instMovedSub(c))}</span>
+    <span class="go"><span>It is them</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></span></button>`);
+}
+
+function instMovedSub(c){ return c.name_moved === true ? html(`<span class="sub i-moved">its name now belongs to someone else</span>`) : ""; }
+
+// How many letters apart two names are, one put for another, added, left out or
+// exchanged with its neighbor counting for one.
+function instApart(a, b){
+  const x = Array.from(a), y = Array.from(b);
+  let old = [], row = y.map((c, j) => j + 1);
+  row.unshift(0);
+  for (let i = 1; i <= x.length; i++){
+    const next = [i];
+    for (let j = 1; j <= y.length; j++){
+      let d = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && x[i - 1] === y[j - 2] && x[i - 2] === y[j - 1]) d = Math.min(d, old[j - 2] + 1);
+      next.push(d);
+    }
+    old = row; row = next;
+  }
+  return row[y.length];
+}
+
+// The contacts whose name is one letter away from what was typed, or two in a
+// long one.
+function instNear(key){
+  const far = Array.from(key).length > 5 ? 2 : 1;
+  return instContacts.filter(c => [c.label, c.name].some(n => { const k = bookKey(n); return k && k !== key && instApart(k, key) <= far; }));
+}
+
+// Names close to the one typed. Each is a search to make, and nothing more:
+// nobody is chosen from here. A name that only looks the same may be someone
+// else's, taken for that, and it says so.
+function instMaybe(key, looks){
+  const near = instNear(key).map(c => c.name ? String(c.name) : String(c.label));
+  const names = [...new Set(near)].filter(n => n !== looks);
+  const list = names.map(n => html(`<button type="button" class="s-ghost" data-add-near="${esc(n)}" translate="no">${esc(n)}</button>`)).join("");
+  return (names.length ? html(`<div class="i-maybe"><p class="help">Did you mean one of your contacts?</p>${html(names.length > 1 ? `<p class="help">These names are close to each other: check which one it is.</p>` : "")}<div class="i-near">${html(list)}</div></div>`) : "")
+    + (looks ? html(`<div class="i-maybe"><p class="help">A registered name looks the same as this one. It may belong to someone else: ask this person for the exact name, letter by letter.</p><div class="i-near"><button type="button" class="s-ghost" data-add-near="${esc(looks)}"><span>Look for</span> <span translate="no">${esc("@" + looks)}</span></button></div></div>`) : "");
+}
+
+async function instFind(){
+  if (instAdd === null) return;
+  const seq = ++instFindSeq;
+  const typed = document.getElementById("s-add-field").value.trim();
+  const key = bookKey(typed.replace(/^@/, ""));
+  instAdd.found = null;
+  if (!key){
+    // Nothing typed: the contacts without a channel are right there.
+    const free = instContacts.filter(c => instFree(instState(c)));
+    instWrite("s-add-found", (instAdd.ask ? html(`<p class="help">Ask this person for their @name or identity address.</p>`) : "")
+      + (free.length ? html(`<p class="help">In your contacts</p>${html(free.map(instFound).join(""))}`) : ""));
+    return;
+  }
+  const address = OWNER_HEX.test(key) || /^(tq21|rq21|q21)1?[0-9a-z]{30,}$/.test(key);
+  const mine = instContacts.filter(c => bookKey(c.label) === key || bookKey(c.name) === key
+    || String(c.owner) === key || bookKey(c.owner_address) === key);
+  let out = mine.length ? html(`<p class="help">In your contacts</p>${html(mine.map(instFound).join(""))}`) : "";
+  if (address){
+    if (!mine.length){
+      instAdd.found = {by: "owner", value: typed};
+      out = instNewPerson("", "Identity address", "");
+    }
+  } else {
+    let r = null, failure = null;
+    try{
+      r = await call("namelookup", '{"name":' + JSON.stringify(key) + '}');
+    }catch(e){
+      failure = e;
+    }
+    // A slower answer to what was typed before must not replace this one.
+    if (seq !== instFindSeq || instAdd === null) return;
+    if (r !== null && r.registered === true){
+      if (!instContacts.some(c => String(c.owner) === String(r.owner))){
+        instAdd.found = {by: "name", value: String(r.name)};
+        out += instNewPerson("@" + r.name, "Registered on the chain", instLetter(r.name) + String(r.name).slice(1), mine.length ? mine[0].label : "");
+      } else if (!mine.length){
+        out = html(`<p class="help">In your contacts</p>${html(instContacts.filter(c => String(c.owner) === String(r.owner)).map(instFound).join(""))}`);
+      }
+    } else if (!mine.length){
+      out = r !== null && r.pending === true
+        ? html(`<div class="note"><h3>Being registered</h3><p>This name is being registered right now. Try again in a few minutes.</p></div>`)
+        : failure !== null && !/not a valid name/i.test(String(failure.message))
+        ? html(peopleRefusal("Not found", failure))
+        : html(`<div class="note"><h3>Not found</h3><p>Ask this person for the @name they registered, or for the identity address shown in their private channel tab.</p></div>`)
+          + instMaybe(key, r !== null && typeof r.similar === "string" && r.similar !== key ? r.similar : "");
+    }
+  }
+  instWrite("s-add-found", out);
+}
+
+// Someone who is not a contact yet: a name of one's own for them, then in.
+// `not` is a contact found by the same name, whose wallet is another one.
+function instNewPerson(who, where, label, not){
+  return html(`<p class="help">Found on the network</p>${html(not ? `<p class="i-moved">${esc("This is not your contact " + not + ": it is another wallet.")}</p>` : "")}
+    <div class="i-found still">${render(raw(instFace(label || "?", true)))}
+      <span class="who">${html(who ? `<b translate="no">${esc(who)}</b>` : `<b>New person</b>`)}<span class="sub"><span>${esc(where)}</span></span></span></div>
+    <label for="s-add-label">Your name for this contact</label>
+    <input type="text" id="s-add-label" maxlength="64" spellcheck="false" autocomplete="off" value="${esc(label)}">
+    <button type="button" class="s-go" data-add-new>It is them</button>`);
+}
+
+// The person is chosen: a channel already there is used, one on its way is
+// followed; else on to the words, or to the amount when they were compared.
+function instAddPick(c){
+  const s = instState(c);
+  if (!instFree(s) && !instLinked(s)) return instAddFollow(String(c.owner));
+  if (!instFree(s)){
+    return instShowPay(String(c.owner));
+  }
+  Object.assign(instAdd, {owner: String(c.owner), name: String(c.label), asked: false, call: ""});
+  instAddRound++;
+  instAddStep(2);
+  instAddGo();
+}
+
+async function instAddNew(b){
+  const found = instAdd.found;
+  const label = document.getElementById("s-add-label").value.trim();
+  if (!found) return;
+  if (!label){
+    instWrite("s-add-note", html(`<div class="warn"><h3>Contact not added</h3><p>Give this contact a name: the one you will see.</p></div>`));
+    return;
+  }
+  b.disabled = true;
+  try{
+    const c = await call("contactadd", '{"label":' + JSON.stringify(label) + ',"' + (found.by === "name" ? "name" : "owner") + '":' + JSON.stringify(found.value) + '}');
+    await instRead();
+    const mine = instContact(c.owner);
+    if (instAdd !== null && instAdd.step === 1 && mine) instAddPick(mine);
+  }catch(e){
+    instWrite("s-add-note", html(peopleRefusal("Contact not added", e)));
+  }finally{
+    b.disabled = false;
+  }
+}
+
+// --- Step 2: connected, then the six words.
+//
+// The call of the contact is followed as in the full mode: tried again every
+// half minute for five minutes, with the time to the next try in view.
+async function instAddGo(){
+  const round = instAddRound;
+  const a = instAdd;
+  const here = () => round === instAddRound && instAdd === a && a.step === 2;
+  const say = (status, next) => { a.call = status; a.next = next; paintInstantAdd(); };
+  const ask = more => call("contactconnect", '{"owner":' + JSON.stringify(a.owner) + more + '}');
+  const pause = ms => new Promise(ok => setTimeout(ok, ms));
+  const since = Date.now();
+  try{
+    let st = "";
+    for (;;){
+      const c = instContact(a.owner);
+      st = c && instOnline(c) ? "connected" : String((await ask("")).status);
+      if (!here()) return;
+      say(st);
+      for (let i = 0; i < 30 && (st === "dialing" || st === "searching"); i++){
+        await pause(3000);
+        if (!here()) return;
+        st = String((await ask(',"check":true')).status);
+        if (!here()) return;
+        say(st);
+      }
+      if (st === "connected") break;
+      if (Date.now() - since >= CALL_RETRY_FOR_MS){ say(st, -1); return; }
+      for (let s = CALL_NEXT_TRY_S; s > 0; s--){
+        say(st, s);
+        await pause(1000);
+        if (!here()) return;
+        // They called meanwhile: no need to wait for the next try.
+        const now = instContact(a.owner);
+        if (now && instOnline(now)) break;
+      }
+    }
+    await instRead();
+    if (!here()) return;
+    const c = instContact(a.owner);
+    if (!c) return;
+    // Compared once is enough: the key of a contact does not change.
+    if (c.verified === true) return instAddAmount();
+    // One started by the other side already has its words: they are the ones
+    // to compare, and asking again would draw others under their eyes.
+    const there = await call("verifications", '{"lang":"en"}');
+    if (!here()) return;
+    if (!(Array.isArray(there) ? there : []).some(instVerifies))
+      await call("contactverify", '{"owner":' + JSON.stringify(a.owner) + ',"words":6}');
+  }catch(e){
+    if (!here()) return;
+    // Words that differed close the way until the connection is a new one:
+    // the card of that verification says it.
+    if (!/words did not match on this connection/i.test(String(e.message))){
+      a.call = "refused";
+      paintInstantAdd();
+      instWrite("s-add-note", html(peopleRefusal("Verification not started", e)));
+      return;
+    }
+  }
+  a.asked = true;
+  verifyPausedUntil = 0;
+  pollVerifications();
+  paintInstantAdd();
+}
+
+// The verification of the person being added shows in this screen, and only
+// here: the box over every page leaves it out.
+function instVerifies(v){
+  return MODE === "simple" && SCREEN === "add" && instAdd !== null && instAdd.step === 2
+    && String(v.owner) === instAdd.owner && /^\d+$/.test(String(v.connection));
+}
+
+function instWords(list){
+  instWordsSeen = list.find(instVerifies) || null;
+  if (SCREEN === "add" && instAdd !== null && instAdd.step === 2) paintInstantAdd();
+}
+
+// What the call of the person says, in the full mode's words.
+function instCallCard(status, next){
+  if (status === "" || status === "dialing")
+    return html(`<div class="note"><h3>Calling this contact…</h3><p>Through Tor, this takes up to a minute.</p></div>`);
+  if (status === "searching")
+    return html(`<div class="note"><h3>Looking for this contact…</h3><p>The computers you are connected to are asked where it is.</p></div>`);
+  const away = status !== "not_found";
+  if (next > 0)
+    return html(`<div class="note"><h3>${esc(away ? "Trying to reach this contact…" : "This contact cannot receive calls yet")}</h3><p>${esc(away
+      ? "Their computer may have just woken up or been updated: this can take a few minutes. The wallet tries again by itself."
+      : "But they can call you: ask them to press Connect on their side. Meanwhile, the wallet keeps looking for them.")}</p><p class="help">${esc("Next try in " + next + " s.")}</p></div>`);
+  return html(`<div class="warn"><h3>${esc(away ? "This contact cannot be reached for now" : "This contact cannot receive calls yet")}</h3><p>${esc(away
+    ? "Their wallet is probably closed, or their computer asleep. Nothing is lost: press Connect again later, or ask them to call you."
+    : "But they can call you: ask them to press Connect on their side.")}</p>
+    <div class="buttons"><button type="button" class="s-ghost" data-add-call>Connect again</button></div></div>`);
+}
+
+// The six words, with every word of caution of the full mode, and its tick,
+// asked here of the person who started it too.
+function instVerifyCard(v, name){
+  if (String(v.status) === "failed")
+    return html(`<div class="warn"><h3>The words did not match</h3>
+      <p>Do not pay this peer: someone may stand between the two of you. No other verification is accepted on this connection until it reconnects.</p></div>
+      <button type="button" class="s-ghost" data-add-home>Back to home</button>`);
+  if (String(v.status) !== "ready" || !Array.isArray(v.words))
+    return html(`<div class="note"><h3>${render(spinner())} Verification under way</h3><p>The two wallets are drawing the words together. They appear here within a few seconds.</p></div>`);
+  const at = `data-verify-id="${esc(verifyId(v))}" data-verify-owner="${esc(String(v.owner))}" data-verify-wlang="${esc(String(v.lang))}"`;
+  return html(`<h3 class="i-h2">${esc("Compare these " + v.words.length + " words with " + name)}</h3>
+    <p class="i-lead">Both screens must show the same words, in the same order, in the same language. Read them to each other by phone or face to face.</p>
+    <p class="i-lead">Take turns: each of you must hear words you did not read yourself. <span>Never compare them by a message sent from this computer.</span></p>
+    <ol class="i-words" translate="no">${html(v.words.map(w => `<li>${esc(w)}</li>`).join(""))}</ol>
+    <div class="i-langs"><button type="button" class="flat" data-verify-lang="en">EN</button><button type="button" class="flat" data-verify-lang="fr">FR</button><button type="button" class="flat" data-verify-lang="ja">JA</button></div>
+    <div class="warn">${html(v.initiator === false ? "<h3>You did not start this verification</h3>" : "")}
+      <p>Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.</p>
+      <label class="assume"><input type="checkbox" id="s-add-ack"> I know this person, and we are face to face or on a call to or from a number I already had</label></div>
+    <div class="i-two"><button type="button" class="s-go" data-verify-yes="${esc(String(v.connection))}" ${html(at)}>The words match</button>
+      <button type="button" class="s-ghost" data-verify-no="${esc(String(v.connection))}" ${html(at)}>The words differ</button></div>
+    <button type="button" class="s-link" data-add-later>Later</button>`);
+}
+
+async function instAnswer(b){
+  const yes = b.dataset.verifyYes !== undefined;
+  const conn = yes ? b.dataset.verifyYes : b.dataset.verifyNo;
+  if (!/^\d+$/.test(conn)) return;
+  const refuse = m => instWrite("s-add-note", html(`<div class="warn"><h3>Not saved</h3><p>${esc(m)}</p></div>`));
+  const ack = document.getElementById("s-add-ack");
+  if (yes && !(ack && ack.checked)) return refuse("Tick the box first, or choose Later.");
+  const a = instAdd;
+  b.disabled = true;
+  try{
+    // The words and the identity on screen go with the answer: the node
+    // refuses it if the connection now carries others.
+    await call("contactconfirm", '{"connection":' + conn + ',"matched":' + (yes ? "true" : "false") +
+                                 ',"seen":' + JSON.stringify(String(b.dataset.verifyId)) +
+                                 ',"owner":' + JSON.stringify(String(b.dataset.verifyOwner)) +
+                                 ',"lang":' + JSON.stringify(String(b.dataset.verifyWlang)) + '}');
+    await instRead();
+  }catch(e){
+    b.disabled = false;
+    instWrite("s-add-note", html(peopleRefusal("Not saved", e)));
+    return;
+  }
+  instWrite("s-add-note", "");
+  if (yes) verifyHidden.add(String(b.dataset.verifyId));
+  verifyKey = null;
+  if (yes && instAdd === a && a.step === 2){
+    const c = instContact(a.owner);
+    if (c && c.verified === true) return instAddAmount();
+  }
+  pollVerifications();
+}
+
+// --- Step 3: how much. The amount chosen is what can be sent; what closing
+// alone would cost is kept on top of it, and comes back.
+async function instAddAmount(){
+  const a = instAdd;
+  instAddStep(3);
+  a.units = null;
+  if (!(await instAddFigures(a)) || instAdd !== a) return;
+  const fits = INST_PRESETS.filter(q => q * UNITS_PER_Q21 <= instMost(a));
+  a.preset = fits.includes(20n) ? "20" : fits.length ? String(fits[0]) : "other";
+  instAddChoose();
+}
+
+async function instAddFigures(a){
+  try{
+    const [balance, info] = await Promise.all([call("getbalance"), call("getinfo")]);
+    a.spendable = sendableOf(balance);
+    instInfo = info;
+    a.terms = info.channel_terms || null;
+  }catch(e){
+    if (instAdd === a) instWrite("s-add-note", html(`<div class="warn"><h3>Channel not opened</h3><p>${esc("Could not read the balance again; nothing was opened: " + e.message)}</p></div>`));
+    return false;
+  }
+  return a.terms !== null;
+}
+
+// The most that can be set aside: the balance, less the fee and what is kept
+// to close alone, within what the node opens.
+function instMost(a){
+  const top = unitsOf(a.terms.max_capacity) - unitsOf(a.terms.close_reserve);
+  const left = a.spendable - unitsOf(a.terms.open_fee) - unitsOf(a.terms.close_reserve);
+  return left < 0n ? 0n : left < top ? left : top;
+}
+
+// The amount asked for stays the one on screen until the answer is there.
+function instAddChoose(){
+  const a = instAdd;
+  if (a.busy) return;
+  a.units = a.preset === "other" ? unitsFromQ21(document.getElementById("s-add-other").value) : BigInt(a.preset) * UNITS_PER_Q21;
+  paintInstantAdd();
+}
+
+function instAmountCard(a){
+  const most = instMost(a);
+  const picks = INST_PRESETS.map(q => String(q)).concat("other").map(q => html(`<button type="button" data-add-amount="${esc(q)}" aria-pressed="${esc(a.preset === q ? "true" : "false")}"${html(a.busy || (q !== "other" && BigInt(q) * UNITS_PER_Q21 > most) ? " disabled" : "")}>${esc(q === "other" ? "Other" : q + " Q21")}</button>`)).join("");
+  return html(`<h3 class="i-h2">${esc("How much to set aside with " + a.name + "?")}</h3>
+    <p class="i-lead">It is what you will be able to send them instantly. You can add more later, or get it back less the closing fee.</p>
+    <div class="s-seg i-picks" role="group">${html(picks)}</div>`);
+}
+
+function instAmountRows(a){
+  const depth = Number(a.terms.funding_depth) || 1;
+  const reserve = unitsOf(a.terms.close_reserve), fee = unitsOf(a.terms.open_fee);
+  const u = a.units;
+  if (u === null || u <= 0n) return html(`<p class="help">${esc("You can set aside up to " + instExact(instMost(a)) + " Q21.")}</p>`);
+  if (u + reserve < unitsOf(a.terms.min_capacity)) return html(`<p class="help err">${esc("The least you can set aside is " + instExact(unitsOf(a.terms.min_capacity) - reserve) + " Q21.")}</p>`);
+  if (u > instMost(a)) return html(`<p class="help err">${esc("You can set aside up to " + instExact(instMost(a)) + " Q21.")}</p>`);
+  const num = v => html(`<span class="num">${esc(v)}</span>`);
+  return html(`<div class="i-rows">
+    ${html(instRow("Set aside with " + a.name, num(instExact(u) + " Q21")))}
+    ${html(reserve > 0n ? instRow("Kept to close it alone, comes back to you", num(instExact(reserve) + " Q21")) : "")}
+    ${html(instRow("Opening fee", num(instExact(fee) + " Q21")))}
+    ${html(a.terms.open_fee_at_most ? instRow("Most it could be, if a tiny leftover can't be returned", num(instExact(unitsOf(a.terms.open_fee_at_most)) + " Q21")) : "")}
+    ${html(a.terms.close_fee ? instRow("Closing fee, when you turn it off", num(instExact(unitsOf(a.terms.close_fee)) + " Q21")) : "")}
+    ${html(instRow("Ready after", `<span>${esc("about " + instSpan(depth))}</span>`))}
+    ${html(instRow("Your balance", num(instExact(a.spendable) + " → " + instExact(a.spendable - u - reserve - fee) + " Q21")))}
+    </div>
+    <ul class="i-truths"><li>${esc(a.name + "'s wallet must be open and connected now, and each time you pay them.")}</li>
+      <li>${esc("If " + a.name + " cannot be reached, getting this amount back takes about " + instSpan(a.terms.delay_blocks) + ".")}</li>
+      <li>${html(instWatch([a.terms.delay_blocks]))}</li></ul>
+    <button type="button" class="s-go i-turn" data-add-open${html(a.busy ? " disabled" : "")}>${render(raw(INST_BOLT))}<span>${esc(a.busy ? "Opening…" : "Turn on instant payment with " + a.name)}</span></button>`);
+}
+
+// The opening: the figures read once more, then one request, with the fee
+// shown as the most it may pay.
+async function instOpen(){
+  const a = instAdd;
+  if (a === null || a.step !== 3 || a.busy || a.units === null) return;
+  const units = a.units, shown = a.terms;
+  const refuse = markup => { a.busy = false; paintInstantAdd(); instWrite("s-add-note", markup); };
+  a.busy = true;
+  instWrite("s-add-note", "");
+  paintInstantAdd();
+  try{ await instRead(); }catch(e){ return refuse(html(channelRefusal("Channel not opened", e))); }
+  if (!(await instAddFigures(a))){ a.busy = false; if (instAdd === a) paintInstantAdd(); return; }
+  if (instAdd !== a) return;
+  const c = instContact(a.owner);
+  // The fee moved, or the balance no longer covers it: the new figures are
+  // on screen, and nothing leaves until they are accepted.
+  if (JSON.stringify(shown) !== JSON.stringify(a.terms) || units > instMost(a))
+    return refuse(html(`<div class="warn"><h3>Channel not opened</h3><p>The fee changed after your review: nothing was sent. Check the new figures.</p></div>`));
+  if (!c || c.verified !== true) return refuse(html(channelRefusal("Channel not opened", "Nothing proves who is behind it. Check together first with the words read aloud.")));
+  if (!instOnline(c) || !CHANNEL_ID.test(String(c.node_id))) return refuse(html(channelRefusal("Channel not opened", "peer is not connected", `<p>No funds have moved.</p>`)));
+  // Asked for meanwhile, from another tab or from the full mode.
+  if (!instFree(instState(c))){ a.busy = false; return instAddPick(c); }
+  // An opening they never answered is given up first: its answer, coming
+  // late, would set a second amount aside. The node refuses if the coins of
+  // that one have left, and it is then the one to follow.
+  for (const ch of instChannelsOf(c).filter(x => instUnanswered(x) && x.we_funded !== false)){
+    try{
+      await call("channelclose", '{"channel_id":' + JSON.stringify(String(ch.channel_id)) + ',"force":true,"unfunded_only":true}');
+    }catch(e){
+      try{ await instRead(); }catch(e2){ /* said below */ }
+      if (instAdd !== a) return;
+      const now = instContact(a.owner);
+      if (now && !instFree(instState(now))){ a.busy = false; return instAddPick(now); }
+      return refuse(html(channelRefusal("Channel not opened", e, `<p>No funds have moved.</p>`)));
+    }
+  }
+  if (instAdd !== a) return;
+  const capacity = units + unitsOf(a.terms.close_reserve);
+  const most = a.terms.open_fee_at_most ? unitsOf(a.terms.open_fee_at_most) : null;
+  a.ids = instChannels.map(ch => String(ch.channel_id));
+  // From now on, whatever becomes of this screen.
+  const asked = {at: Date.now(), ids: a.ids, lost: false};
+  instAsked.set(a.owner, asked);
+  let failure = null;
+  try{
+    await call("channelopen", '{"peer":' + JSON.stringify(String(c.node_id)) + ',"capacity":' + capacity.toString() +
+                              (most === null ? "" : ',"max_fee":' + most.toString()) + '}');
+  }catch(e){
+    failure = e;
+  }
+  a.busy = false;
+  if (failure !== null && !instNoAnswer(failure)) instAsked.delete(a.owner);
+  if (failure !== null && !instNoAnswer(failure))
+    return refuse(html(channelRefusal("Channel not opened", failure, `<p>No funds have moved.</p>`)));
+  // Asked, or no answer to the request: the list of channels says it, and
+  // nothing is asked a second time.
+  a.lost = asked.lost = failure !== null;
+  if (instAdd === a) instAddStep(4);
+}
+
+// --- Step 4: on its way. The channel is the new one with this person, once
+// its coins have left.
+function instNewChannel(a){
+  const mine = instChannels.filter(ch => String(ch.peer_owner) === a.owner && !a.ids.includes(String(ch.channel_id)));
+  return mine.find(ch => String(ch.phase) === "open")
+    || mine.find(ch => ["opening", "funded"].includes(String(ch.phase)) && instFunded(ch)) || null;
+}
+
+function instWayCard(a){
+  const ch = instNewChannel(a);
+  const face = html(`<span class="i-face big"><span translate="no" aria-hidden="true">${esc(instLetter(a.name))}</span><span class="i-tag">${render(raw(INST_BOLT))}</span></span>`);
+  const home = html(`<button type="button" class="s-go" data-add-home>Back to home</button>`);
+  if (ch === null && !instWaited(a.owner))
+    return html(`<div class="i-endtext"><span class="i-seal warm">${render(raw(INST_ALERT))}</span><h2 class="i-big">Nothing shows as opened</h2>
+      <p>${esc(a.lost ? "The wallet did not answer, and nothing shows as opened. Look at “Instant payment” on Home in a minute before trying again."
+        : a.name + "'s wallet did not answer in time. Look at “Instant payment” on Home in a minute before trying again.")}</p></div>${html(home)}`);
+  if (ch === null && a.lost)
+    return html(`<div class="i-endtext"><span class="i-seal warm"><span class="spinner"></span></span><h2 class="i-big">Result not known yet</h2>
+      <p>The wallet did not answer. This page is reading the list of private channels to find out: do not start again.</p></div>${html(home)}`);
+  if (ch === null)
+    return html(`<div class="i-endtext"><span class="i-seal warm"><span class="spinner"></span></span><h2 class="i-big">${esc("Waiting for " + a.name + "'s wallet")}</h2>
+      <p>${esc(a.name + "'s wallet has not answered yet. No Q21 has left your wallet.")}</p></div>${html(home)}`);
+  const tip = text => html(`<div class="i-tip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg><span>${esc(text)}</span></div>`);
+  // Opened by them, and nothing received yet: nothing to send either.
+  if (String(ch.phase) === "open" && channelSendable(ch) <= 0n)
+    return html(`<div class="i-endtext">${html(face)}<h2 class="i-big">${esc("Instant payment is on with " + a.name)}</h2>
+      <p>${esc(a.name + " can now pay you right away, with no fee. What you receive, you can send back the same way.")}</p></div>${html(home)}`);
+  if (String(ch.phase) === "open")
+    return html(`<div class="i-endtext">${html(face)}<h2 class="i-big">${esc("Instant payment is on with " + a.name)}</h2>
+      <p>${esc("You can send them up to " + instExact(channelSendable(ch)) + " Q21, right away and with no fee.")}</p></div>
+      <div class="i-two"><button type="button" class="s-go" data-add-pay="${esc(a.owner)}">${esc("Pay " + a.name)}</button><button type="button" class="s-ghost" data-add-home>Back to home</button></div>`);
+  const [n, depth] = openProgress(ch), seen = ch.funding_height !== null && ch.funding_height !== undefined;
+  const left = instSpan(Math.max(1, depth - n));
+  // Opened by them: their coins, the same blocks, and nothing to do. What
+  // they set aside is what they can send, as both nodes work it out.
+  if (ch.we_funded === false)
+    return html(`<div class="i-endtext">${html(face)}<h2 class="i-big">${esc(a.name + " is opening a channel with you")}</h2>
+      <p>${esc(a.name + " set aside " + instExact(channelReceivable(ch)) + " Q21 to pay you instantly. The network is confirming it: ready in about " + left + ".")}</p></div>
+    ${html(instBars(n, depth, seen))}
+    ${html(tip("You have nothing to pay and nothing to do: just keep this wallet open. Once " + a.name + " has paid you, you can send some back."))}
+    ${html(home)}`);
+  const aside = (channelUnits(ch.capacity) || 0n) - (channelUnits(ch.close_reserve) || 0n);
+  return html(`<div class="i-endtext">${html(face)}<h2 class="i-big">${esc("On its way with " + a.name)}</h2>
+      <p>${esc("The network is confirming the " + instExact(aside) + " Q21 you set aside. Instant payment will be ready in about " + left + ".")}</p></div>
+    ${html(instBars(n, depth, seen))}
+    ${html(tip("You can keep using the wallet. " + a.name + " will show in color in “Instant payment” as soon as it is ready."))}
+    ${html(home)}`);
+}
+
+function paintInstantAdd(){
+  const a = instAdd;
+  if (a === null) return;
+  document.getElementById("s-add-card").hidden = a.step === 4;
+  document.getElementById("s-add-way").hidden = a.step !== 4;
+  if (a.step === 4){ instWrite("s-add-way", a.close ? instEndCard(a) : instWayCard(a)); return; }
+  document.getElementById("s-add-who").hidden = a.step !== 1;
+  document.getElementById("s-add-words").hidden = a.step !== 2;
+  document.getElementById("s-add-amount").hidden = a.step !== 3;
+  document.getElementById("s-add-back-text").textContent = a.step > 1 ? "Back" : a.from === "send" ? "Send" : "Home";
+  document.getElementById("s-add-title").textContent = a.step === 1 ? "Add a person to instant payment" : "Turn on instant payment with " + a.name;
+  instWrite("s-add-steps", ["Who?", "Check together", "Amount"].map((t, i) =>
+    html(`<li class="${html(i + 1 < a.step ? "done" : "")}"${html(i + 1 === a.step ? ' aria-current="step"' : "")}><i>${html(i + 1 < a.step ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>` : esc(String(i + 1)))}</i><span>${esc(t)}</span></li>`)).join(""));
+  if (a.step === 2){
+    const c = instContact(a.owner);
+    const on = !!c && instOnline(c);
+    const who = html(`<div class="i-found still">${render(raw(instFace(a.name, true)))}<span class="who"><b><span translate="no">${esc(a.name)}</span>${html(c && c.name ? `<span aria-hidden="true"> · </span><span translate="no">${esc("@" + c.name)}</span>` : "")}</b><span class="sub${html(on ? " on" : "")}"><i class="i-dot"></i><span>${esc(on ? "online" : "offline")}</span></span>${html(c ? instMovedSub(c) : "")}</span></div>`);
+    const words = instWordsSeen !== null ? instVerifyCard(instWordsSeen, a.name)
+      : a.call === "refused" ? html(`<button type="button" class="s-ghost" data-add-call>Try again</button>`)
+      : on ? instVerifyCard({status: "waiting"}, a.name) : instCallCard(a.call, a.next);
+    // The tick stays as it was: only other words write this zone again.
+    instWrite("s-add-person", who);
+    instWrite("s-add-check", words);
+  }
+  if (a.step === 3){
+    const ready = a.terms && a.preset;
+    instWrite("s-add-picks", ready ? instAmountCard(a) : "");
+    document.getElementById("s-add-other-zone").hidden = !ready || a.preset !== "other";
+    document.getElementById("s-add-other").disabled = a.busy === true;
+    instWrite("s-add-rows", ready ? instAmountRows(a) : "");
+  }
+}
+
+// The person left during the words, or they were compared on the other side
+// meanwhile: seen at the next reading.
+function instAddTick(){
+  const a = instAdd;
+  if (a === null) return;
+  // A reading of the words that failed is not left waiting a minute here.
+  if (a.step === 2) verifyPausedUntil = 0;
+  if (a.step === 2 && a.asked){
+    const c = instContact(a.owner);
+    if (c && c.verified === true && (instWordsSeen === null || String(instWordsSeen.status) !== "ready")) return void instAddAmount();
+    if (c && !instOnline(c) && instWordsSeen === null && a.call === "connected"){
+      a.asked = false; a.call = "unreachable"; a.next = -1;
+    }
+  }
+  paintInstantAdd();
+}
+
+document.getElementById("s-add-form").addEventListener("submit", ev => { ev.preventDefault(); clearTimeout(instFindTimer); instFind(); });
+document.getElementById("s-add-field").addEventListener("input", () => {
+  clearTimeout(instFindTimer);
+  instFindTimer = setTimeout(instFind, 500);
+});
+document.getElementById("s-add-other").addEventListener("input", () => { if (instAdd !== null && instAdd.step === 3) instAddChoose(); });
+
+document.getElementById("s-add").addEventListener("click", ev => {
+  const b = ev.target.closest("button");
+  if (!b || b.disabled || instAdd === null) return;
+  const a = instAdd;
+  if (b.id === "s-add-back"){
+    if (a.busy) return;
+    instAddRound++;
+    if (a.step === 1){ showSimple(a.from); return; }
+    instWordsSeen = null;
+    instAddStep(1);
+    instFind();
+    return;
+  }
+  if (b.dataset.addPick){ const c = instContact(b.dataset.addPick); if (c) instAddPick(c); return; }
+  if (b.dataset.addNear){
+    document.getElementById("s-add-field").value = b.dataset.addNear;
+    return void instFind();
+  }
+  if (b.matches("[data-add-new]")) return void instAddNew(b);
+  if (b.matches("[data-add-call]")){ a.call = ""; instAddRound++; instWrite("s-add-note", ""); paintInstantAdd(); return void instAddGo(); }
+  if (b.dataset.verifyLang){
+    verifyLang = ["en", "fr", "ja"].includes(b.dataset.verifyLang) ? b.dataset.verifyLang : null;
+    verifyKey = null;
+    pollVerifications();
+    return;
+  }
+  if (b.matches("[data-verify-yes]") || b.matches("[data-verify-no]")) return void instAnswer(b);
+  if (b.dataset.addAmount){
+    if (a.busy) return;
+    a.preset = b.dataset.addAmount === "other" || INST_PRESETS.includes(BigInt(b.dataset.addAmount)) ? b.dataset.addAmount : "other";
+    instAddChoose();
+    if (a.preset === "other") document.getElementById("s-add-other").focus();
+    return;
+  }
+  if (b.matches("[data-add-open]")) return void instOpen();
+  if (b.dataset.addPay) return void instShowPay(b.dataset.addPay);
+  if (b.dataset.addSee) return void instToChannel(b.dataset.addSee, "see");
+  // Home, or Later: the words then show in the box over every page.
+  if (b.matches("[data-add-home]") || b.matches("[data-add-later]")) showSimple("home");
+});
+
+// --- Someone paid often, without a channel: instant payment is offered.
+//
+// Three payments to the same address in thirty days, counted from the
+// payments this wallet sent: the node's list of them carries no recipient,
+// so each one is looked up where it is, in its block or in the pool, once.
+// The count can miss payments (another address each time, more than twenty
+// sends in the month), never add one: an offer missed costs nothing. It is
+// made once per person and per launch, and "Later" puts it away.
+const INST_OFTEN = 3, INST_OFTEN_DAYS = 30, INST_OFTEN_ROWS = 20;
+const instSentTo = new Map();
+const instOffered = new Set();
+let instOffer = null, instOfferFor = "";
+
+// The addresses a payment of this wallet went to.
+async function instPaidTo(row, blocks){
+  const txid = String(row.txid);
+  if (instSentTo.has(txid)) return instSentTo.get(txid);
+  const waiting = row.pending === true || row.height === null || row.height === undefined;
+  let tx;
+  if (waiting) tx = (await call("gettransaction", '{"txid":' + JSON.stringify(txid) + '}')).transaction;
+  else {
+    const h = Number(row.height);
+    if (!blocks.has(h)) blocks.set(h, await call("getblock", '{"height":' + String(h) + '}'));
+    tx = (blocks.get(h).transactions || []).find(t => String(t.txid) === txid);
+  }
+  const to = tx && Array.isArray(tx.outputs) ? tx.outputs.map(o => bookKey(o.address)).filter(a => a) : [];
+  // A payment in a block does not change any more.
+  if (!waiting) instSentTo.set(txid, to);
+  return to;
+}
+
+// Where the last payments went, one list of addresses for each. The node
+// goes back over its blocks to list them, and holds the wallet meanwhile:
+// once for each height is enough, whoever is chosen. A wallet where it takes
+// long (seconds, with payments made of hundreds of coins) is asked once.
+const INST_LIST_SLOW_MS = 1000;
+let instSends = null;
+function instRecentSends(){
+  if (instSends !== null && (instSends.height === lastHeight || instSends.slow)) return instSends.list;
+  const kept = instSends = {height: lastHeight, slow: false, list: null};
+  const start = performance.now();
+  kept.list = instReadSends().then(list => { kept.slow = performance.now() - start > INST_LIST_SLOW_MS; return list; });
+  // A reading that failed is not kept.
+  kept.list.catch(() => { if (instSends === kept) instSends = null; });
+  return kept.list;
+}
+
+async function instReadSends(){
+  const h = await call("listtransactions", '{"kind":"send","limit":' + INST_OFTEN_ROWS + '}');
+  const from = Math.floor(Date.now() / 1000) - INST_OFTEN_DAYS * 86400;
+  const rows = (h && Array.isArray(h.movements) ? h.movements : []).filter(row => row.pending === true || Number(row.timestamp) >= from);
+  const blocks = new Map(), out = [];
+  for (const row of rows) out.push(await instPaidTo(row, blocks));
+  return out;
+}
+
+async function instCountTo(address){
+  return (await instRecentSends()).filter(to => to.includes(bookKey(address))).length;
+}
+
+// Whether to make the offer to the person whose address is in the field: a
+// contact of the address book, with no channel open or on its way.
+async function instSuggest(){
+  const typed = document.getElementById("s-to").value.trim();
+  const entry = instOn && typed ? addressBook.find(e => bookKey(e.address) === bookKey(typed)) || null : null;
+  const key = entry ? bookKey(entry.address) : "";
+  // Asked once each time the person chosen changes, not at every key.
+  if (key === instOfferFor) return;
+  instOfferFor = key;
+  if (instOffer !== null){ instOffer = null; paintInstantOffer(); }
+  if (!entry || instOffered.has(key)) return;
+  if (instContacts.some(c => bookKey(c.label) === bookKey(entry.name) && instState(c) !== null)) return;
+  let n = 0;
+  try{ n = await instCountTo(entry.address); }catch(e){ return; }
+  if (key !== instOfferFor || n < INST_OFTEN) return;
+  instOffered.add(key);
+  instOffer = {key: key, name: String(entry.name), count: n};
+  paintInstantOffer();
+  paintSimpleContacts();
+}
+
+function paintInstantOffer(){
+  const zone = document.getElementById("s-instant-offer");
+  const o = instOffer;
+  zone.hidden = o === null;
+  const depth = instInfo && instInfo.channel_terms ? Number(instInfo.channel_terms.funding_depth) || 1 : 1;
+  const markup = o === null ? "" : html(`<h3>${render(raw(INST_BOLT))}<span>${esc("Do you pay " + o.name + " often?")}</span></h3>
+    <p>${esc("Turn on instant payment with this person. You set an amount aside once, and it is ready in about " + instSpan(depth) + ". Then each payment leaves right away, with no fee. What you did not send comes back to you when you turn it off, less the closing fee.")}</p>
+    <div class="i-offerfoot"><span class="note2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"></path><path d="M8.5 12l2.5 2.5 4.5-5"></path></svg><span>${esc(o.name + "'s wallet must be open for this.")}</span></span>
+      <span class="i-offerbuttons"><button type="button" class="s-go" data-offer-yes>Turn it on</button><button type="button" class="s-ghost" data-offer-later>Later</button></span></div>`);
+  instWrite("s-instant-offer", markup);
+}
+
+document.getElementById("s-instant-offer").addEventListener("click", ev => {
+  const b = ev.target.closest("button");
+  if (!b || instOffer === null) return;
+  instOffer = null;
+  paintInstantOffer();
+  paintSimpleContacts();
+  if (b.matches("[data-offer-yes]")) instAddOpen("send", true);
+});
+
+// --- The payments made through the channels, among the latest movements and
+// in the History screen: they are not on the chain, so the node's list of
+// movements does not have them. Read again only when a channel moved.
+const instPasts = new Map();
+const INST_PAST_KEPT = 200, INST_PAST_TRIES = 3;
+let instArchived = null;
+
+// The list of the channels that are over is read once, and again when a
+// channel leaves the others.
+async function instReadArchive(){
+  // A channel stays among the others for a while once it is put away.
+  const now = instChannels.map(ch => String(ch.channel_id) + (String(ch.phase) === "closed" ? "!" : "")).sort().join();
+  if (instArchived !== null && instArchived.of === now) return;
+  const list = await call("channelarchive");
+  instArchived = {of: now, list: (Array.isArray(list) ? list : []).filter(a => CHANNEL_ID.test(String(a.channel_id)))};
+}
+
+async function instReadPasts(){
+  // The channels that are over keep their payments. Their list not read: asked
+  // again at the next look, and the others do not wait.
+  try{ await instReadArchive(); }catch(e){ /* next time */ }
+  let moved = false;
+  for (const ch of instChannels.concat(instArchived === null ? [] : instArchived.list)){
+    const cid = String(ch.channel_id);
+    const mark = String(ch.state === undefined ? "over" : ch.state);
+    const known = instPasts.get(cid);
+    // While a payment settles, its line is not written yet. A channel that is
+    // over is read once more: its last payments may have come since.
+    if (ch.in_flight === true || (known && known.mark === mark && known.tries >= INST_PAST_TRIES)) continue;
+    // One that cannot be read holds back none of the others.
+    let list;
+    try{ list = await call("channelhistory", '{"channel_id":' + JSON.stringify(cid) + '}'); }catch(e){ continue; }
+    const all = Array.isArray(list) ? list : [];
+    const rows = all.filter(r => r.direction === "sent" || r.direction === "received").slice(-INST_PAST_KEPT);
+    // Written just after the state: read again while its line is missing, a
+    // few times only, since an old channel may have lost its file.
+    const whole = mark === "over" || (all.length > 0 && Number(all[all.length - 1].state) >= Number(ch.state));
+    const tries = whole ? INST_PAST_TRIES : (known && known.mark === mark ? known.tries : 0) + 1;
+    instPasts.set(cid, {mark: mark, owner: String(ch.peer_owner || ""), rows: rows, tries: tries});
+    moved = moved || !known || known.rows.length !== rows.length || known.mark !== mark;
+  }
+  return moved;
+}
+
+// When this page first saw a movement of the chain, by its own clock: the
+// time of a block is its miner's, and a payment still waiting has none.
+const instMet = new Map();
+function instWhen(row, now){
+  const id = String(row.txid);
+  if (!instMet.has(id)) instMet.set(id, now);
+  return row.pending ? instMet.get(id) : Math.min(Number(row.timestamp), instMet.get(id));
+}
+
+// The movements of the node, in the node's order, and the instant payments
+// put among them: each one above the first movement that is not newer than
+// it, so that one just made comes first. A list that stops somewhere takes no
+// instant payment older than where it stops.
+function instWith(list, kind, whole){
+  const now = Math.floor(Date.now() / 1000);
+  const times = list.map(m => instWhen(m, now));
+  const rows = [];
+  if (instOn && kind !== "mining") for (const [cid, p] of instPasts){
+    const c = instContact(p.owner);
+    // What was received can be sent back while the channel is open, and not
+    // once it is closing or over: nothing is said of it then.
+    const open = instChannels.some(ch => String(ch.channel_id) === cid && String(ch.phase) === "open");
+    for (const r of p.rows){
+      if (kind !== "all" && kind !== (r.direction === "sent" ? "send" : "receive")) continue;
+      rows.push({instant: true, timestamp: Number(r.time), state: Number(r.state), out: r.direction === "sent", units: channelUnits(r.amount) || 0n, name: c ? String(c.label) : "", open: open});
+    }
+  }
+  rows.sort((a, b) => b.timestamp - a.timestamp || b.state - a.state);
+  const out = [];
+  let i = 0;
+  list.forEach((m, at) => {
+    while (i < rows.length && rows[i].timestamp >= times[at]) out.push(rows[i++]);
+    out.push(m);
+  });
+  return whole || !list.length ? out.concat(rows.slice(i)) : out;
+}
+
+function instMoveRow(m, long){
+  const title = m.name ? (m.out ? "Instant payment to " : "Instant payment from ") + m.name : "Instant payment";
+  const how = m.out ? "paid through the private channel" : m.open ? "available for instant payments" : "";
+  return html(`<div class="s-move"><span class="ic">${render(raw(INST_BOLT))}</span>
+    <span class="what"><b>${esc(title)}</b><span class="i-when"><span>${esc(long ? longWhen(m.timestamp) : shortWhen(m.timestamp))}</span>${html(how ? `<span aria-hidden="true">·</span><span>${esc(how)}</span>` : "")}</span></span>
+    <span class="amt${html(m.out ? " out" : "")}">${esc((m.out ? "− " : "+ ") + instExact(m.units))} Q21</span></div>`);
+}
+
+// --- What arrives, told in one line under the bar.
+//
+// A line for each thing that happened while this page was open: how much, from
+// whom, when. It shows on every screen, stays until it is closed, and does
+// nothing else. What had already happened when the page opened is no news, and
+// what comes while it is closed is found in the latest activity.
+const strips = new Map();
+const STRIP_IN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v13"></path><path d="M6 12l6 6 6-6"></path><path d="M4 20h16"></path></svg>';
+
+// The time it came, never how long ago: the line may stay there for hours.
+function stripToday(at){ return new Date(Number(at) * 1000).toDateString() === new Date().toDateString(); }
+function stripTime(at){
+  return stripToday(at)
+    ? new Date(Number(at) * 1000).toLocaleTimeString(q21Locale(), {hour: "2-digit", minute: "2-digit"}) : shortWhen(at);
+}
+
+// The words of a line: what is told first, then the rest.
+function stripWords(s){
+  const n = s.count, when = stripTime(s.at), sum = instExact(s.units) + " Q21";
+  if (s.kind === "instant") return {icon: INST_BOLT, title: "You received " + sum + (s.name ? " from " + s.name : ""),
+    text: n === 1 ? "instant payment, " + when : n + " instant payments, the last " + (stripToday(s.at) ? "at " : "on ") + when};
+  if (s.kind === "arriving") return {icon: STRIP_IN, title: (n === 1 ? "A transfer is arriving: " : n + " transfers are arriving: ") + sum, when: when,
+    text: n === 1 ? "the network is confirming it, you can use it afterwards" : "the network is confirming them, you can use them afterwards"};
+  // Money whose origin this page cannot tell: a transfer, or its own.
+  if (s.kind === "coming") return {icon: STRIP_IN, title: sum + " are arriving", when: when,
+    text: n === 1 ? "the network is confirming it, you can use it afterwards" : "the network is confirming them, you can use them afterwards"};
+  if (s.kind === "came") return {icon: INST_CHECK, title: sum + " were added to your balance", when: when, text: "the network has confirmed"};
+  if (s.kind === "closing") return {icon: INST_BOLT, title: s.name ? "The channel with " + s.name + " is closing" : "A private channel is closing", when: when,
+    text: s.units > 0n ? sum + " in the channel are yours" : "you have nothing to do"};
+  if (s.kind === "alone") return {icon: INST_ALERT, title: s.name ? "The channel with " + s.name + " is being closed on the chain" : "A private channel is being closed on the chain", when: when, text: "keep this wallet open"};
+  if (s.kind === "done") return {icon: INST_CHECK, title: s.name ? "The channel with " + s.name + " is closed" : "A private channel is closed", when: when, text: s.units > 0n ? sum + " are in your balance" : ""};
+  return {icon: INST_CHECK, title: "You received " + sum, when: when,
+    text: n === 1 ? "transfer confirmed, added to your balance" : n + " transfers confirmed, added to your balance"};
+}
+
+function paintStrips(){
+  const zone = document.getElementById("s-strips");
+  const bar = document.querySelector("header");
+  zone.style.top = (bar ? Math.ceil(bar.getBoundingClientRect().height) + 6 : 0) + "px";
+  const held = document.activeElement && zone.contains(document.activeElement) ? document.activeElement.dataset.strip : undefined;
+  instWrite("s-strips", Array.from(strips, ([key, s]) => {
+    const w = stripWords(s);
+    return html(`<div class="s-strip">${render(raw(w.icon))}<p><b>${esc(w.title)}</b>${html(w.text ? ` <span aria-hidden="true">·</span> <span>${esc(w.text)}</span>` : "")}${html(w.when ? ` <span aria-hidden="true">·</span> <span>${esc(w.when)}</span>` : "")}</p>
+      <button type="button" class="s-ghost" data-strip="${esc(key)}">Close</button></div>`);
+  }).join(""));
+  if (held !== undefined) for (const b of zone.querySelectorAll("button[data-strip]")) if (b.dataset.strip === held) b.focus({preventScroll: true});
+}
+
+document.getElementById("s-strips").addEventListener("click", ev => {
+  const b = ev.target.closest("button[data-strip]");
+  if (!b) return;
+  strips.delete(b.dataset.strip);
+  // Read: the transfers it counted are told again only once confirmed.
+  for (const t of chainSeen.values()) if (t.told === b.dataset.strip) t.told = "read";
+  paintStrips();
+});
+window.addEventListener("resize", () => { if (strips.size) paintStrips(); });
+
+// Several of a kind while its line is there: one line, their sum, and the time
+// of the last.
+function stripAdd(key, kind, units, count, at, name){
+  const s = strips.get(key);
+  strips.delete(key);
+  strips.set(key, {kind: kind, units: (s ? s.units : 0n) + units, count: (s ? s.count : 0) + count, at: s ? Math.max(s.at, at) : at, name: name});
+}
+
+// The instant payments received since the last look, one line for each person.
+// Told by the state each one was made at, never by the number of lines: old
+// ones leave the list, and a channel that closes changes lists.
+function instNews(){
+  let more = false;
+  for (const [cid, p] of instPasts){
+    const from = instMarks.get(cid);
+    // A channel that was over before this page opened.
+    if (from === undefined) continue;
+    const fresh = p.rows.filter(r => Number(r.state) > from);
+    if (!fresh.length) continue;
+    instMarks.set(cid, Math.max(...fresh.map(r => Number(r.state))));
+    const got = fresh.filter(r => r.direction === "received");
+    if (!got.length) continue;
+    const c = instContact(p.owner);
+    more = true;
+    stripAdd("instant " + (p.owner || cid), "instant", got.reduce((sum, r) => sum + (channelUnits(r.amount) || 0n), 0n), got.length,
+      Math.max(...got.map(r => Number(r.time))), c ? String(c.label) : "");
+  }
+  if (more) paintStrips();
+}
+
+// --- The transfers of the chain: one line when the network has it, another
+// when a block does.
+//
+// Each one is known by its txid, with where it stood when last seen. The first
+// list is what was already there. One of it still waiting is told once it is
+// confirmed; one confirmed is never told again, whatever a reorganization
+// makes of it.
+const chainSeen = new Map();
+const CHAIN_NEWS_MS = 30000, CHAIN_ROWS = 10, CHAIN_OLD_S = 2 * 86400;
+let chainFirst = true, chainBusy = false, chainSlow = false, chainHeight = null, chainAt = 0;
+
+async function chainTx(txid){
+  return (await call("gettransaction", '{"txid":' + JSON.stringify(txid) + '}'));
+}
+
+// Whether a transaction that pays this wallet brings back its own money: the
+// end of a private channel or of a swap, or a stage of it. Read from what it
+// spends, as the lab showed it on real nodes:
+// - each of those spends one coin and no other, held by a contract and not by a
+//   key: the closing both sides agree on, what comes back after a delay, a swap;
+// - or one that the other side, closing alone, left on a key of this wallet's
+//   channel, taken whole. The transaction before spent a contract and holds one.
+//   The change of an opening comes with a contract too, but from an ordinary
+//   coin; the share of an agreed closing comes from a contract, but with none:
+//   whoever pays with those, whole or not, makes a transfer.
+// Null when it cannot be told: the money is announced, not where it is from.
+const instBack = new Map(), instFundings = new Set(), chainKnown = new Map();
+async function chainOwn(txid){
+  if (chainKnown.has(txid)) return chainKnown.get(txid);
+  const own = await chainSpends(txid);
+  if (own === true && !instBack.has(txid)) instBack.set(txid, "");
+  chainKnown.set(txid, own);
+  return own;
+}
+
+// The channels as they are now. False where there are none to read.
+async function chainChannels(){
+  // A reading that another one overtakes is not kept: asked again.
+  for (let i = 0; i < 3; i++){
+    try{ if (await instRead()) return true; }
+    catch(e){ if (instOn) throw e; return false; }
+  }
+  throw new Error("another reading is under way");
+}
+
+// Before a list is shown: what each receipt is, so that one's own money never
+// reads as a payment, even for a moment. One that a block already has is told
+// by the channels and by their archive, read again then: the block may have
+// come before their turn. One they do not name is looked at while it is recent,
+// where there is or was a channel.
+const CHAIN_NEAR = 100, chainNamed = new Set();
+async function chainNames(h){
+  const rows = (h && Array.isArray(h.movements) ? h.movements : []).filter(m => String(m.kind) === "receive" && !chainKnown.has(String(m.txid)) && !chainNamed.has(String(m.txid)));
+  let read = false;
+  if (rows.some(m => m.pending !== true)){
+    try{
+      read = await chainChannels();
+      if (read) await instReadArchive();
+    }catch(e){ read = false; }
+  }
+  const ever = instFundings.size > 0 || (instArchived !== null && instArchived.list.length > 0);
+  for (const m of rows){
+    const txid = String(m.txid), height = m.height;
+    if (m.pending !== true){
+      if (!read) continue;
+      if (!ever || instBackTitle(m) !== null || lastHeight - Number(height) > CHAIN_NEAR){ chainNamed.add(txid); continue; }
+    }
+    try{ await chainOwn(txid); }catch(e){ /* said without its origin until it is known */ }
+  }
+}
+
+// A coin, and the transaction it came from. Null when the node does not find
+// it: without an index, it looks back two thousand blocks and no further.
+async function chainCoin(from){
+  try{
+    const tx = (await chainTx(String(from.txid))).transaction;
+    return {tx: tx, coin: tx.outputs[Number(from.index)]};
+  }catch(e){
+    if (!/not found/i.test(String(e.message))) throw e;
+    return null;
+  }
+}
+
+async function chainSpends(txid){
+  if (instChannels.some(ch => String(ch.close_txid) === txid)) return true;
+  const tx = (await chainTx(txid)).transaction;
+  if (tx.inputs.length !== 1) return false;
+  const contract = o => String(o && o.scheme) === "policy";
+  const from = tx.inputs[0], before = await chainCoin(from);
+  if (before !== null && !contract(before.coin)
+      && (tx.outputs.length !== 1 || before.tx.inputs.length !== 1 || before.tx.coinbase === true)) return false;
+  // From here on the phase of a channel counts: read now, since a transaction
+  // may be seen before the page has read that the channel closes, or before it
+  // has read any channel.
+  await chainChannels();
+  const opened = id => instChannels.find(ch => String(ch.funding_txid) === String(id)) || null;
+  const channel = opened(from.txid);
+  if (before === null){
+    // Too old to be found. The funding of a channel that goes on: the change of
+    // its opening. Of one that does not: its end. Any other coin is a stranger's,
+    // unless a channel is on its way out.
+    if (channel !== null && instStage(channel) === "live") return false;
+    if (channel !== null){ instBack.set(txid, String(channel.channel_id)); return true; }
+    return instChannels.some(ch => !["live", "done"].includes(instStage(ch))) ? null : false;
+  }
+  // A contract is this wallet's own when it is the funding of one of its
+  // channels, or comes straight from what spent one: a closing alone. Anybody
+  // can pay from a contract of theirs: that money is told, not its origin.
+  const above = String(before.tx.inputs[0].txid), closed = opened(above);
+  if (contract(before.coin)){
+    if (channel !== null) instBack.set(txid, String(channel.channel_id));
+    return instFundings.has(String(from.txid)) || instFundings.has(above) ? true : null;
+  }
+  const root = await chainCoin(before.tx.inputs[0]);
+  if (root !== null && !contract(root.coin)) return false;
+  if (closed !== null && ["forcing", "penalised"].includes(String(closed.phase))) return true;
+  const holds = before.tx.outputs.some(contract);
+  if (closed !== null) return holds;
+  if (root !== null || instFundings.has(above)) return holds && instFundings.has(above) ? true : null;
+  return instChannels.some(ch => !["live", "done"].includes(instStage(ch))) ? null : false;
+}
+
+// The transfers on their way are the ones waiting now: one replaced by its
+// sender, or gone from the network, is no longer counted.
+function chainArriving(){
+  for (const kind of ["arriving", "coming"]){
+    const now = [...chainSeen.values()].filter(t => t.told === kind);
+    strips.delete(kind);
+    if (now.length) stripAdd(kind, kind, now.reduce((sum, t) => sum + t.units, 0n), now.length, Math.max(...now.map(t => t.at)), "");
+  }
+}
+
+async function chainRow(row, now){
+  const txid = String(row.txid), t = chainSeen.get(txid), waiting = row.pending === true;
+  if (t && (t.over || waiting)) return false;
+  const units = unitsOf(row.received);
+  // An older one, found by a wallet that catches up on the chain.
+  const old = !waiting && now - Number(row.timestamp) > CHAIN_OLD_S;
+  if (!t && (old || row.purpose)){ chainSeen.set(txid, {over: true}); return false; }
+  // "sure": a transfer. Otherwise the money is told, and nothing of its origin.
+  let sure = t && t.sure;
+  if (sure === undefined){
+    const own = await chainOwn(txid);
+    if (own === true){ chainSeen.set(txid, {over: true}); return !!t; }
+    sure = own === false;
+  }
+  if (waiting){ chainSeen.set(txid, {over: false, sure: sure, units: units, at: now, told: sure ? "arriving" : "coming"}); return true; }
+  chainSeen.set(txid, {over: true});
+  const kind = sure ? "received" : "came";
+  stripAdd(kind, kind, units, 1, Math.min(Number(row.timestamp), now), "");
+  return true;
+}
+
+// The list is read when a block arrives and every half minute; at each block
+// alone where it takes the node more than a second.
+async function chainNews(){
+  if (chainBusy || (lastHeight === chainHeight && (chainSlow || Date.now() - chainAt < CHAIN_NEWS_MS))) return;
+  chainBusy = true;
+  const height = lastHeight, now = Math.floor(Date.now() / 1000);
+  const list = async n => { const h = await call("listtransactions", '{"kind":"receive","limit":' + n + '}'); return h && Array.isArray(h.movements) ? h.movements : []; };
+  let moved = false;
+  // One that cannot be looked at is looked at again next time, and holds back
+  // none of the others.
+  const look = async row => { try{ if (await chainRow(row, now)) moved = true; }catch(e){ /* next time */ } };
+  try{
+    const start = performance.now();
+    let rows = await list(CHAIN_ROWS);
+    chainSlow = performance.now() - start > INST_LIST_SLOW_MS;
+    if (chainFirst){
+      for (const row of rows) chainSeen.set(String(row.txid), {over: row.pending !== true || !!row.purpose, units: unitsOf(row.received)});
+      chainFirst = false;
+    }
+    // Nothing known in a full list: what came before it is asked for too.
+    if (rows.length === CHAIN_ROWS && !rows.some(row => chainSeen.has(String(row.txid)))) rows = await list(CHAIN_ROWS * 10);
+    for (const row of rows.slice().reverse()) await look(row);
+    // One that was waiting and is not listed any more: confirmed further down
+    // the list, or gone. It is asked for by itself.
+    const listed = new Set(rows.map(row => String(row.txid)));
+    for (const [txid, t] of [...chainSeen]){
+      if (t.over || listed.has(txid)) continue;
+      let r = null;
+      try{ r = await chainTx(txid); }catch(e){ if (!/not found/i.test(String(e.message))) continue; }
+      if (r === null){ chainSeen.delete(txid); moved = true; }
+      else if (r.confirmed === true) await look({txid: txid, received: {units: t.units}, timestamp: now});
+    }
+  }catch(e){ /* asked again at the next look */ }
+  finally{
+    chainHeight = height;
+    chainAt = Date.now();
+    chainBusy = false;
+  }
+  if (!moved) return;
+  chainArriving();
+  paintStrips();
+  // The line of the latest activity comes with it.
+  simpleSeenHeight = null;
+}
+
+// Contacts and channels are read from the node's memory, every six seconds
+// while the simple mode is in view, whatever its screen: a payment received is
+// told on all of them. The payments of a channel are asked for only when it
+// moved. In the full mode nothing is read: they are told on the way back. A node without channels, or before their
+// activation, is asked again a minute later, and the section stays away.
+async function instTick(){
+  if (MODE !== "simple" || document.hidden || instTicking) return;
+  instTicking = true;
+  instWatchBlocks();
+  // No answer at all is no failure to catch: what is shown is then said to
+  // be on its way too.
+  const turn = ++instTurn;
+  const slow = setTimeout(() => {
+    if (!instTicking || turn !== instTurn) return;
+    instStale = true;
+    paintInstantHome();
+  }, INST_SLOW_MS);
+  try{
+    if (Date.now() - instStatusAt >= INST_STATUS_MS){
+      instStatusAt = Date.now();
+      let st = null;
+      try{ st = await call("channelstatus"); }catch(e){
+        // No answer yet, or a node still starting: asked again at the next
+        // turn. A node that does not know the question has answered.
+        if (!/unknown method/i.test(String(e.message))) instStatusAt = 0;
+        if (instOn) throw e;
+      }
+      instOn = !!st && st.active === true;
+      // Not active for a node that has not caught up says nothing yet.
+      if (st && !instOn && (lastSync === null || lastSync.synced !== true)) instStatusAt = 0;
+    }
+    if (instOn){
+      if (instInfo === null) instInfo = await call("getinfo");
+      await instRead();
+    }
+  }catch(e){
+    instStale = true;
+  }finally{
+    clearTimeout(slow);
+    instTicking = false;
+  }
+  paintInstantHome();
+  if (SCREEN === "send" && !sSendBusy) instPaintSend();
+  if (SCREEN === "pay" && !sSendBusy){
+    const ended = instReviewAgain();
+    if (!ended && instGone()) return;
+    instPaintPay();
+    if (!ended && instPay !== null && !["review", "sending"].includes(instPay.step)) await instBeside(instPay, true);
+    if (instPay !== null) paintInstantPay();
+    if (instShut !== null) paintInstantShut();
+  }
+  if (SCREEN === "add") instAddTick();
+  if (!instOn || instStale) return;
+  await instEndNews();
+  let more = false;
+  try{ more = await instReadPasts(); }catch(e){ return; }
+  if (!more) return;
+  instNews();
+  if (simpleHistory !== null) paintSimpleRecent(simpleHistory);
+  if (SCREEN === "history" && sHistory !== null) paintSimpleHistory(sHistory, null);
+}
+
+setInterval(instTick, INST_EVERY_MS);
+
+// Amounts and durations are written in the reader's language by this script,
+// not by the translation tables: another language writes them again.
+document.getElementById("languages").addEventListener("click", () => setTimeout(() => {
+  paintInstantHome();
+  if (SCREEN === "send" && !sSendBusy) instPaintSend();
+  if (SCREEN === "pay" && !sSendBusy){
+    instPaintPay();
+    if (instPay !== null) paintInstantPay();
+    if (instShut !== null) paintInstantShut();
+  }
+  if (SCREEN === "add") paintInstantAdd();
+  if (strips.size) paintStrips();
+}, 0));
 
 // The rate moves every second or two while mining: the simple mode follows
 // it as the Mine tab does, and only while the page is in view.
@@ -7463,7 +10919,12 @@ async function reviewPayment(form){
     return refuse("Not enough in this channel: " + q21FromUnits(amount) + " Q21 requested, " +
                   q21FromUnits(can) + " Q21 available.");
   }
-  preparedChannel = {kind: "pay", cid: cid, amount: amount};
+  // The state reviewed goes with the payment: after an answer that was lost,
+  // the same payment sent again cannot be a second one. A channel with nobody
+  // of the contacts goes by its id.
+  const c = contactOfChannel(ch);
+  preparedChannel = {kind: "pay", cid: cid, amount: amount, state: Number(ch.state), name: c ? String(c.label) : cid.slice(0, 8) + "…",
+                     owner: String(ch.peer_owner), had: channelUnits(ch.local_balance)};
   const sure = channelPeerVerified(ch);
   channelAction(`
     <h3>Confirm the payment</h3>
@@ -7576,6 +11037,12 @@ function paintForceDialog(cid){
     </div>`);
 }
 
+// The one way a closing is asked of the node, by the two modes. Closing alone
+// is what `more` adds to it, and the full mode alone adds it.
+function askClose(cid, more){
+  return call("channelclose", '{"channel_id":' + JSON.stringify(cid) + (more || '') + '}');
+}
+
 // The payment or the close confirmed on screen, sent. Its figures are the
 // ones prepared at review; the node checks them again on its side.
 async function confirmChannel(button){
@@ -7604,8 +11071,8 @@ async function confirmChannel(button){
       button.textContent = "Paying…";
       let r;
       try{
-        r = await call("channelpay", '{"channel_id":' + JSON.stringify(p.cid) +
-                                     ',"amount":' + p.amount.toString() + '}');
+        r = await call("channelpay", '{"channel_id":' + JSON.stringify(p.cid) + ',"amount":' + p.amount.toString() +
+                                     ',"expect_state":' + String(p.state) + '}');
       }catch(e){
         // The peer dropped after the payment was signed: it is not lost, it
         // completes when the link comes back.
@@ -7627,24 +11094,37 @@ async function confirmChannel(button){
       let note = p.kind === "force"
         ? "Your node has put the latest state on the chain. This panel shows the closing until your share is back in your wallet."
         : "The peer has the closing to sign. The closing transaction then waits for a block, and this panel follows it until the funds are back.";
+      let r = null;
       try{
-        await call("channelclose", '{"channel_id":' + JSON.stringify(p.cid) +
-                                   (p.kind === "force" ? ',"force":true' : '') +
-                                   (p.kind === "force" && p.despiteClaim ? ',"despite_claim":true' : '') + '}');
+        r = await askClose(p.cid, (p.kind === "force" ? ',"force":true' : '') +
+                                  (p.kind === "force" && p.despiteClaim ? ',"despite_claim":true' : ''));
       }catch(e){
         if (p.kind === "force" || !/completes when the channel reconnects/i.test(e.message)) throw e;
         note = "The peer went offline during the closing. It completes on its own when the peer reconnects.";
       }
       preparedChannel = null;
       channelAction("");
-      channelNote(`<div class="note"><h3>✓ Closing requested</h3><p>${esc(note)}</p></div>`, "ok");
+      // An opening never answered: nothing of it was on the chain.
+      channelNote(r && r.status === "given_up"
+        ? `<div class="note"><p>The opening was given up. Nothing had left your wallet.</p></div>`
+        : `<div class="note"><h3>✓ Closing requested</h3><p>${esc(note)}</p></div>`, "ok");
     }
   }catch(e){
     preparedChannel = null;
     const offline = (p.kind === "close" && /not connected|cannot receive a cooperative close/i.test(e.message))
       || /without proving it/i.test(e.message);
     channelAction("");
-    channelNote(channelRefusal(p.kind === "pay" ? "Payment not made"
+    // Another payment went through since the review: said as in the simple
+    // mode, never as funds that did not move.
+    // No answer: neither made nor refused. The channel is read until it tells,
+    // as for a payment of the simple mode, which holds back what would be a
+    // second one meanwhile.
+    const lost = p.kind === "pay" && instNoAnswer(e);
+    if (lost) instTakeUp(p);
+    const moved = lost ? instOutcome({step: "unknown", name: p.name, amount: p.amount}) : p.kind === "pay" && /the channel moved since this payment/i.test(e.message)
+      ? instOutcome({step: "moved", refused: true, name: p.name, amount: p.amount}) : null;
+    channelNote(moved ? `<div class="warn"><h3>${esc(moved.title)}</h3><p>${esc(moved.text)}</p></div>`
+      : channelRefusal(p.kind === "pay" ? "Payment not made"
                                : p.kind === "splice" ? "Nothing added" : "Channel not closed", e,
                                `<p>No funds have moved.</p>`) +
                 (offline ? forceOffer(p.cid, /cannot receive a cooperative close/i.test(e.message)) : ""));
@@ -8481,7 +11961,8 @@ function verifyCard(v){
 
 function paintVerifications(list){
   const panel = document.getElementById("verify-panel");
-  const shown = list.filter(v => /^\d+$/.test(String(v.connection)) && !verifyHidden.has(verifyId(v)));
+  instWords(list);
+  const shown = list.filter(v => /^\d+$/.test(String(v.connection)) && !verifyHidden.has(verifyId(v)) && !instVerifies(v));
   const key = JSON.stringify(shown.map(v => [v.connection, v.status, v.words, v.label]));
   if (key === verifyKey) return;
   verifyKey = key;
@@ -10252,10 +13733,26 @@ mod tests {
         // and another of its texts: "Could not reach the node: " followed by
         // the error the page itself raises.
         let prefixes = table("I18N_PREFIXES", "fr");
+        // What the node says of a new address, shown as it says it: written
+        // over two lines in its source.
+        let node_says = [
+            "Address reusable without weakening the key. A new address per payment is still recommended, for privacy.",
+            "One-time address: Lamport reveals the private key if it signs twice. Never reuse it.",
+        ];
+        let node = include_str!("rpc.rs").replace("\\\n", "");
+        let node = node.split_whitespace().collect::<Vec<_>>().join(" ");
+        for says in node_says {
+            assert!(node.contains(says), "the node no longer says: {says}");
+            assert!(
+                fr.contains_key(says),
+                "in English whatever the language: {says}"
+            );
+        }
         let written = |k: &str| {
             page.contains(k)
                 || crate::rpc::HISTORY_NOTES.contains(&k)
                 || crate::rpc::SYNC_NOTES.contains(&k)
+                || node_says.contains(&k)
                 || prefixes
                     .keys()
                     .any(|p| k.starts_with(p.as_str()) && page.contains(&k[p.len()..]))
@@ -10724,7 +14221,13 @@ mod tests {
         assert!(s.contains("const CHANNEL_ID = /^[0-9a-f]{64}$/;"));
         // Amounts: integers of units, through BigInt, out as digits.
         assert!(channel_function("function channelUnits(").contains("unitsOf(v)"));
-        assert!(s.contains(r#"',"amount":' + p.amount.toString() + '}'"#));
+        // As digits, with the state of the channel that was reviewed.
+        assert!(
+            js_function("async function confirmChannel(button){").contains(
+                r#"',"amount":' + p.amount.toString() +
+                                     ',"expect_state":' + String(p.state) + '}'"#
+            )
+        );
         assert!(s.contains(r#"',"capacity":' + p.capacity.toString() + maxFeeField() + '}'"#));
         assert!(s.contains(r#"',"amount":' + p.amount.toString() + maxFeeField() + '}'"#));
         // The most fee, as digits too.
@@ -10781,11 +14284,20 @@ mod tests {
         // confirmation's button, and only what was prepared.
         let confirm = channel_function("async function confirmChannel(");
         assert!(confirm.contains("const p = preparedChannel;\n  if (!p || channelBusy) return;"));
-        for m in ["channelpay", "channelclose"] {
+        for (m, within) in [
+            ("channelpay", confirm),
+            ("channelclose", channel_function("function askClose(")),
+        ] {
             let call = format!(r#"call("{m}""#);
             assert_eq!(s.matches(&call).count(), 1, "{m} called more than once");
-            assert!(confirm.contains(&call), "{m} sent outside the confirmation");
+            assert!(within.contains(&call), "{m} sent outside the confirmation");
         }
+        // A closing is asked for by this confirmation, and by the review of the
+        // simple mode, which adds nothing to it: together or not at all.
+        assert!(confirm.contains("r = await askClose(p.cid, (p.kind === \"force\""));
+        assert!(js_function("async function instShutGo(){").contains("await askClose(s.cid);"));
+        assert_eq!(script().matches("askClose(").count(), 3);
+        assert_eq!(script().matches("instShutGo(").count(), 2);
         assert_eq!(
             s.matches("confirmChannel(").count(),
             2,
@@ -12066,6 +15578,15 @@ console.log("no hidden character shown");
         assert!(g.contains(r#"if (!document.getElementById("s-confirm").hidden) out.innerHTML"#));
         assert!(g.contains("!sPrepared && !sSendBusy) showSimple(\"history\")"));
         assert!(g.contains(r#"p.priority === "economy" || !!(r && r.may_wait)"#));
+        // The full mode says the same of its own send, before anything about
+        // funds that did not move.
+        let full = &s[s
+            .find(r#"document.getElementById("send-button").addEventListener("click""#)
+            .expect("the full send")..];
+        let full = &full[..full.find("\n});").expect("end of the full send")];
+        let lost = full.find("if (instNoAnswer(e)){").expect("no answer");
+        assert!(lost < full.find("No funds have moved.").unwrap());
+        assert!(full[lost..].contains("The wallet did not answer: the payment may have left. Look at Activity before sending again."));
     }
 
     /// Lists that arrive late do not overwrite newer ones: the History filter
@@ -12079,7 +15600,8 @@ console.log("no hidden character shown");
             .expect("history")..];
         let h = &h[..h.find("\n}").expect("end of history")];
         assert!(h.contains("const round = ++sHistoryRound;"));
-        assert_eq!(h.matches("if (round !== sHistoryRound) return;").count(), 2);
+        // After the list, after what its movements are, and on a failure.
+        assert_eq!(h.matches("if (round !== sHistoryRound) return;").count(), 3);
         assert!(
             !h.contains("Busy) return"),
             "a click during a load is dropped"
@@ -12414,6 +15936,10 @@ async function call(method, params){
 let refreshed = 0;
 function refresh(){ refreshed++; }
 function loadBook(){ return Promise.resolve(); }
+let openLines = "", instPay = null;
+let openFor = null;
+function instOpenLines(addresses){ openFor = addresses; return openLines; }
+async function instFreshLines(){ return openLines; }
 let addressBook = [];
 let MODE = "simple", SCREEN = "send";
 let focused = null;
@@ -12636,6 +16162,18 @@ const CANCELED = "Payment canceled. Nothing was sent or debited.";
   check(el("hold-question").textContent.startsWith("Your payment of 0.00300000 Q21 to " + GROUPS + ", " + chunks(B, 8).join(" ") + " cannot"), "several: " + el("hold-question").textContent);
   await fire("hold-no", "click");
 
+  // An instant payment it may replace has no end: the payment is not offered
+  // to be kept, since it would leave by itself with nobody to look again. In
+  // the two modes.
+  openLines = "<p>STILL OPEN</p>"; calls.length = 0;
+  for (const mode of ["simple", "full"]){
+    await offer({mode: mode});
+    check(el("hold-veil").hidden && calls.length === 0 && out.innerHTML.includes("STILL OPEN") && out.innerHTML.includes("No funds have moved."), mode + ": kept over an open payment: " + out.innerHTML);
+    check(out.innerHTML.includes("This transfer is not kept waiting while that payment has no end."), mode + ": refused without a reason: " + out.innerHTML);
+    check(JSON.stringify(openFor) === JSON.stringify([A]), mode + ": whoever it is for: " + JSON.stringify(openFor));
+  }
+  openLines = "";
+
   // A preview refused: a refusal, no dialog. A node without the method, or
   // with another time limit: the first refusal, no dialog.
   answers.holdpayment = () => { throw new Error("insufficient funds: 3 requested, 1 spendable"); };
@@ -12729,6 +16267,12 @@ const CANCELED = "Payment canceled. Nothing was sent or debited.";
   await review();
   check(el("fee-field").value === "0.00012345" && !feeAboveCap && el("hold-veil").hidden, "a network no longer full still offers to keep");
   check(!el("confirmation").hidden && !calls.some(c => c[0] === "holdpayment"), "the usual review is not shown");
+  // An instant payment without an end is said in this review too.
+  check(!el("recap").innerHTML.includes("STILL OPEN"), "said of nothing");
+  openLines = "<p>STILL OPEN</p>";
+  await review();
+  check(!el("confirmation").hidden && el("recap").innerHTML.includes("STILL OPEN"), "the full mode goes round it in silence: " + el("recap").innerHTML);
+  openLines = "";
   // An empty field without a full network stays an unreadable fee.
   el("fee-field").value = "";
   sendOut.innerHTML = "";
@@ -13106,5 +16650,4966 @@ const CANCELED = "Payment canceled. Nothing was sent or debited.";
         assert!(left.contains(
             "Math.floor(m / 60) + \" h \" + (m % 60) + \" min left\" : m + \" min left\""
         ));
+    }
+
+    /// The script of the instant payment, from its heading to the timer of
+    /// the simple mode.
+    fn instant_script() -> &'static str {
+        let s = script();
+        let a = s
+            .find("// Instant payment (simple mode)")
+            .expect("the section of the instant payment");
+        let b = a + s[a..]
+            .find("// The rate moves every second or two while mining")
+            .expect("the timer after it");
+        &s[a..b]
+    }
+
+    /// The functions of the page the instant payment leans on, taken as the
+    /// page has them.
+    const INSTANT_LEANS_ON: &[&str] = &[
+        "function blocksDuration(",
+        "function aboutSeconds(",
+        "function unitsFromQ21(",
+        "function q21FromUnits(",
+        "function unitsOf(",
+        "function simpleAmount(",
+        "function simpleExact(",
+        "function simpleRowAmount(",
+        "function channelUnits(",
+        "function channelSendable(",
+        "function channelReceivable(",
+        "function channelDone(",
+        "function closeDone(",
+        "function openProgress(",
+        "function closeProgress(",
+        "function releaseLeft(",
+        "function channelOwned(",
+        "function askClose(",
+        "function heldIdText(",
+        "function channelProblem(",
+        "function channelRefusal(",
+        "function sendProblem(",
+        "function simpleSendProblem(",
+        "function simpleProblemCard(",
+        "function assumeBlock(",
+        "function historyDate(",
+        "function spinner(",
+        "function bookKey(",
+        "function sendableOf(",
+        "function heldOf(",
+        "function verifyId(",
+        "function peopleProblem(",
+        "function peopleRefusal(",
+        "function longWhen(",
+        "function shortWhen(",
+        "function chunks(",
+        "function bookName(",
+        "function bookTwin(",
+        "function simpleWho(",
+        "function simpleSendReset(",
+        "function paintSimpleSendFigures(",
+        "function paintSimpleRecap(",
+        "async function simplePrepare(",
+        "async function simpleSendOpen(",
+        "function setMode(",
+        "function showSimple(",
+    ];
+
+    /// A page without a browser, for the instant payment: elements that keep
+    /// what is written in them, calls answered by `answers` and recorded in
+    /// `calls`, a clock the test sets.
+    const INSTANT_DOM: &str = r#"
+const calls = [];
+const answers = {};
+async function call(method, params){
+  calls.push([method, String(params === undefined ? "" : params)]);
+  const f = answers[method];
+  if (!f) throw new Error("unknown method: " + method + ". Try listmethods.");
+  return f(params === undefined ? {} : JSON.parse(params), String(params));
+}
+function sent(method){ return calls.filter(c => c[0] === method); }
+let MODE = "simple", SCREEN = "home", lastHeight = 100, channelInfo = null;
+let lastSync = {peers: 3, synced: true, height: 100}, lastSample = Date.now();
+const CHANNEL_ID = /^[0-9a-f]{64}$/, OWNER_HEX = /^[0-9a-f]{64}$/;
+function makeEl(id){
+  return {
+    id: id, hidden: false, disabled: false, checked: false, value: "", placeholder: "", innerHTML: "", text: "",
+    attrs: {}, handlers: {}, dataset: {}, style: {}, elements: [],
+    classList: { set: new Set(), add(c){ this.set.add(c); }, remove(c){ this.set.delete(c); },
+                 toggle(c, on){ if (on) this.set.add(c); else this.set.delete(c); } },
+    get textContent(){ return this.text; },
+    set textContent(v){ this.text = String(v); this.innerHTML = String(v); },
+    addEventListener(t, f){ (this.handlers[t] = this.handlers[t] || []).push(f); },
+    setAttribute(k, v){ this.attrs[k] = String(v); }, removeAttribute(k){ delete this.attrs[k]; },
+    getAttribute(k){ return this.attrs[k]; },
+    focus(){}, scrollIntoView(){}, contains(){ return false; },
+    querySelector(){ return null; }, querySelectorAll(){ return []; }, closest(){ return null; },
+    requestSubmit(){ return fire(id, "submit"); }
+  };
+}
+const els = {};
+function el(id){ return els[id] || (els[id] = makeEl(id)); }
+const document = {
+  getElementById: el, hidden: false, body: makeEl("body"), activeElement: null,
+  querySelector(){ return null; }, querySelectorAll(){ return []; }, addEventListener(){}
+};
+let scrolled = 0;
+const window = { scrollTo(){ scrolled++; }, addEventListener(){} };
+const timers = [];
+function setInterval(f, ms){ timers.push([f, ms]); return timers.length; }
+function check(c, what){ if (!c) throw new Error(what); }
+async function fire(id, type, ev){
+  for (const f of el(id).handlers[type] || []) await f(Object.assign({target: el(id), currentTarget: el(id), key: "", preventDefault(){}}, ev || {}));
+}
+// A click on a button found by one of its data attributes.
+function button(attr, value){
+  const key = attr.replace(/-(\w)/g, (m, c) => c.toUpperCase());
+  const b = makeEl("button");
+  b.dataset[key] = value === undefined ? "" : value;
+  b.matches = q => q.includes("[data-" + attr + "]");
+  b.closest = q => q === "button" || b.matches(q) ? b : null;
+  return {target: b};
+}
+// What a reader sees of a markup, in the page's language.
+function seen(markup){
+  return String(markup).split(/<[^>]*>/).map(t => t.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&"))
+    .filter(t => t.trim()).map(t => { const v = LANG === "en" ? null : q21Translate(t); return (v === null ? t : v).trim(); }).join(" | ");
+}
+const id = c => String(c).repeat(64);
+function contact(o){
+  return Object.assign({label: "Karim", owner: id("a"), owner_address: "tq21identitykarim", name: "karim", verified: true,
+    connected: true, connection: 3, node_id: id("1")}, o || {});
+}
+function channel(o){
+  return Object.assign({channel_id: id("1"), peer: 3, phase: "open", capacity: 2004000000, local_balance: 1204000000,
+    pending_incoming: 0, remote_balance: 800000000, state: 7, in_flight: false, funding_height: 50, funding_depth: 6, delay: 1440,
+    we_funded: true, synced: true, peer_owner: id("a"), behind: false, sendable: 1200000000, close_reserve: 4000000,
+    remote_sendable: 800000000, splice: null, splices: true, funding_gone: false, close_height: null, release_height: null}, o || {});
+}
+let people = [contact()], links = [channel()];
+answers.channelstatus = () => ({active: true});
+answers.contactlist = () => people;
+answers.channellist = () => links;
+const terms = {min_capacity: {units: 20000000}, max_capacity: {units: 100000000000}, open_fee: {units: 12345},
+  open_fee_at_most: {units: 22345}, close_fee: {units: 5432}, close_reserve: {units: 7000000}, delay_blocks: 1440, funding_depth: 6};
+answers.getinfo = () => JSON.parse(JSON.stringify({target_interval_seconds: 120, channel_terms: terms}));
+answers.getbalance = () => ({spendable: {units: 100000000000}});
+
+// The Send screen around it is the page's own. What it asks the node to
+// prepare is recorded, and so is what leaves.
+let sSendBusy = false, sPrepared = null, sToHistory = null, pageEnded = false, addressBook = [];
+let sPriority = "normal", sAvail = null, sSendLang = null, holdRound = 0, simpleSeenHeight = null;
+const S_SCREENS = ["home", "send", "receive", "history"];
+const prepared = [];
+answers.preparesend = p => { prepared.push([p.address, BigInt(p.units)]); return {address: p.address, fee: {units: 1000}}; };
+answers.sendtoaddress = () => ({txid: "c".repeat(64), fee: {units: 1000}});
+function holdLeave(){ holdRound++; }
+function holdWanted(){ return false; }
+function offerToKeep(){ return ""; }
+async function loadBook(){}
+function simpleReceiveOpen(){} function simpleHistoryLoad(){} function simpleTick(){} function refresh(){}
+let simpleHistory = null, sHistory = null, painted = 0;
+// The payments kept waiting, as the page reads them when it is asked to.
+let heldList = null;
+const heldIds = new Map();
+answers.listheldpayments = () => ({payments: []});
+async function heldRefresh(force){ if (force) heldList = (await call("listheldpayments")).payments; }
+function paintSimpleRecent(){ painted++; } function paintSimpleHistory(){}
+el("instant-late").hidden = true;
+answers.channelarchive = () => [];
+el("s-instant-offer").hidden = true;
+let fullNote = "";
+function channelNote(m){ fullNote = m; }
+// The clock of the test, and its waits: each one runs `onWait`, which plays
+// what happens in the wallet meanwhile.
+let now = 1000, onWait = null, ticked = false, waits = 0, past = [];
+let elapsed = 0;
+const performance = { now(){ return now + elapsed; } };
+const later = globalThis.setTimeout;
+const queue = [];
+let waitId = 0;
+function setTimeout(f, ms){ queue.push([f, ms, ++waitId]); return waitId; }
+function clearTimeout(id){ const i = queue.findIndex(q => q[2] === id); if (i >= 0) queue.splice(i, 1); }
+const breathe = () => new Promise(ok => later(ok, 1));
+// Runs the waits one after the other, until nothing waits any more.
+async function settle(){
+  await breathe();
+  while (queue.length){
+    if (++waits > 2000) throw new Error("waits for ever");
+    const [f, ms] = queue.shift();
+    if (onWait) onWait(ms);
+    f();
+    await breathe();
+  }
+}
+document.querySelector = q => q.includes("data-assume") ? {checked: ticked} : null;
+answers.channelinfo = p => links.find(c => c.channel_id === p.channel_id);
+answers.channelhistory = () => past;
+answers.channelpay = () => ({status: "settled"});
+// A person, by their face on Home: the only way to their screen.
+async function choose(owner){
+  showSimple("home");
+  await instTick();
+  await fire("s-instant-people", "click", button("inst", owner));
+}
+async function review(amount){
+  el("s-pay-amount").value = amount;
+  await fire("s-pay-amount", "input");
+  await fire("s-pay-form", "submit");
+}
+// What the screen of the person offers besides the review, by what it is.
+async function way(attr, value){
+  await fire("s-pay-ways", "click", button(attr, value));
+  await breathe();
+}
+const ways = () => seen(el("s-pay-ways").innerHTML);
+// The review of a closing, on the same screen.
+async function shut(attr){
+  await fire("s-pay-close", "click", button(attr));
+  await breathe();
+}
+// A transfer over the chain: typed in Send, reviewed, sent.
+async function transfer(address, amount){
+  if (address !== null){ el("s-to").value = address; await fire("s-to", "input"); }
+  if (amount !== null) el("s-amount").value = amount;
+  await fire("s-send-form", "submit");
+}
+async function press(attr, value){
+  await fire("s-instant-pay", "click", button(attr, value));
+  await breathe();
+}
+// Adding a person: its clicks, and the words the page asks for every few
+// seconds, asked here when the script asks for them.
+const CALL_RETRY_FOR_MS = 300000, CALL_NEXT_TRY_S = 30;
+let verifyKey = null, verifyPausedUntil = 0, verifyLang = null;
+const verifyHidden = new Set();
+async function pollVerifications(){ instWords(await call("verifications", '{"lang":"en"}')); }
+async function add(attr, value){
+  const data = typeof value === "object" ? value : {[attr]: value === undefined ? "" : value};
+  const b = button(attr);
+  for (const k in data) b.target.dataset[k.replace(/-(\w)/g, (m, c) => c.toUpperCase())] = data[k];
+  if (!(attr === "verify-no")) delete b.target.dataset.verifyNo;
+  await fire("s-add", "click", b);
+  await breathe();
+}
+"#;
+
+    /// Runs a scenario of the instant payment under `node`, on the page's own
+    /// script and a page without a browser. Where `node` cannot be started,
+    /// says so and checks nothing more.
+    fn instant_runs(name: &str, scenario: &str) {
+        let s = script();
+        let tables = {
+            let a = s.find("const I18N = ").expect("tables");
+            let b = s
+                .find("function q21TranslateText")
+                .expect("end of the engine");
+            &s[a..b]
+        };
+        let escaping = {
+            let a = s.find("const esc = ").expect("esc");
+            let b = s.find("// `trunc` shortened").expect("after html");
+            &s[a..b]
+        };
+        let mut page =
+            format!("{INSTANT_DOM}\n{tables}\nconst UNITS_PER_Q21 = 100000000n;\n{escaping}\n");
+        // A screen shown asks for a reading of its own: here each scenario
+        // asks for its readings itself, one at a time.
+        for head in INSTANT_LEANS_ON {
+            page.push_str(&js_function(head).replace("instTick();", ";"));
+            page.push('\n');
+        }
+        page.push_str("// ");
+        page.push_str(instant_script());
+        // The two buttons of the Send screen: its review, and what sends.
+        for head in [
+            r#"document.getElementById("s-send-form").addEventListener("submit", async ev => {"#,
+            r#"document.getElementById("s-send-now").addEventListener("click", async () => {"#,
+        ] {
+            let a = s.find(head).expect("a button of the simple send");
+            let b = a + s[a..].find("\n});\n").expect("its end") + 4;
+            page.push('\n');
+            page.push_str(&s[a..b]);
+        }
+        page.push_str("\n(async () => {\n");
+        page.push_str(scenario);
+        page.push_str(
+            "\nconsole.log(\"scenario ok\");\n\
+             })().catch(e => { console.log(\"FAILED: \" + e.stack); process.exit(1); });\n",
+        );
+        let path = std::env::temp_dir().join(format!("q21-{name}-{}.js", std::process::id()));
+        std::fs::write(&path, page).unwrap();
+        let run = std::process::Command::new("node").arg(&path).output();
+        let _ = std::fs::remove_file(&path);
+        let Ok(run) = run else {
+            eprintln!("node cannot be started: {name} was not run");
+            return;
+        };
+        let said = String::from_utf8_lossy(&run.stdout).to_string()
+            + &String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success() && said.contains("scenario ok"),
+            "{name}: {said}"
+        );
+    }
+
+    /// What can be sent now to a person is what one channel can send: the
+    /// largest of those that can pay, never their sum, since one payment goes
+    /// through one channel. Offline, or a payment settling, and the channel
+    /// counts for nothing.
+    #[test]
+    fn instant_ready_is_the_largest_payable_channel_never_the_sum() {
+        instant_runs(
+            "instant-ready",
+            r#"
+  const five = channel({channel_id: id("5"), sendable: 500000000});
+  const seven = channel({channel_id: id("7"), sendable: 700000000});
+  links = [five, seven];
+  await instTick();
+  check(instBest(people[0]).can === 700000000n, "not the largest: " + instBest(people[0]).can);
+  check(instBest(people[0]).ch === seven, "not the channel that sends the most");
+  let home = el("s-instant-people").innerHTML;
+  check(home.includes("7.00 ready") && !home.includes("12.00"), "Home: " + seen(home));
+  check(!el("s-instant").hidden, "the section is hidden");
+  check(el("s-instant-count").textContent === "· 1 of 1 person connected", el("s-instant-count").textContent);
+
+  // The larger one settling a payment: the other one alone counts.
+  seven.in_flight = true;
+  await instTick();
+  check(instBest(people[0]).can === 500000000n, "a channel settling a payment counts");
+  // The same amount twice: always the same channel.
+  seven.in_flight = false; seven.sendable = 500000000;
+  await instTick();
+  check(instBest(people[0]).ch === five, "a tie is not settled by the channel id");
+
+  // Offline: nothing can be sent, and it says so.
+  people[0].connected = false;
+  await instTick();
+  check(instBest(people[0]) === null, "a person offline can be paid");
+  home = el("s-instant-people").innerHTML;
+  check(home.includes("offline") && !home.includes("ready"), "Home offline: " + seen(home));
+  check(!home.includes('i-person on"'), "in color while offline");
+  check(el("s-instant-count").textContent === "· 0 of 1 person connected", el("s-instant-count").textContent);
+
+  // Every reason the node has to refuse a payment.
+  people[0].connected = true;
+  for (const no of [{phase: "closing"}, {phase: "funded"}, {synced: false}, {in_flight: true}, {splice: {}}, {behind: true}, {funding_gone: true}]){
+    links = [channel(no)];
+    await instTick();
+    check(instBest(people[0]) === null, "payable with " + JSON.stringify(no));
+  }
+
+  // The figure is the node's `sendable`, cut and never rounded up.
+  links = [channel({sendable: 1199999999})];
+  await instTick();
+  check(el("s-instant-people").innerHTML.includes("11.99 ready"), seen(el("s-instant-people").innerHTML));
+  // Under the hundredth, whole: a cut would read as nothing. Nothing: there.
+  links = [channel({sendable: 950000})];
+  await instTick();
+  check(el("s-instant-people").innerHTML.includes("0.0095 ready"), seen(el("s-instant-people").innerHTML));
+  links = [channel({we_funded: false, sendable: 0})];
+  await instTick();
+  check(seen(el("s-instant-people").innerHTML).startsWith("K | Karim | online |") && !el("s-instant-people").innerHTML.includes("0.00"), seen(el("s-instant-people").innerHTML));
+  links = [channel({sendable: 1199999999})];
+  // In French, the plural starts at two.
+  LANG = "fr";
+  await instTick();
+  check(seen(el("s-instant-people").innerHTML).includes("11,99 prêts"), seen(el("s-instant-people").innerHTML));
+  check(q21Translate(el("s-instant-count").textContent) === "· 1 connecté sur 1", q21Translate(el("s-instant-count").textContent));
+  links = [channel({sendable: 150000000})];
+  await instTick();
+  check(seen(el("s-instant-people").innerHTML).includes("1,50 prêt |"), seen(el("s-instant-people").innerHTML));
+
+  // A person whose only channel is closing cannot be paid: gray, and it says
+  // so. One whose channel is over has no face; one opening has its blocks.
+  LANG = "en";
+  links = [channel({phase: "closing"})];
+  await instTick();
+  home = el("s-instant-people").innerHTML;
+  check(home.includes(">closing<") && !home.includes('i-person on"') && !home.includes("ready") && instBest(people[0]) === null, "a closing channel can be paid through: " + seen(home));
+  links = [channel({phase: "closed"})];
+  await instTick();
+  check(!el("s-instant-people").innerHTML.includes("data-inst="), "a channel that is over keeps a face");
+  links = [channel({phase: "funded", funding_height: 99})];
+  await instTick();
+  check(el("s-instant-people").innerHTML.includes("opening · 2 of 6 blocks"), seen(el("s-instant-people").innerHTML));
+  check(el("s-instant-count").textContent === "", "a channel opening counts as a person linked");
+  // Someone who is no contact is not shown under a made-up name.
+  links = [channel({peer_owner: id("b")})];
+  await instTick();
+  check(!el("s-instant-people").innerHTML.includes("data-inst="), "a channel with a stranger has a face");
+"#,
+        );
+    }
+
+    /// A contact is connected, but the channel's own link is not back yet:
+    /// the payment would be refused. The person shows as busy, not offline,
+    /// and is not payable. A reading that fails changes nothing on screen but
+    /// the word that says it is read again.
+    #[test]
+    fn a_channel_not_resynchronized_is_not_payable() {
+        instant_runs(
+            "instant-unsynced",
+            r#"
+  links = [channel({synced: false})];
+  await instTick();
+  check(!instPayable(links[0], people[0]), "payable before the link is back");
+  check(instState(people[0]).kind === "busy", instState(people[0]).kind);
+  let home = el("s-instant-people").innerHTML;
+  check(home.includes(">busy<") && home.includes('i-person on"'), seen(home));
+  // Back: payable, with the node's figure.
+  links = [channel()];
+  await instTick();
+  check(el("s-instant-people").innerHTML.includes("12.00 ready"), seen(el("s-instant-people").innerHTML));
+  // The seconds of a payment: the node's figure is still the one before it,
+  // so none is shown, and nothing more can be paid.
+  links = [channel({in_flight: true})];
+  await instTick();
+  check(el("s-instant-people").innerHTML.includes(">busy<") && !el("s-instant-people").innerHTML.includes("ready"), "a figure from before the payment: " + seen(el("s-instant-people").innerHTML));
+  check(instBest(people[0]) === null, "payable while a payment settles");
+  links = [channel()];
+  await instTick();
+
+  // A failing reading: the last state stays, and says it is read again.
+  answers.contactlist = () => { throw new Error("the wallet does not answer"); };
+  await instTick();
+  check(!el("s-instant").hidden, "a failed reading hides the section");
+  home = el("s-instant-people").innerHTML;
+  check(home.includes("12.00 ready") && !home.includes("offline"), "a failed reading reads offline: " + seen(home));
+  check(el("s-instant-count").textContent === "· updating…", el("s-instant-count").textContent);
+  answers.contactlist = () => people;
+  await instTick();
+  check(el("s-instant-count").textContent === "· 1 of 1 person connected", el("s-instant-count").textContent);
+
+  // Before the activation, or on a node without channels: no section, and
+  // the contacts are not read.
+  instStatusAt = 0; instOn = false; calls.length = 0;
+  answers.channelstatus = () => ({active: false});
+  await instTick();
+  check(el("s-instant").hidden && sent("contactlist").length === 0, "shown before the activation");
+  instStatusAt = 0;
+  answers.channelstatus = () => { throw new Error("unknown method: channelstatus"); };
+  await instTick();
+  check(el("s-instant").hidden && sent("contactlist").length === 0, "shown on a node without channels");
+  // Nothing is read out of sight.
+  instStatusAt = 0; calls.length = 0; document.hidden = true;
+  await instTick();
+  MODE = "full"; document.hidden = false;
+  await instTick();
+  check(calls.length === 0, "read out of sight: " + JSON.stringify(calls));
+"#,
+        );
+    }
+
+    /// The section is open at every launch, folds on a click, and nothing of
+    /// it is kept in the browser.
+    #[test]
+    fn the_fold_is_open_at_launch_and_stores_nothing() {
+        assert!(PAGE.contains(r#"class="i-fold" id="s-instant-fold" aria-expanded="true" aria-controls="s-instant-body""#));
+        assert!(PAGE.contains(r#"<div id="s-instant-body">"#));
+        let s = instant_script();
+        assert!(s.contains("let instFolded = false;"));
+        for word in ["Storage", "storage(", "document.cookie", "indexedDB"] {
+            assert!(
+                !s.contains(word),
+                "the instant payment stores something: {word}"
+            );
+        }
+        instant_runs(
+            "instant-fold",
+            r#"
+  await fire("s-instant-fold", "click");
+  check(el("s-instant-body").hidden && el("s-instant-fold").attrs["aria-expanded"] === "false", "not folded");
+  await instTick();
+  check(el("s-instant-body").hidden, "a refresh unfolds it");
+  await fire("s-instant-fold", "click");
+  check(!el("s-instant-body").hidden && el("s-instant-fold").attrs["aria-expanded"] === "true", "not unfolded");
+"#,
+        );
+    }
+
+    /// Review, then "Send it now": one request, with the amount as digits and
+    /// the state of the channel that was reviewed, and nothing sent before.
+    /// A channel that moved while the review was on screen ends the review.
+    /// An unverified person asks for a tick first.
+    #[test]
+    fn an_instant_payment_carries_the_reviewed_state() {
+        instant_runs(
+            "instant-review",
+            r#"
+  await choose(id("a"));
+  const banner = el("s-instant-banner");
+  check(SCREEN === "pay" && !banner.hidden && el("s-instant-why").hidden && !el("s-pay-amount-zone").hidden, "the instant way is not shown");
+  check(seen(el("s-pay-person").innerHTML) === "K | Pay Karim | online | · | verified", seen(el("s-pay-person").innerHTML));
+  check(seen(banner.innerHTML) === "Up to 12.00 Q21 | The payment arrives right away, with no fee.", seen(banner.innerHTML));
+  check(ways() === "Add Q21 to the channel | Get my Q21 back", ways());
+  await review("5");
+  check(instPay.step === "review" && sent("channelpay").length === 0, "something was sent by the review");
+  check(prepared.length === 0, "the ordinary send was prepared too");
+  const card = el("s-instant-pay").innerHTML;
+  check(seen(card).includes("Pay 5.00 Q21 to Karim | online | · | verified | Amount | 5.00 Q21 | Fee | None | Arrival | Right away | Left to send to Karim | 7.00 Q21"), seen(card));
+  check(el("s-pay-form").hidden, "the form stays under the review");
+
+  // The other person pays meanwhile: the review ends, nothing is sent from
+  // it, and the payments since are there to look at. The next review has the
+  // figures of now.
+  links = [channel({state: 8, sendable: 1300000000, local_balance: 1304000000})];
+  past = [{state: 6, time: 1, direction: "sent", amount: {units: 900000000}}, {state: 8, time: 2, direction: "received", amount: {units: 100000000}}];
+  await instTick();
+  await breathe();
+  const ended = seen(el("s-instant-pay").innerHTML);
+  check(instPay.step === "moved" && ended.startsWith("Check before sending again | The private channel with Karim changed since your review, so this page sent nothing."), ended);
+  check(ended.includes("13.00 | you can still send") && ended.includes("Karim → you") && ended.includes("+ 1.00") && !ended.includes("9.00"), "not the payments since the review: " + ended);
+  await press("inst-send");
+  check(sent("channelpay").length === 0, "sent from a review that ended");
+  await press("inst-again");
+  check(el("s-pay-amount").value === "5", "the amount is lost: " + el("s-pay-amount").value);
+  await review("5");
+  check(seen(el("s-instant-pay").innerHTML).includes("Left to send to Karim | 8.00 Q21"), seen(el("s-instant-pay").innerHTML));
+
+  answers.channelpay = () => { links = [channel({state: 9, sendable: 800000000, remote_sendable: 1300000000})]; return {status: "settled"}; };
+  await press("inst-send");
+  const asked = sent("channelpay");
+  check(asked.length === 1, "requests: " + asked.length);
+  check(asked[0][1] === '{"channel_id":"' + id("1") + '","amount":500000000,"expect_state":8}', asked[0][1]);
+  check(instPay.step === "paid", instPay.step);
+  check(seen(el("s-instant-pay").innerHTML).includes("Karim received 5.00 Q21. No fee."), seen(el("s-instant-pay").innerHTML));
+  // A second click on what was the button sends nothing.
+  await press("inst-send");
+  check(sent("channelpay").length === 1, "sent twice");
+
+  // The figures of the panel are the node's; the line about staying open
+  // comes from the channel's own delay.
+  await settle();
+  const panel = seen(el("s-instant-pay").innerHTML);
+  check(panel.includes("8.00 | you can still send | 13.00 | they can send you"), panel);
+
+  // Two channels: the one that sends the most is used, and what is left
+  // afterwards is the best of the two.
+  links = [channel({sendable: 500000000}), channel({channel_id: id("2"), sendable: 700000000, state: 3})];
+  await press("inst-again");
+  await instTick();
+  await review("6");
+  check(instPay.cid === id("2") && instPay.state === 3 && instPay.left === 500000000n, "channel " + instPay.cid.slice(0, 2) + ", left " + instPay.left);
+  // Above what one channel can send, though within the two together.
+  await press("inst-edit");
+  await review("7.00000001");
+  check(instPay === null && sent("channelpay").length === 1, "a payment was split or prepared above what can be sent");
+  check(seen(el("s-instant-why").innerHTML) === "Too much for this channel | The most you can send Karim in one instant payment is 7.00 Q21.", seen(el("s-instant-why").innerHTML));
+  check(el("s-pay-review").disabled && el("s-pay-review").hidden && el("s-instant-banner").hidden, "Review is offered above what the channel can send");
+  // Not verified: the tick of the full mode, then the payment.
+  people = [contact({verified: false})]; links = [channel()];
+  await instTick();
+  await review("1");
+  check(seen(el("s-instant-pay").innerHTML).includes("Not a verified contact"), seen(el("s-instant-pay").innerHTML));
+  check(/data-inst-send disabled/.test(el("s-instant-pay").innerHTML), "the button is offered before the tick");
+  await press("inst-send");
+  check(sent("channelpay").length === 1, "paid without the tick");
+  ticked = true;
+  await press("inst-send");
+  check(sent("channelpay").length === 2, "the tick does not let the payment go");
+"#,
+        );
+    }
+
+    /// The state named by a request is what keeps two requests for the same
+    /// payment from both paying. A review never takes the state the channel
+    /// moved to: a request this page knows nothing of (sent before a reload,
+    /// or from another tab) would be followed by a second payment. Here the
+    /// node pays by its own rule: at the state named, or not at all.
+    #[test]
+    fn a_review_never_follows_a_channel_that_moved() {
+        assert!(include_str!("channel/manager.rs")
+            .contains("the channel moved since this payment was prepared: nothing was paid"));
+        instant_runs(
+            "instant-twice",
+            r#"
+  let paid = 0;
+  const node = p => {
+    if (p.expect_state !== links[0].state) throw new Error("the channel moved since this payment was prepared: nothing was paid");
+    paid += p.amount;
+    const l = links[0];
+    links = [channel({state: l.state + 1, sendable: l.sendable - p.amount, local_balance: l.local_balance - p.amount})];
+    past = past.concat({state: l.state + 1, time: 1, direction: "sent", amount: {units: p.amount}});
+    return {status: "settled"};
+  };
+  const other = () => node({amount: 500000000, expect_state: 7});
+  const start = async () => {
+    people = [contact()]; links = [channel()]; past = []; paid = 0; calls.length = 0; instPay = null; instLost = null; onWait = null;
+    instPast = {cid: "", state: null, list: []};
+    answers.channelpay = node;
+    await choose(id("a"));
+    await review("5");
+    check(instPay.step === "review" && instPay.state === 7, "no review");
+  };
+  const card = () => seen(el("s-instant-pay").innerHTML);
+
+  // The request of before the reload reaches the node while the same payment
+  // is under review: at the next reading the review ends.
+  await start();
+  other();
+  await instTick();
+  await breathe();
+  check(instPay.step === "moved" && card().includes("so this page sent nothing") && card().includes("− 5.00"), "the review goes on: " + card());
+  await press("inst-send");
+  await settle();
+  check(paid === 500000000 && sent("channelpay").length === 0, "paid " + paid);
+
+  // Two tabs with the same review, both confirmed before any reading: the
+  // node refuses the second, and it is not called paid.
+  await start();
+  other();
+  await press("inst-send");
+  await settle();
+  check(paid === 500000000 && sent("channelpay").length === 1, "paid " + paid);
+  check(instPay.step === "moved" && !card().includes("Paid") && !card().includes("received 5.00"), card());
+
+  // The review left for another screen is over: nothing is found again, and
+  // its button sends nothing.
+  await start();
+  showSimple("home");
+  check(instPay === null && el("s-instant-pay").innerHTML === "", "a review waits behind another screen");
+  other();
+  await choose(id("a"));
+  await press("inst-send");
+  await settle();
+  check(paid === 500000000 && instPay === null && sent("channelpay").length === 0, "paid " + paid);
+
+  // Reviewed again after no answer: the first request lands, and its own end
+  // is told.
+  await start();
+  answers.channelpay = () => { throw new Error("the wallet does not answer"); };
+  let looks = 0;
+  onWait = () => { if (instPay.step === "unsent" || ++looks > 20) pageEnded = true; };
+  await press("inst-send");
+  await settle();
+  pageEnded = false; queue.length = 0; onWait = null;
+  await press("inst-again");
+  answers.channelpay = node;
+  await review("5");
+  check(instPay.again === true, "not held to the state of the first one");
+  other();
+  await instTick();
+  await press("inst-send");
+  await settle();
+  check(paid === 500000000 && instPay.step === "late" && sent("channelpay").length === 1, "paid " + paid + ", " + instPay.step);
+"#,
+        );
+    }
+
+    /// The card is written again when a figure or the language changes: the
+    /// focus stays on the same button, and the tick given for a person not
+    /// verified stays given. Only another step moves the focus.
+    #[test]
+    fn a_figure_that_changes_moves_neither_the_focus_nor_the_tick() {
+        instant_runs(
+            "instant-focus",
+            r#"
+  people = [contact({verified: false})];
+  await choose(id("a"));
+  const zone = el("s-instant-pay");
+  // The elements of the card, made again each time it is written.
+  let made = {}, markup = "";
+  const part = q => { if (zone.innerHTML !== markup){ markup = zone.innerHTML; made = {}; }
+    if (!markup.includes(q === '#s-instant-step' ? 'id="s-instant-step"' : q.replace(/^\w*\[|\]$/g, ""))) return null;
+    const k = q.replace(/^\w+(?=\[)/, "");
+    if (!made[k]){ made[k] = makeEl(k); made[k].disabled = /-send\]/.test(k) && /data-inst-send disabled/.test(markup); made[k].matches = x => x === k; made[k].focus = () => { document.activeElement = made[k]; }; }
+    return made[k]; };
+  zone.querySelector = part;
+  zone.querySelectorAll = q => part(q) ? [part(q)] : [];
+  zone.contains = e => Object.values(made).includes(e);
+  await review("5");
+  part("[data-assume]").checked = true;
+  part("[data-inst-send]").focus();
+  // Another language writes every amount again.
+  LANG = "fr";
+  paintInstantPay();
+  check(zone.innerHTML.includes("5,00") && part("[data-assume]").checked === true, "the tick is gone");
+  check(part("[data-inst-send]").disabled === false, "ticked, and the button is not offered");
+  check(document.activeElement === part("[data-inst-send]"), "the focus is lost");
+  LANG = "en";
+  await press("inst-edit");
+  await review("5");
+  check(part("[data-assume]").checked === false && part("[data-inst-send]").disabled === true, "the tick of another review is kept");
+  // The result: the figures beside it come a moment later.
+  ticked = true;
+  answers.channelpay = () => { links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; return {status: "settled"}; };
+  await press("inst-send");
+  part("[data-inst-home]").focus();
+  const before = zone.innerHTML;
+  links = [channel({state: 9, sendable: 800000000, local_balance: 804000000})];
+  await instTick();
+  check(zone.innerHTML !== before && document.activeElement === part("[data-inst-home]"), "the focus is lost beside a new figure");
+"#,
+        );
+    }
+
+    /// The other wallet dropped after the payment was signed: the node says
+    /// it completes at the reconnection. It is on its way, never refused, and
+    /// never sent again; its end is read from the channel, without a time.
+    #[test]
+    fn a_reconnect_refusal_is_on_its_way_never_refused() {
+        // The node's own words for this case.
+        assert!(include_str!("rpc.rs")
+            .contains("\"peer disconnected; the payment completes when the channel reconnects\""));
+        instant_runs(
+            "instant-way",
+            r#"
+  for (const how of ["error", "pending"]){
+    people = [contact()]; links = [channel()]; past = [];
+    await choose(id("a"));
+    await review("5");
+    calls.length = 0;
+    answers.channelpay = () => {
+      links = [channel({in_flight: true})];
+      if (how === "pending") return {status: "pending", channel_id: id("1"), amount: 500000000};
+      throw new Error("peer disconnected; the payment completes when the channel reconnects");
+    };
+    // The other wallet stays away for a while, then settles.
+    let looks = 0;
+    onWait = () => {
+      looks++;
+      if (looks === 2) check(instPay.step === "way", "given up early: " + instPay.step);
+      if (looks === 4){ links = [channel({state: 9, sendable: 700000000})]; past = [{state: 9, time: 1, direction: "received", amount: {units: 100}}]; }
+    };
+    await press("inst-send");
+    const card = seen(el("s-instant-pay").innerHTML);
+    check(instPay.step === "way" && card.includes("Payment on its way") && card.includes("do not send it again"), card);
+    check(!card.includes("No funds have moved") && !card.includes("Pay Karim again") && !el("s-pay-result").innerHTML, "called refused: " + card);
+    // The node's figures are still those from before it: none is shown.
+    await instTick();
+    const beside = seen(el("s-instant-pay").innerHTML);
+    check(beside.includes("A payment is being settled.") && !beside.includes("you can still send") && !beside.includes("12.00"), "a figure from before the payment: " + beside);
+    await settle();
+    check(instPay.step === "late", "after the reconnection: " + instPay.step);
+    const end = seen(el("s-instant-pay").innerHTML);
+    check(end.startsWith("Paid | Karim received 5.00 Q21. No fee.") && !/second/.test(end), "a time nobody measured: " + end);
+    check(sent("channelpay").length === 1, "sent again: " + sent("channelpay").length);
+    await press("inst-again");
+  }
+  // The channel closes with the payment signed: said, and nothing sent.
+  links = [channel()];
+  await instTick();
+  await review("5");
+  answers.channelpay = () => { links = [channel({phase: "forcing", in_flight: true})]; return {status: "pending"}; };
+  onWait = null; calls.length = 0;
+  await press("inst-send");
+  await settle();
+  check(instPay.step === "closing" && sent("channelpay").length === 1, instPay.step);
+  // Closed alone, the state before the payment may be the one that counts.
+  const closing = seen(el("s-instant-pay").innerHTML);
+  check(closing.includes("is closing before this payment was confirmed") && !closing.includes("is counted"), "told as counted: " + closing);
+"#,
+        );
+    }
+
+    /// A request without an answer is not sent again, and is not called
+    /// refused: the channel says what became of it. It paid; or it did not
+    /// leave, seen twice, and the next payment names the same state; or the
+    /// channel moved otherwise, and the holder is told to look.
+    #[test]
+    fn no_answer_is_never_resent_and_resolves_from_the_channel() {
+        instant_runs(
+            "instant-lost",
+            r#"
+  const lost = [() => new Error("the wallet does not answer"), () => new Error("the wallet has stopped"),
+                () => new SyntaxError("Unexpected end of JSON input"), () => new TypeError("network error")];
+  const start = async what => {
+    people = [contact()]; links = [channel()]; past = []; onWait = null; instPay = null; instLost = null; queue.length = 0;
+    instPast = {cid: "", state: null, list: []};
+    await choose(id("a"));
+    await review("5");
+    calls.length = 0;
+    answers.channelpay = () => { throw what(); };
+  };
+  // It paid: found in the channel's history, no time shown.
+  for (const what of lost){
+    await start(what);
+    onWait = () => { links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; past = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}]; };
+    await press("inst-send");
+    const card = seen(el("s-instant-pay").innerHTML);
+    check(instPay.step === "unknown" && card.includes("Result not known yet") && card.includes("do not send again"), card);
+    check(!card.includes("No funds have moved") && !card.includes("Nothing was debited"), "an end is claimed: " + card);
+    await settle();
+    check(instPay.step === "late" && sent("channelpay").length === 1, "paid: " + instPay.step + ", requests " + sent("channelpay").length);
+    check(!/second/.test(seen(el("s-instant-pay").innerHTML)), "a time nobody measured");
+  }
+
+  // It did not leave: seen on two readings in a row, and said, for now. The
+  // watch that follows is stopped by `quiet`: it lasts as long as the page.
+  const quiet = () => { pageEnded = false; queue.length = 0; };
+  const until = step => () => { looks++; if (instPay !== null && instPay.step === step) pageEnded = true; };
+  await start(lost[0]);
+  let looks = 0;
+  onWait = until("unsent");
+  await press("inst-send");
+  await settle(); quiet();
+  check(instPay.step === "unsent" && looks >= 3, "unsent after " + (looks - 1) + " reading(s): " + instPay.step);
+  let words = seen(el("s-instant-pay").innerHTML);
+  check(words.includes("Nothing has left so far | This page keeps watching the private channel with Karim"), words);
+  check(!words.includes("debited") && !words.includes("did not leave"), "an end that may still change is told as sure: " + words);
+  check(sent("channelpay").length === 1, "sent again by itself");
+  // The next one names the same state, on the same channel, even when
+  // another could send more: at most one of the two can pay.
+  await press("inst-again");
+  check(el("s-pay-amount").value === "5" && el("s-amount").value === "", "the amount is lost, or in the form of the chain: " + el("s-pay-amount").value + " " + el("s-amount").value);
+  links = [channel(), channel({channel_id: id("2"), sendable: 9000000000})];
+  await instTick();
+  await review("13");
+  check(instPay === null && seen(el("s-instant-why").innerHTML).endsWith("The most you can send Karim in one instant payment is 12.00 Q21."), "the screen promises more than the channel held to: " + seen(el("s-instant-why").innerHTML));
+  await review("5");
+  check(instPay.again === true && instPay.cid === id("1") && instPay.state === 7, "another channel, or another state: " + instPay.cid.slice(0, 2) + " " + instPay.state);
+  // The lost request did pay in the end: the second one is refused. The
+  // page does not know which one went through, and says so.
+  links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; past = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}];
+  answers.channelpay = () => { throw new Error("the channel moved since this payment was prepared: nothing was paid"); };
+  await press("inst-send");
+  check(!el("s-pay-result").innerHTML.includes("No funds"), "called unpaid: " + el("s-pay-result").innerHTML);
+  await settle();
+  words = seen(el("s-instant-pay").innerHTML);
+  check(instPay.step === "moved" && words.includes("this page cannot tell whether your payment is part of it") && words.includes("− 5.00"), instPay.step + ": " + words);
+  check(sent("channelpay").length === 2, "requests: " + sent("channelpay").length);
+
+  // The same, seen at the review: nothing new is prepared.
+  await start(lost[0]);
+  onWait = until("unsent");
+  await press("inst-send");
+  await settle(); quiet(); onWait = null;
+  await press("inst-again");
+  links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; past = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}];
+  await review("5");
+  await settle();
+  check(instPay.step === "late" && sent("channelpay").length === 1, "a second payment was prepared: " + instPay.step);
+
+  // Or before anything goes over the chain, however the Send screen was
+  // reached and whoever is paid: a transfer to them would be a second payment,
+  // and the page cannot tell that an address is not theirs.
+  const landed = () => { links = [channel({state: 8, sendable: 100000000, local_balance: 704000000})]; past = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}]; };
+  const seemsLost = async () => {
+    await start(lost[0]);
+    onWait = until("unsent");
+    await press("inst-send");
+    await settle(); quiet(); onWait = null;
+    prepared.length = 0;
+  };
+  addressBook = [{name: "Karim", address: "tq21book", looks_like: null}];
+  const roads = {
+    "from their screen": async () => { await press("inst-again"); await review("50"); await way("pay-chain"); check(el("s-to").value === "tq21book" && el("s-amount").value === "50", "not filled: " + el("s-to").value); await transfer(null, "5"); },
+    "from their screen, the address typed": async () => { addressBook = []; await press("inst-again"); await review("50"); await way("pay-chain"); check(el("s-to").value === "", "an address was made up"); await transfer("tq21typed", "5"); },
+    "from the bar, an address typed": async () => { showSimple("home"); showSimple("send"); await transfer("tq21typed", "5"); },
+    "from the bar, the entry of the address book": async () => { showSimple("home"); showSimple("send"); el("s-to").value = "tq21book"; await fire("s-contacts", "click", button("to", "tq21book")); await transfer(null, "5"); }};
+  for (const road in roads){
+    const book = addressBook;
+    // Not landed: the review says that it still can, and what that means.
+    await seemsLost();
+    await roads[road]();
+    let recap = seen(el("s-recap").innerHTML);
+    check(prepared.length === 1 && sPrepared !== null && recap.includes("An instant payment of 5.00 Q21 to Karim has not left so far, but it still can. If this transfer replaces it, both could go out."), road + ": " + recap);
+    // It lands between the review and "Send now": nothing leaves.
+    landed();
+    await fire("s-send-now", "click");
+    check(sent("sendtoaddress").length === 0 && sPrepared === null && SCREEN === "pay", road + ": sent over a payment that left");
+    await settle();
+    check(instPay.step === "late" && el("s-amount").value === "", road + ": " + instPay.step + ", ready again with " + el("s-amount").value);
+    addressBook = book;
+    // Landed before the review: nothing is prepared.
+    await seemsLost();
+    landed();
+    await roads[road]();
+    check(prepared.length === 0 && SCREEN === "pay", road + ": prepared over a payment that left");
+    await settle();
+    check(instPay.step === "late" && sent("channelpay").length === 1, road + ": " + instPay.step);
+    addressBook = book;
+    // The channels cannot be read: nothing is prepared either.
+    await seemsLost();
+    const list = answers.channellist;
+    showSimple("send");
+    answers.channellist = () => { throw new Error("the wallet does not answer"); };
+    await transfer("tq21typed", "5");
+    check(prepared.length === 0 && seen(el("s-send-result").innerHTML).startsWith("Payment not prepared | "), road + ": prepared without looking");
+    answers.channellist = list;
+  }
+  // The watch sees it land while the transfer is under review: that review is
+  // over, and the note over every page says why.
+  await seemsLost();
+  await roads["from their screen"]();
+  check(sPrepared !== null, "no review");
+  landed();
+  instWatchLost(instLost);
+  await settle();
+  check(instLost === null && sPrepared === null && el("s-confirm").hidden && el("s-amount").value === "" && !el("instant-late").hidden, "the transfer is still ready to leave");
+  el("instant-late").hidden = true;
+  addressBook = [];
+
+  // The channel moved, and nothing says the payment is part of it.
+  await start(lost[0]);
+  onWait = () => { links = [channel({state: 9, sendable: 1100000000})]; past = [{state: 9, time: 1, direction: "sent", amount: {units: 100000000}}]; };
+  await press("inst-send");
+  await settle();
+  const card = seen(el("s-instant-pay").innerHTML);
+  check(instPay.step === "moved" && card.includes("this page cannot tell whether your payment is part of it"), card);
+  check(card.includes("You → Karim") && card.includes("− 1.00"), "the last payments are not shown: " + card);
+  check(sent("channelpay").length === 1, "sent again");
+
+  // The lost request lands after all, on any screen and in both modes: said
+  // over every page, once, with nothing sent.
+  for (const [screen, mode] of [["home", "simple"], ["home", "full"], ["pay", "simple"]]){
+    await start(lost[0]);
+    el("instant-late").hidden = true;
+    onWait = () => { if (instPay !== null && instPay.step === "unsent") onWait = land; };
+    let more = 0;
+    const land = () => {
+      if (++more === 1 && screen === "home"){ showSimple("home"); MODE = mode; }
+      if (more === 3){ links = [channel({state: 8, in_flight: true})]; }
+      if (more === 5){ links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; past = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}]; }
+    };
+    await press("inst-send");
+    await settle();
+    check(more >= 5 && instLost === null && sent("channelpay").length === 1, screen + ": looks " + more);
+    if (screen === "home"){
+      check(!el("instant-late").hidden && el("instant-late-text").textContent === "Your payment of 5.00 Q21 to Karim, which had not left, has now been made. Do not send it again.", mode + ": " + el("instant-late-text").textContent);
+      await fire("instant-late-hide", "click");
+      check(el("instant-late").hidden, "the note stays");
+    } else check(instPay.step === "late" && el("instant-late").hidden, "on the screen itself: " + instPay.step);
+    MODE = "simple"; onWait = null;
+  }
+  // The channel moved otherwise: the request can no longer pass, and what is
+  // known is said, on the screen itself or over the others.
+  for (const screen of ["pay", "home"]){
+    await start(lost[0]);
+    el("instant-late").hidden = true;
+    let more = 0;
+    onWait = () => { if (instPay !== null && instPay.step === "unsent"){
+      if (screen === "home" && ++more === 1) return showSimple("home");
+      links = [channel({state: 8, sendable: 1300000000, local_balance: 1304000000})]; past = [{state: 8, time: 1, direction: "received", amount: {units: 100000000}}]; } };
+    await press("inst-send");
+    await settle();
+    check(instLost === null && instPay.step === "moved", screen + ": " + instPay.step);
+    if (screen === "pay") check(el("instant-late").hidden && !seen(el("s-instant-pay").innerHTML).includes("keeps watching"), "still said to be watched");
+    else check(!el("instant-late").hidden && el("instant-late-title").textContent === "Check before sending again" && el("instant-late-text").textContent.includes("this page cannot tell whether your payment is part of it"), el("instant-late-text").textContent);
+  }
+  el("instant-late").hidden = true; onWait = null;
+
+  // Paid is said of one line, sent, of this amount, with our side lower by
+  // exactly that. The same amount among other payments, or with a balance
+  // that does not follow, is not told as this payment.
+  const five = {state: 8, time: 1, direction: "sent", amount: {units: 500000000}};
+  for (const [what, moved, lines] of [
+    ["another payment of the same amount before it", {state: 9, local_balance: 204000000}, [five, Object.assign({}, five, {state: 9})]],
+    ["a payment from them after it", {state: 9, local_balance: 804000000}, [five, {state: 9, time: 2, direction: "received", amount: {units: 100000000}}]],
+    ["a balance that fell by less", {state: 8, local_balance: 904000000}, [five]],
+    ["a balance that fell by more", {state: 8, local_balance: 604000000}, [five]]]){
+    await start(lost[0]);
+    onWait = () => { links = [channel(Object.assign({sendable: 700000000}, moved))]; past = lines; };
+    await press("inst-send");
+    await settle();
+    const end = seen(el("s-instant-pay").innerHTML);
+    check(instPay.step === "moved" && end.includes("this page cannot tell whether your payment is part of it") && !end.startsWith("Paid"), what + ": " + end);
+  }
+  // Its line is written a moment after the state: waited for.
+  await start(lost[0]);
+  let turns = 0;
+  onWait = () => { links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; if (++turns === 2) past = [five]; };
+  await press("inst-send");
+  await settle();
+  check(instPay.step === "late", "a line written late: " + instPay.step);
+
+  // The end came while another screen was shown: it is there on the way back,
+  // once, and nothing on that other screen moved.
+  await start(lost[0]);
+  await press("inst-send");
+  showSimple("home");
+  addressBook = [];
+  onWait = () => { links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; past = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}]; };
+  scrolled = 0;
+  await settle();
+  check(instPay.step === "late" && scrolled === 0, "the other screen was moved");
+  await choose(id("a"));
+  check(instPay !== null && instPay.step === "late", "the end was never shown");
+  await choose(id("a"));
+  check(instPay === null, "an end already seen stays");
+
+  // The wallet does not answer at all: nothing is claimed.
+  await start(lost[0]);
+  answers.channelinfo = () => { throw new Error("the wallet does not answer"); };
+  looks = 0;
+  onWait = () => { if (++looks === 20){ check(instPay.step === "unknown", "an end was made up: " + instPay.step); instPay = null; } };
+  await press("inst-send");
+  await settle();
+  check(looks === 20 && sent("channelpay").length === 1, "looks " + looks);
+"#,
+        );
+    }
+
+    /// A refusal is believed only once the channel says that nothing moved:
+    /// a browser whose connection drops may send a request again by itself,
+    /// and the refusal it then reads is the one of the second copy.
+    #[test]
+    fn a_refusal_is_checked_against_the_channel() {
+        instant_runs(
+            "instant-refused",
+            r#"
+  // Refused, and the channel did not move: back to the form, amount kept.
+  await choose(id("a"));
+  await review("5");
+  answers.channelpay = () => { throw new Error("peer is not connected"); };
+  await press("inst-send");
+  check(instPay === null && !el("s-pay-form").hidden && el("s-pay-amount").value === "5", "the form is not back");
+  let said = seen(el("s-pay-result").innerHTML);
+  check(said.startsWith("Payment not made | The other side is not reachable right now") && said.includes("No funds have moved."), said);
+  // The words of the full mode for each refusal.
+  for (const m of ["channel not open", "channel is not yet resynchronized with its peer", "insufficient channel balance"]){
+    await review("5");
+    answers.channelpay = () => { throw new Error(m); };
+    await press("inst-send");
+    check(seen(el("s-pay-result").innerHTML).includes(channelProblem(m)), m);
+  }
+  // Refused, and the channel moved: by the same amount paid from another tab
+  // or from the full mode, or by the other person. Never called paid on the
+  // strength of a line of the history, nor said not to have moved anything:
+  // the payments since the review are shown to look at.
+  const others = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}, {state: 8, time: 1, direction: "received", amount: {units: 100000000}}];
+  for (const m of ["the channel moved since this payment was prepared: nothing was paid", "a payment is already in flight", "peer is not connected"]) for (const other of others){
+    links = [channel()]; past = [{state: 6, time: 1, direction: "sent", amount: {units: 900000000}}];
+    instPast = {cid: "", state: null, list: []};
+    await instTick();
+    await review("5");
+    calls.length = 0;
+    answers.channelpay = () => {
+      links = [channel({state: 8, sendable: 700000000})]; past = past.concat(other);
+      throw new Error(m);
+    };
+    await press("inst-send");
+    await settle();
+    const card = seen(el("s-instant-pay").innerHTML);
+    check(instPay.step === "moved" && card.startsWith("Check before sending again | The private channel with Karim changed since your review. This payment was most likely not made"), m + ": " + card);
+    check(!/Paid|received 5\.00 Q21\. No fee/.test(card) && !el("s-pay-result").innerHTML.includes("No funds have moved."), "an end is made up for: " + m + ": " + card);
+    check(card.includes(other.direction === "sent" ? "You → Karim" : "Karim → you") && !card.includes("9.00"), "the payments since the review are not the ones shown: " + card);
+    check(sent("channelpay").length === 1, "sent again");
+    await press("inst-again");
+  }
+"#,
+        );
+    }
+
+    /// The time shown is the one between the call and its answer, cut to the
+    /// tenth, in the reader's decimal mark. No duration is written anywhere
+    /// else in the instant payment.
+    #[test]
+    fn the_duration_shown_is_the_one_measured() {
+        instant_runs(
+            "instant-time",
+            r#"
+  const pay = async ms => {
+    links = [channel()]; past = [];
+    await choose(id("a"));
+    await review("5");
+    answers.channelpay = () => { now += ms; return {status: "settled"}; };
+    now = 1000;
+    await press("inst-send");
+    await settle();
+    return seen(el("s-instant-pay").innerHTML).split(" | ")[0];
+  };
+  check(await pay(834) === "Paid in 0.8 seconds", await pay(834));
+  check(await pay(899.9) === "Paid in 0.8 seconds", "rounded up: " + await pay(899.9));
+  check(await pay(40) === "Paid in less than 0.1 second", await pay(40));
+  check(await pay(12345) === "Paid in 12.3 seconds", await pay(12345));
+  LANG = "fr";
+  check(await pay(834) === "Payé en 0,8 seconde", await pay(834));
+  check(await pay(2312) === "Payé en 2,3 secondes", await pay(2312));
+  check(await pay(40) === "Payé en moins de 0,1 seconde", await pay(40));
+"#,
+        );
+        // The start is taken right before the call, the end right after it.
+        let send = js_function("async function instSend(){");
+        assert!(send.contains(
+            "const start = performance.now();\n  try{\n    r = await call(\"channelpay\", params);\n    ms = performance.now() - start;"
+        ));
+        assert_eq!(send.matches("call(\"channelpay\"").count(), 1);
+        assert_eq!(
+            instant_script().matches("\"channelpay\"").count(),
+            1,
+            "a second way to pay"
+        );
+        // No duration written by hand in what the screen says.
+        for literal in [
+            "1 second.",
+            "in 1 second",
+            "one second",
+            "12 min",
+            "24 h",
+            "48 h",
+        ] {
+            assert!(
+                !instant_script()
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .any(|l| l.contains(literal)),
+                "a duration this page did not measure: {literal}"
+            );
+        }
+    }
+
+    /// The identity address of a contact receives no payment: funds sent to
+    /// it would sit where the balance does not count them. A person offline
+    /// is paid at the address of the address book, or at one typed.
+    #[test]
+    fn the_identity_address_is_never_a_payment_address() {
+        // Read in one place: to recognize a contact whose identity address is
+        // typed in the search of a person to add. Nothing else sees it.
+        assert_eq!(
+            instant_script().matches("owner_address").count(),
+            1,
+            "the instant payment reads the identity address"
+        );
+        assert!(js_function("async function instFind(){")
+            .contains("|| String(c.owner) === key || bookKey(c.owner_address) === key);"));
+        instant_runs(
+            "instant-ordinary",
+            r#"
+  people = [contact({connected: false})];
+  await choose(id("a"));
+  const why = () => seen(el("s-instant-why").innerHTML), note = () => seen(el("s-chain-note").innerHTML);
+  check(!el("s-instant-why").hidden && el("s-instant-banner").hidden && el("s-pay-review").hidden && el("s-pay-review").disabled, "Review is offered to someone offline");
+  check(why() === "Not possible right now | Karim is offline: an instant payment needs their wallet open.", why());
+  check(ways() === "Send over the chain, with a fee | Get my Q21 back", ways());
+  await review("5");
+  check(prepared.length === 0 && calls.every(c => !["preparesend", "sendtoaddress", "channelpay"].includes(c[0])), "something was prepared");
+  check(SCREEN === "pay" && ways() === "Send 5.00 over the chain, with a fee | Get my Q21 back", "the screen changed by itself: " + SCREEN + ", " + ways());
+
+  // Pressed: the Send screen, with the amount, and it asks for the address.
+  await way("pay-chain");
+  check(SCREEN === "send" && el("s-amount").value === "5" && el("s-to").value === "" && prepared.length === 0, "not on to Send with the amount");
+  check(note() === "To pay Karim over the chain, enter their address.", note());
+  await transfer(null, null);
+  check(prepared.length === 0 && seen(el("s-send-result").innerHTML).includes("No recipient address."), seen(el("s-send-result").innerHTML));
+
+  // One entry of the address book has the same name: its address, and the
+  // sentence that says only a name links them, under the field and again in
+  // the review.
+  const says = "Address saved under “karim” in your address book: check it is the right person.";
+  addressBook = [{name: "karim", address: "tq21bookkarim", looks_like: null}];
+  await instTick();
+  check(el("s-to").value === "tq21bookkarim" && note() === says, el("s-to").value + " " + note());
+  await transfer(null, null);
+  check(prepared.length === 1 && prepared[0][0] === "tq21bookkarim" && prepared[0][1] === 500000000n, JSON.stringify(prepared.map(String)));
+  check(seen(el("s-recap").innerHTML).includes(says), "the review does not say where the address comes from: " + seen(el("s-recap").innerHTML));
+  // The entry goes: so does the address this page had written.
+  simpleSendReset();
+  addressBook = [];
+  await instTick();
+  check(el("s-to").value === "" && !note().includes("Address saved"), "an address nobody vouches for: " + note());
+  // Send left: what this page wrote for them goes too.
+  addressBook = [{name: "karim", address: "tq21bookkarim", looks_like: null}];
+  await instTick();
+  showSimple("home"); showSimple("send");
+  await instTick();
+  check(el("s-to").value === "" && el("s-amount").value === "" && el("s-chain-note").hidden, "Send keeps someone chosen: " + el("s-to").value + " " + note());
+
+  const toChain = async book => { addressBook = book; await choose(id("a")); await way("pay-chain"); };
+  // Two entries of that name: neither is guessed.
+  await toChain([{name: "Karim", address: "tq21one", looks_like: null}, {name: "karim ", address: "tq21two", looks_like: null}]);
+  check(el("s-to").value === "", "one of two was picked: " + el("s-to").value);
+  // An entry the address book warns about keeps its place and its warning,
+  // and its address is not written for the holder.
+  await toChain([{name: "Karim", address: "tq21twin", looks_like: "Karím"}]);
+  check(el("s-to").value === "" && el("s-contacts").innerHTML.includes("⚠ Karim"), "a warning is lost: " + seen(el("s-contacts").innerHTML));
+  // The name went to someone else: nothing is written from it.
+  people = [contact({connected: false, name: null, name_moved: true})];
+  await toChain([{name: "Karim", address: "tq21one", looks_like: null}]);
+  check(el("s-to").value === "", "an address is written from a name that moved: " + el("s-to").value);
+  people = [contact({connected: false})];
+  await toChain([{name: "Karim", address: "tq21one", looks_like: null}]);
+  check(el("s-to").value === "tq21one" && (el("s-contacts").innerHTML.match(/<button/g) || []).length === 1, "two entries for one person");
+  check(seen(el("s-contacts").innerHTML) === "K | Karim | saved address" && el("s-to-label").textContent === "Or an address", seen(el("s-contacts").innerHTML));
+
+  // An address typed is for its holder: the entry no longer counts, and a
+  // person coming back online never takes its place.
+  await transfer("tq21stranger", "5");
+  prepared.length = 0; simpleSendReset();
+  people = [contact()];
+  await instTick();
+  check(el("s-to").value === "tq21stranger" && note() === "", "the person takes the place of the address: " + el("s-to").value + " " + note());
+  await transfer(null, null);
+  check(prepared.length === 1 && prepared[0][0] === "tq21stranger" && instPay === null, "the typed address is not the one paid");
+  check(!seen(el("s-recap").innerHTML).includes("Address saved"), "said of an address typed by hand");
+  // The field emptied by hand is not filled again.
+  simpleSendReset();
+  el("s-to").value = ""; await fire("s-to", "input");
+  await instTick();
+  check(el("s-to").value === "", "filled over the hand of the holder");
+
+  // A payment settling: no way is taken, and it says to wait.
+  links = [channel({in_flight: true})];
+  await choose(id("a"));
+  prepared.length = 0;
+  check(seen(el("s-instant-banner").innerHTML).endsWith("A payment with Karim is finishing. Try again in a few seconds."), seen(el("s-instant-banner").innerHTML));
+  check(el("s-pay-review").disabled && ways() === "", "Review is offered, or another way: " + ways());
+  await review("5");
+  check(prepared.length === 0 && instPay === null && SCREEN === "pay", "the way changed by itself");
+  // Signed, and the other person gone: said, and no other way to pay them is
+  // offered nor taken. It would be a second payment.
+  people = [contact({connected: false})];
+  await instTick();
+  check(why() === "Payment on its way | A payment to Karim is on its way: it completes by itself once they are back. | Do not send it again.", why());
+  check(ways() === "", "another way to pay is offered: " + ways());
+  await way("pay-chain");
+  check(SCREEN === "pay" && el("s-amount").value !== "5", "over the chain all the same");
+"#,
+        );
+    }
+
+    /// The line that asks to open the wallet regularly is worked out from the
+    /// channel's own delay, by the node's block interval: half of it, so that
+    /// time is left to answer.
+    #[test]
+    fn the_periodic_opening_sentence_comes_from_the_channel_delay() {
+        assert!(js_function("function instWatch(").contains("instSpan(Math.floor(least / 2))"));
+        instant_runs(
+            "instant-watch",
+            r#"
+  await instTick();
+  const line = d => seen(instWatch(d)).split(" | ")[0];
+  check(line([1440]) === "While this is on, do not leave your wallet closed for more than 24 h.", line([1440]));
+  check(line([1440, 720]) === "While this is on, do not leave your wallet closed for more than 12 h.", "not the shortest: " + line([1440, 720]));
+  check(line([12]) === "While this is on, do not leave your wallet closed for more than 12 min.", line([12]));
+  instInfo = {target_interval_seconds: 60};
+  check(line([1440]) === "While this is on, do not leave your wallet closed for more than 12 h.", "the block interval is not the node's: " + line([1440]));
+  check(instWatch([null]) === "", "a delay was made up");
+  instInfo = {target_interval_seconds: 120}; LANG = "fr";
+  check(line([1440]) === "Tant que c'est activé, ne laissez pas votre portefeuille fermé plus de 24 h.", line([1440]));
+  check(line([2880]) === "Tant que c'est activé, ne laissez pas votre portefeuille fermé plus de 2 jours.", line([2880]));
+  check(line([90]) === "Tant que c'est activé, ne laissez pas votre portefeuille fermé plus de 1,5 h.", line([90]));
+"#,
+        );
+    }
+
+    /// The six words of the simple mode come with every word of caution of
+    /// the full mode, taken here from its own source, and with its tick,
+    /// asked of the person who started the verification too. Words that
+    /// differ stop there: no amount, no opening.
+    #[test]
+    fn the_simple_verification_keeps_every_safety_text() {
+        let full = js_function("function verifyCard(v){");
+        let simple = js_function("function instVerifyCard(v, name){").to_string()
+            + js_function("async function instAnswer(b){");
+        for text in [
+            "Both screens must show the same words, in the same order, in the same language. Read them to each other by phone or face to face.",
+            "Take turns: each of you must hear words you did not read yourself.",
+            "Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.",
+            "I know this person, and we are face to face or on a call to or from a number I already had",
+            "The words did not match",
+            "Do not pay this peer: someone may stand between the two of you. No other verification is accepted on this connection until it reconnects.",
+            "You did not start this verification",
+            "The words match",
+            "The words differ",
+        ] {
+            assert!(full.contains(text), "the full mode no longer says: {text}");
+            assert!(simple.contains(text), "the simple mode does not say: {text}");
+        }
+        // Said by the full mode's panel, before the words are drawn.
+        let never = "Never compare them by a message sent from this computer.";
+        assert!(js_function("function panelContactBody(c){").contains(never));
+        assert!(simple.contains(never));
+        assert!(script().contains("Tick the box first, or choose Later."));
+        assert!(simple.contains("Tick the box first, or choose Later."));
+        // The box over every page leaves out the verification of this screen,
+        // and no other.
+        assert!(js_function("function paintVerifications(list){")
+            .contains("!verifyHidden.has(verifyId(v)) && !instVerifies(v)"));
+        instant_runs(
+            "instant-words",
+            r#"
+  people = [contact({owner: id("d"), label: "Sophie", name: "sophie", verified: false, connection: 7, node_id: id("4")})];
+  links = [];
+  let words = {connection: 7, owner: id("d"), label: "Sophie", status: "ready", initiator: true, words: ["moon", "cactus", "orbit", "snow", "piano", "tiger"], lang: "en"};
+  answers.verifications = () => sent("contactverify").length ? [words, Object.assign({}, words, {connection: 9, owner: id("e")})] : [];
+  answers.contactverify = () => ({status: "started", connection: 7});
+  answers.contactconfirm = p => { if (p.matched) people[0].verified = true; else words = Object.assign({}, words, {status: "failed", words: null}); return {}; };
+  await instTick();
+  instAddOpen("home", "");
+  check(el("s-add-found").innerHTML.includes("Sophie"), "a contact without a channel is not offered");
+  await add("add-pick", id("d"));
+  await settle();
+  check(sent("contactverify").length === 1 && sent("contactverify")[0][1] === '{"owner":"' + id("d") + '","words":6}', JSON.stringify(sent("contactverify")));
+  const card = seen(el("s-add-check").innerHTML);
+  check(card.startsWith("Compare these 6 words with Sophie") && card.includes("moon | cactus | orbit | snow | piano | tiger"), card);
+  // The person who started it reads the warning and ticks too.
+  check(card.includes("a voice can be imitated") && card.includes("I know this person"), "no word of caution for the one who starts: " + card);
+  check(instVerifies(words) && !instVerifies(Object.assign({}, words, {owner: id("e")})), "the box over every page hides another person's words");
+
+  const yes = {"verify-yes": "7", "verify-id": "7:ready:moon cactus orbit snow piano tiger", "verify-owner": id("d"), "verify-wlang": "en"};
+  await add("verify-yes", yes);
+  check(sent("contactconfirm").length === 0 && instAdd.step === 2, "matched without the tick");
+  check(seen(el("s-add-note").innerHTML).includes("Tick the box first"), seen(el("s-add-note").innerHTML));
+  // The words differ: always one click, and the way stops there.
+  await add("verify-no", {"verify-no": "7", "verify-id": yes["verify-id"], "verify-owner": id("d"), "verify-wlang": "en"});
+  await settle();
+  check(sent("contactconfirm").length === 1 && sent("contactconfirm")[0][1].includes('"matched":false'), "the words differ: " + JSON.stringify(sent("contactconfirm")));
+  check(instAdd.step === 2 && seen(el("s-add-check").innerHTML).startsWith("The words did not match | Do not pay this peer"), seen(el("s-add-check").innerHTML));
+  check(sent("channelopen").length === 0 && !el("s-add-check").innerHTML.includes("data-verify-yes"), "the way goes on after words that differ");
+
+  // Again, on a new connection: the tick, then the answer with the words
+  // and the identity that were on screen.
+  words = Object.assign({}, words, {status: "ready", words: ["moon", "cactus", "orbit", "snow", "piano", "tiger"]});
+  calls.length = 0;
+  instAddOpen("home", "");
+  await add("add-pick", id("d"));
+  await settle();
+  el("s-add-ack").checked = true;
+  await add("verify-yes", yes);
+  await settle();
+  check(sent("contactconfirm")[0][1] === '{"connection":7,"matched":true,"seen":"7:ready:moon cactus orbit snow piano tiger","owner":"' + id("d") + '","lang":"en"}', sent("contactconfirm")[0][1]);
+  check(instAdd.step === 3, "not on to the amount: " + instAdd.step);
+
+  // Compared once is enough, and words the other side started are not
+  // drawn again under its eyes.
+  calls.length = 0;
+  instAddOpen("home", "");
+  await add("add-pick", id("d"));
+  await settle();
+  check(instAdd.step === 3 && sent("contactverify").length === 0, "asked again for a verified contact");
+  people[0].verified = false; calls.length = 0;
+  answers.verifications = () => [words];
+  instAddOpen("home", "");
+  await add("add-pick", id("d"));
+  await settle();
+  check(sent("contactverify").length === 0 && el("s-add-check").innerHTML.includes("tiger"), "the words of the other side are drawn again");
+"#,
+        );
+    }
+
+    /// What an opening costs is what the node says: its fee, the most it
+    /// could be, what is kept to close alone, when it is ready and what the
+    /// balance becomes. The request carries that ceiling, and the amount
+    /// chosen plus the reserve. A fee that changed is shown before anything
+    /// leaves, and nothing is opened with a person who was not verified.
+    #[test]
+    fn the_opening_shows_the_node_s_fee_and_caps_it() {
+        instant_runs(
+            "instant-opening",
+            r#"
+  const sophie = o => contact(Object.assign({owner: id("d"), label: "Sophie", name: "sophie", connection: 7, node_id: id("4")}, o || {}));
+  people = [sophie()]; links = [];
+  await instTick();
+  instAddOpen("send", "");
+  await add("add-pick", id("d"));
+  await settle();
+  check(instAdd.step === 3 && instAdd.preset === "20", "step " + instAdd.step + ", amount " + instAdd.preset);
+  let rows = seen(el("s-add-rows").innerHTML);
+  for (const r of ["Set aside with Sophie | 20.00 Q21", "Kept to close it alone, comes back to you | 0.07 Q21", "Opening fee | 0.00012345 Q21",
+                   "Most it could be, if a tiny leftover can't be returned | 0.00022345 Q21", "Closing fee, when you turn it off | 0.00005432 Q21", "Ready after | about 12 min",
+                   "Your balance | 1,000.00 → 979.92987655 Q21"]) check(rows.includes(r), r + " is not in: " + rows);
+  // What being online means, in the node's delay: half of it closed at most,
+  // the whole of it to get everything back alone.
+  check(rows.includes("Sophie's wallet must be open and connected now, and each time you pay them."), rows);
+  check(rows.includes("do not leave your wallet closed for more than 24 h.") && rows.includes("If Sophie cannot be reached, getting this amount back takes about 2 days."), rows);
+
+  // An amount above the balance is not offered, nor one below the least.
+  await add("add-amount", "other");
+  for (const [typed, says] of [["999.95", "You can set aside up to 999.92987655 Q21."], ["0.1", "The least you can set aside is 0.13 Q21."], ["", "You can set aside up to"]]){
+    el("s-add-other").value = typed;
+    await fire("s-add-other", "input");
+    check(seen(el("s-add-rows").innerHTML).startsWith(says) && !el("s-add-rows").innerHTML.includes("data-add-open"), typed + ": " + seen(el("s-add-rows").innerHTML));
+  }
+  el("s-add-other").value = "33.5";
+  await fire("s-add-other", "input");
+  check(seen(el("s-add-rows").innerHTML).includes("33.50 Q21"), seen(el("s-add-rows").innerHTML));
+  await add("add-amount", "20");
+
+  // The fee rose since: shown again, nothing asked of the node.
+  terms.open_fee = {units: 23456}; terms.open_fee_at_most = {units: 33456};
+  await add("add-open");
+  await settle();
+  check(sent("channelopen").length === 0 && instAdd.step === 3, "opened with a fee that was not shown");
+  check(seen(el("s-add-note").innerHTML).includes("Check the new figures."), "a new fee is not announced");
+  check(seen(el("s-add-rows").innerHTML).includes("Opening fee | 0.00023456 Q21"), seen(el("s-add-rows").innerHTML));
+  // Not verified any more, or gone: nothing asked either.
+  people = [sophie({verified: false})];
+  await add("add-open");
+  await settle();
+  check(sent("channelopen").length === 0, "opened with a person who was not verified");
+  people = [sophie({connected: false})];
+  await add("add-open");
+  await settle();
+  check(sent("channelopen").length === 0 && seen(el("s-add-note").innerHTML).includes("No funds have moved."), seen(el("s-add-note").innerHTML));
+  // What is typed once "Turn on" was pressed changes nothing: the amount
+  // asked for is the one on screen, and the field waits.
+  people = [sophie()];
+  const list = answers.channellist;
+  await add("add-amount", "other");
+  el("s-add-other").value = "20";
+  await fire("s-add-other", "input");
+  let open = null, shown = "";
+  answers.channellist = async () => { if (open === null){
+    open = !el("s-add-other").disabled || /data-add-amount="10" aria-pressed="false">/.test(el("s-add-picks").innerHTML);
+    await add("add-amount", "50"); el("s-add-other").value = "700"; await fire("s-add-other", "input");
+    shown = seen(el("s-add-rows").innerHTML);
+  } return list(); };
+  answers.channelopen = () => { links = [channel({channel_id: id("e"), peer_owner: id("d"), phase: "funded", funding_height: 99, capacity: 2007000000, close_reserve: 7000000})]; return {status: "opening"}; };
+  await add("add-open");
+  await add("add-open");
+  await settle();
+  check(sent("channelopen").length === 1, "asked " + sent("channelopen").length + " times");
+  answers.channellist = list;
+  check(open === false, "the amount can still be changed");
+  check(shown.includes("Set aside with Sophie | 20.00 Q21"), "another amount is shown than the one asked for: " + shown);
+  check(sent("channelopen")[0][1] === '{"peer":"' + id("4") + '","capacity":2007000000,"max_fee":33456}', sent("channelopen")[0][1]);
+  await instTick();
+  const way = seen(el("s-add-way").innerHTML);
+  check(instAdd.step === 4 && way.includes("On its way with Sophie") && way.includes("The network is confirming the 20.00 Q21 you set aside. Instant payment will be ready in about 8 min.") && way.includes("2 of 6 blocks"), way);
+  links[0].phase = "open";
+  await instTick();
+  check(seen(el("s-add-way").innerHTML).includes("Instant payment is on with Sophie"), seen(el("s-add-way").innerHTML));
+
+  // A refusal of the node: said, and nothing opened.
+  links = [];
+  await instTick();
+  instAddOpen("home", "");
+  await add("add-pick", id("d"));
+  await settle();
+  answers.channelopen = () => { throw new Error("too many channels with this peer"); };
+  await add("add-open");
+  await settle();
+  check(instAdd.step === 3 && seen(el("s-add-note").innerHTML).startsWith("Channel not opened | ") && seen(el("s-add-note").innerHTML).includes("No funds have moved."), seen(el("s-add-note").innerHTML));
+"#,
+        );
+        // No figure of an opening is written in the page.
+        for literal in ["0.0005", "50000", "0.00059999", "1440", "720"] {
+            assert!(
+                !instant_script().contains(literal),
+                "a figure of an opening is written by hand: {literal}"
+            );
+        }
+    }
+
+    /// An opening whose answer was lost is not asked twice: the list of
+    /// channels says whether it is there, and past the time an answer is taken
+    /// the holder is told to look before trying again.
+    #[test]
+    fn an_opening_without_answer_is_not_sent_twice() {
+        instant_runs(
+            "instant-opening-lost",
+            r#"
+  const start = async () => {
+    people = [contact({owner: id("d"), label: "Sophie", connection: 7, node_id: id("4")})]; links = []; instAsked.clear();
+    await instTick();
+    instAddOpen("home", "");
+    await add("add-pick", id("d"));
+    await settle();
+    calls.length = 0;
+  };
+  // It was made: found in the list, among those that were not there before.
+  await start();
+  answers.channelopen = () => { throw new Error("the wallet does not answer"); };
+  await add("add-open");
+  await settle();
+  let way = seen(el("s-add-way").innerHTML);
+  check(instAdd.step === 4 && way.startsWith("Result not known yet | The wallet did not answer.") && way.includes("do not start again"), way);
+  check(!way.includes("No funds have moved"), "an end is claimed: " + way);
+  links = [channel({channel_id: id("e"), peer_owner: id("d"), phase: "funded", funding_height: null})];
+  await instTick();
+  check(seen(el("s-add-way").innerHTML).startsWith("S | On its way with Sophie"), seen(el("s-add-way").innerHTML));
+  check(sent("channelopen").length === 1, "asked " + sent("channelopen").length + " times");
+
+  // It was not: said after the wait, and still nothing asked again.
+  await start();
+  await add("add-open");
+  await settle();
+  instAsked.get(id("d")).at -= 181000;
+  await instTick();
+  way = seen(el("s-add-way").innerHTML);
+  check(way.includes("Nothing shows as opened | The wallet did not answer, and nothing shows as opened.") && way.includes("before trying again") && !way.includes("Sophie's wallet"), "the other wallet is blamed: " + way);
+  check(sent("channelopen").length === 1, "asked " + sent("channelopen").length + " times");
+  // Asked, and the other wallet is the one that says nothing.
+  await start();
+  answers.channelopen = () => ({status: "opening"});
+  await add("add-open");
+  await settle();
+  instAsked.get(id("d")).at -= 181000;
+  await instTick();
+  way = seen(el("s-add-way").innerHTML);
+  check(way.includes("Nothing shows as opened | Sophie's wallet did not answer in time."), way);
+"#,
+        );
+        assert_eq!(
+            instant_script().matches("call(\"channelopen\"").count(),
+            1,
+            "a second way to open"
+        );
+    }
+
+    /// The full mode's own payment names the state it reviewed too: the same
+    /// payment sent again after a lost answer is refused, and that is told as
+    /// a channel that moved, never as funds that did not. Its close reads the
+    /// answer: an opening given up put nothing on the chain.
+    #[test]
+    fn the_full_mode_names_the_state_and_reads_the_answer_of_a_close() {
+        let mut scenario = String::new();
+        for head in [
+            "async function reviewPayment(form){",
+            "async function confirmChannel(button){",
+        ] {
+            scenario.push_str(js_function(head));
+            scenario.push('\n');
+        }
+        scenario.push_str(
+            r#"
+  let preparedChannel = null, channelBusy = false, action = "", note = "";
+  const channelAction = m => { action = m; }, channelNote = m => { note = m; }, loadChannels = () => {};
+  const forceOffer = () => "", maxFeeField = () => "", channelPeerVerified = () => true;
+  const contactOfChannel = ch => people.find(c => c.owner === ch.peer_owner) || null;
+  const channelPeerHtml = () => "";
+  const form = {dataset: {channel: id("1")}};
+  el("channel-pay-form").dataset.channel = id("1");
+  const pay = async () => { el("channel-pay-field").value = "5"; await reviewPayment(form); await confirmChannel(makeEl("button")); };
+
+  // The state shown at the review goes with the payment, as digits.
+  answers.channelpay = () => ({status: "settled"});
+  await pay();
+  check(sent("channelpay")[0][1] === '{"channel_id":"' + id("1") + '","amount":500000000,"expect_state":7}', sent("channelpay")[0][1]);
+  check(seen(note).startsWith("✓ Payment settled"), seen(note));
+  // Moved since: told as such, by the name of the person, then by the id of
+  // the channel for someone who is no contact. No word on funds unmoved.
+  answers.channelpay = () => { throw new Error("the channel moved since this payment was prepared: nothing was paid"); };
+  for (const who of ["Karim", "11111111…"]){
+    await pay();
+    check(seen(note).startsWith("Check before sending again | The private channel with " + who + " changed since your review.") && !note.includes("No funds have moved"), seen(note));
+    people = [];
+  }
+  LANG = "fr";
+  check(seen(note).startsWith("Vérifiez avant d'envoyer de nouveau | Le canal privé avec 11111111… a changé"), seen(note));
+  LANG = "en";
+  // No answer: not a refusal. The channel is read, and tells; meanwhile no
+  // transfer to them is prepared in the simple mode.
+  const alone = links;
+  people = [contact()];
+  answers.channelpay = () => { throw new Error("the wallet does not answer"); };
+  await pay();
+  check(seen(note).startsWith("Result not known yet | The wallet did not answer.") && !note.includes("No funds have moved"), "a lost payment is told as refused: " + seen(note));
+  check(instPay !== null && instPay.step === "unknown" && instPay.owner === id("a"), "nobody follows it");
+  setMode("simple"); showSimple("send");
+  await transfer("tq21karim", "5");
+  check(prepared.length === 0 && SCREEN === "pay", "the simple mode prepares a second payment");
+  setMode("full"); fullNote = "";
+  onWait = () => { links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; past = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}]; };
+  await settle(); onWait = null;
+  check(instPay.step === "late" && seen(fullNote) === "Paid | Karim received 5.00 Q21. No fee.", "its end is not told where it was asked: " + seen(fullNote));
+  links = alone; past = []; instPay = null;
+  // Any other refusal, as before.
+  answers.channelpay = () => { throw new Error("peer is not connected"); };
+  await pay();
+  check(seen(note).startsWith("Payment not made | ") && note.includes("No funds have moved."), seen(note));
+
+  // A forced close: on the chain, or an opening given up.
+  const close = async status => { preparedChannel = {kind: "force", cid: id("1")}; answers.channelclose = () => ({status: status}); await confirmChannel(makeEl("button")); return seen(note); };
+  check((await close("force_closing")).includes("Your node has put the latest state on the chain."), seen(note));
+  check((await close("given_up")) === "The opening was given up. Nothing had left your wallet.", "told as put on the chain: " + seen(note));
+"#,
+        );
+        instant_runs("instant-full", &scenario);
+    }
+
+    /// An opening the other wallet has not answered is not told as coins the
+    /// network is confirming, and is not asked twice: a second request before
+    /// the answer to the first left a channel that could never open. One
+    /// that stays without an answer stops being waited for, and is given up
+    /// before another is asked for, so that two are never funded.
+    #[test]
+    fn an_opening_not_answered_is_waited_for_and_never_asked_twice() {
+        // The node takes no answer to an opening after this: the page waits
+        // longer, so that no answer can come to a request it forgot.
+        assert!(include_str!("channel/manager.rs").contains(
+            "pub const PENDING_OPEN_TTL: std::time::Duration = std::time::Duration::from_secs(120);"
+        ));
+        assert!(instant_script().contains("const INST_OPEN_FOR_MS = 180000;"));
+        assert!(include_str!("rpc.rs")
+            .contains("not an opening still waiting for the peer: nothing was given up"));
+        instant_runs(
+            "instant-asked",
+            r#"
+  const S = id("d");
+  const home = () => seen(el("s-instant-people").innerHTML), way = () => seen(el("s-add-way").innerHTML);
+  const ours = o => channel(Object.assign({channel_id: id("e"), peer_owner: S, phase: "opening", funding_txid: null, funding_height: null, capacity: 2007000000, close_reserve: 7000000, sendable: 0}, o || {}));
+  const turnOn = async () => { instAddOpen("home"); await add("add-pick", S); await settle(); if (instAdd.step === 3){ await add("add-open"); await settle(); } };
+  people = [contact({owner: S, label: "Sophie", name: "sophie", connection: 7, node_id: id("4")})]; links = [];
+  answers.channelopen = () => ({status: "opening"});
+  await instTick();
+  check(!home().includes("Sophie"), "a face without an opening");
+  await turnOn();
+  // Asked, and nothing heard: said so, on the card and on Home.
+  check(sent("channelopen").length === 1 && way().startsWith("Waiting for Sophie's wallet | Sophie's wallet has not answered yet. No Q21 has left your wallet."), way());
+  showSimple("home");
+  await instTick();
+  check(home().includes("Sophie | waiting for them") && !el("s-instant-people").innerHTML.includes('i-person on"'), home());
+  check(el("s-instant-count").textContent === "", "counted among the people linked: " + el("s-instant-count").textContent);
+  // Added again meanwhile: led to the same wait, and nothing is asked.
+  await turnOn();
+  check(instAdd.step === 4 && sent("channelopen").length === 1 && way().startsWith("Waiting for"), "asked " + sent("channelopen").length + " times, " + way());
+  // Their wallet began to answer: a channel is listed, and no coin has left.
+  links = [ours()];
+  await instTick();
+  check(!/confirming|set aside|blocks/.test(way()) && way().startsWith("Waiting for"), "told as confirming: " + way());
+  showSimple("home");
+  await instTick();
+  check(home().includes("waiting for them") && !home().includes("blocks"), "told as progress: " + home());
+  // From Home, to the same card.
+  await fire("s-instant-people", "click", button("inst", S));
+  check(SCREEN === "add" && instAdd.step === 4 && way().startsWith("Waiting for"), "Home leads elsewhere: " + way());
+  // Signed by both: the coins leave, and the blocks count.
+  links = [ours({phase: "funded", funding_txid: id("7"), funding_height: 99})];
+  await instTick();
+  check(way().includes("The network is confirming the 20.00 Q21 you set aside.") && way().includes("2 of 6 blocks"), way());
+  showSimple("home");
+  await instTick();
+  check(home().includes("opening · 2 of 6 blocks"), home());
+
+  // Never answered: past the wait, no face, no progress, and the person can
+  // be added again. The first opening is given up before the second is asked.
+  const past3 = () => { for (const a of instAsked.values()) a.at -= 181000; for (const [k, v] of instUnheard) instUnheard.set(k, v - 181000); };
+  links = [ours()];
+  await instTick();
+  past3();
+  await instTick();
+  check(!home().includes("Sophie"), "still waited for: " + home());
+  answers.channelclose = p => { links = links.filter(c => c.channel_id !== p.channel_id); return {status: "given_up"}; };
+  calls.length = 0;
+  await turnOn();
+  check(sent("channelclose").length === 1 && sent("channelclose")[0][1] === '{"channel_id":"' + id("e") + '","force":true,"unfunded_only":true}', JSON.stringify(sent("channelclose")));
+  const order = calls.map(c => c[0]).filter(m => m === "channelclose" || m === "channelopen").join(" ");
+  check(order === "channelclose channelopen" && instAdd.step === 4, order + ", step " + instAdd.step);
+  // Its answer came after all, just before: its coins have left, nothing is
+  // given up, and it is the one that is followed.
+  links = [ours()]; instAsked.clear(); instUnheard.clear();
+  showSimple("home");
+  await instTick();
+  past3();
+  await instTick();
+  answers.channelclose = () => { links = [ours({phase: "funded", funding_txid: id("7"), funding_height: 100})]; throw new Error("not an opening still waiting for the peer: nothing was given up"); };
+  calls.length = 0;
+  await turnOn();
+  check(sent("channelopen").length === 0 && instAdd.step === 4 && way().includes("The network is confirming"), "a second amount is set aside: " + way());
+
+  // Not given up, for another reason: no second one is asked for.
+  links = [ours()]; instAsked.clear(); instUnheard.clear();
+  showSimple("home");
+  await instTick();
+  past3();
+  await instTick();
+  answers.channelclose = () => { throw new Error("the wallet does not answer"); };
+  calls.length = 0;
+  await turnOn();
+  check(sent("channelopen").length === 0 && seen(el("s-add-note").innerHTML).startsWith("Channel not opened"), "asked over an opening still there: " + seen(el("s-add-note").innerHTML));
+
+  // Refused by the node: nobody is waited for.
+  links = []; instAsked.clear(); instUnheard.clear();
+  showSimple("home");
+  await instTick();
+  answers.channelopen = () => { throw new Error("too many channels with this peer"); };
+  await turnOn();
+  check(instAdd.step === 3 && !instWaited(S), "waited for after a refusal");
+
+  // Opened by the other side: the same blocks, their coins, nothing to do.
+  const theirs = o => ours(Object.assign({we_funded: false, funding_txid: id("7"), close_reserve: 0, remote_sendable: 7900000001}, o || {}));
+  links = [theirs()];
+  showSimple("home");
+  await instTick();
+  check(home().includes("Sophie | opening |"), home());
+  await fire("s-instant-people", "click", button("inst", S));
+  const bars = () => (el("s-add-way").innerHTML.match(/<i class="(on)?"><\/i>/g) || []).map(b => b.includes("on") ? "1" : "0").join("");
+  check(way() === "S | Sophie is opening a channel with you | Sophie set aside 79.00000001 Q21 to pay you instantly. The network is confirming it: ready in about 12 min. | waiting for the first block | You have nothing to pay and nothing to do: just keep this wallet open. Once Sophie has paid you, you can send some back. | Back to home", way());
+  check(bars() === "000000", bars());
+  links = [theirs({funding_height: 98})];
+  await instTick();
+  check(way().includes("ready in about 6 min.") && way().includes("| 3 of 6 blocks |") && bars() === "111000", way() + " " + bars());
+  check(!way().includes("you set aside"), way());
+  showSimple("home");
+  await instTick();
+  check(home().includes("Sophie | opening · 3 of 6 blocks"), home());
+  // Ready: they can pay, and there is nothing to send yet.
+  await fire("s-instant-people", "click", button("inst", S));
+  links = [theirs({phase: "open", funding_height: 94})];
+  await instTick();
+  check(way() === "S | Instant payment is on with Sophie | Sophie can now pay you right away, with no fee. What you receive, you can send back the same way. | Back to home", way());
+"#,
+        );
+    }
+
+    /// The screen of a person says what the channel can carry, to the unit,
+    /// and what else can be done is a press, never a change made by itself. The
+    /// side that was opened to and has received nothing is told so, not
+    /// offered "up to 0.00".
+    #[test]
+    fn the_screen_of_a_person_says_what_the_channel_can_carry() {
+        instant_runs(
+            "instant-pay-screen",
+            r#"
+  const banner = () => seen(el("s-instant-banner").innerHTML), why = () => seen(el("s-instant-why").innerHTML);
+  const type = async t => { el("s-pay-amount").value = t; await fire("s-pay-amount", "input"); };
+  // A figure under the hundredth is there: it is not cut to nothing, and what
+  // the button fills is all of it.
+  links = [channel({sendable: 950000})];
+  await choose(id("a"));
+  check(banner().startsWith("Up to 0.0095 Q21"), banner());
+  links = [channel({sendable: 123456789012})];
+  await instTick();
+  check(banner().startsWith("Up to 1,234.56789012 Q21"), banner());
+  await type("1234.56789013");
+  check(why().includes("is 1,234.56789012 Q21.") && ways() === "Use 1,234.56789012 | Add Q21 | Send 1,234.56789013 over the chain, with a fee", ways());
+  check(el("s-pay-review").disabled, "Review above the channel");
+  await way("pay-use");
+  check(el("s-pay-amount").value === "1234.56789012" && el("s-pay-review").disabled === false && el("s-instant-why").hidden, "not all of it: " + el("s-pay-amount").value);
+  await fire("s-pay-form", "submit");
+  check(instPay.step === "review" && instPay.amount === 123456789012n && instPay.left === 0n, "reviewed: " + (instPay && instPay.amount));
+  await press("inst-edit");
+  // Less than the smallest transfer of the chain is a payment the node takes.
+  await review("0.00000001");
+  check(instPay !== null && instPay.amount === 1n, "the least of the chain holds here");
+  await press("inst-edit");
+  for (const [typed, says] of [["0", "greater than zero"], ["abc", "Invalid amount."], ["", "Invalid amount."]]){
+    await review(typed);
+    check(instPay === null && seen(el("s-pay-result").innerHTML).includes(says), typed + ": " + seen(el("s-pay-result").innerHTML));
+  }
+  // A channel that takes no addition does not offer one.
+  links = [channel({splices: false})];
+  await type("13");
+  await instTick();
+  check(!ways().includes("Add Q21") && ways().startsWith("Use 12.00"), ways());
+  await type("");
+  check(ways() === "Get my Q21 back", ways());
+
+  // Nothing on this side: said, with the ways there are, and no field.
+  links = [channel({we_funded: false, sendable: 0, local_balance: 0, splices: true})];
+  await instTick();
+  check(why() === "Nothing to send for now | You have no Q21 to send Karim instantly for now. What Karim pays you becomes available right away.", why());
+  check(el("s-instant-banner").hidden && el("s-pay-amount-zone").hidden && el("s-pay-review").hidden && !why().includes("0.00"), "a payment is offered from nothing");
+  check(ways() === "Add Q21 | Send over the chain, with a fee", ways());
+  links = [channel({we_funded: false, sendable: 0, local_balance: 0, splices: false})];
+  await instTick();
+  check(ways() === "Send over the chain, with a fee", ways());
+
+  // Every other reason, with the chain as a press.
+  for (const [no, says] of [[{splice: {}}, channelProblem("coins are being added")], [{funding_gone: true}, channelProblem("funding is no longer confirmed")], [{behind: true}, channelProblem("older than your contact")]]){
+    links = [channel(no)];
+    await instTick();
+    check(why() === "Not possible right now | " + says && ways() === "Send over the chain, with a fee | Get my Q21 back", JSON.stringify(no) + ": " + why() + " / " + ways());
+  }
+  // What is typed stays in view when the person leaves during it.
+  links = [channel()];
+  await instTick();
+  await type("5");
+  people = [contact({connected: false})];
+  await instTick();
+  check(!el("s-pay-amount-zone").hidden && el("s-pay-amount").value === "5" && el("s-pay-review").disabled, "the field goes away under the hand");
+  check(SCREEN === "pay", "the screen changed by itself");
+  // Offline: no color and no bolt on the face.
+  check(!el("s-pay-person").innerHTML.includes("i-tag") && seen(el("s-pay-person").innerHTML) === "K | Pay Karim | offline | · | verified", el("s-pay-person").innerHTML);
+
+  // Two channels, a payment not finished in the other one: no chain either.
+  people = [contact()];
+  links = [channel({sendable: 100000000}), channel({channel_id: id("2"), in_flight: true})];
+  await instTick();
+  check(why().startsWith("Too much") && ways() === "Use 1.00 | Add Q21", "the chain is offered over a payment without an end: " + ways());
+
+  // The person goes: Home, by itself, and never an empty screen.
+  links = [];
+  await instTick();
+  check(SCREEN === "home", "left on the screen of nobody");
+  instShowPay(id("a"));
+  check(SCREEN === "home", "opened for nobody");
+  // Under a result, the screen stays until the holder leaves it.
+  links = [channel()];
+  await choose(id("a"));
+  await review("5");
+  await press("inst-send");
+  links = [];
+  await instTick();
+  check(SCREEN === "pay" && instPay.step === "paid", "the result went with the channel");
+  await press("inst-again");
+  check(SCREEN === "home", "back to the form of nobody");
+  // A review with someone taken off the contacts: nothing is sent from it.
+  links = [channel()];
+  await choose(id("a"));
+  await review("5");
+  people = [];
+  await instTick();
+  check(SCREEN === "home" && instPay === null, "a review with nobody");
+  // A reading that fails takes nobody away: the last one is kept.
+  people = [contact()];
+  await choose(id("a"));
+  answers.contactlist = () => { throw new Error("the wallet does not answer"); };
+  await instTick();
+  check(SCREEN === "pay", "a failed reading closes the screen");
+"#,
+        );
+    }
+
+    /// Two screens can pay, and one payment at a time: what is under way on
+    /// one holds the other, a review never waits behind another screen, and
+    /// what was typed or prepared for a person is never there for another.
+    #[test]
+    fn nothing_is_left_ready_to_pay_behind_another_screen() {
+        instant_runs(
+            "instant-two-screens",
+            r#"
+  const S = id("b"), K = id("a");
+  const both = () => { people = [contact(), contact({label: "Sophie", owner: S, name: "sophie", node_id: id("4")})];
+    links = [channel(), channel({channel_id: id("2"), peer_owner: S, sendable: 3000000000, state: 3})]; past = []; };
+  const fresh = async () => { both(); instPay = null; instLost = null; onWait = null; queue.length = 0; calls.length = 0; prepared.length = 0; simpleSendReset(); el("s-to").value = ""; el("s-amount").value = ""; instTyped = null;
+    answers.channelpay = () => ({status: "settled"}); showSimple("home"); await instTick(); };
+
+  // Reviewed for one, then the face of the other: that review is over, and
+  // the amount does not follow.
+  await fresh();
+  await choose(K);
+  await review("5");
+  await choose(S);
+  check(instPay === null && seen(el("s-pay-person").innerHTML).includes("Pay Sophie") && el("s-pay-amount").value === "", "the payment to Karim is on the screen of Sophie: " + el("s-pay-amount").value);
+  await press("inst-send");
+  check(sent("channelpay").length === 0, "paid from a review that is over");
+  // The full mode is another screen too.
+  await choose(K);
+  await review("5");
+  setMode("full"); setMode("simple");
+  check(instPay === null, "a review waits behind the full mode");
+
+  // Reviewed, paid over the chain instead, and back: the channel did not
+  // move, and the review is not there to pay a second time.
+  await fresh();
+  await choose(K);
+  await review("5");
+  showSimple("send");
+  await transfer("tq21karim", "5");
+  await fire("s-send-now", "click");
+  check(sent("sendtoaddress").length === 1, "the transfer did not leave");
+  await choose(K);
+  await press("inst-send");
+  check(instPay === null && sent("channelpay").length === 0, "paid twice, by the two ways");
+  // The other way round.
+  await fresh();
+  showSimple("send");
+  await transfer("tq21karim", "5");
+  check(sPrepared !== null, "no review");
+  await choose(K);
+  check(sPrepared === null && el("s-confirm").hidden, "a transfer waits behind the screen of a person");
+  await fire("s-send-now", "click");
+  check(sent("sendtoaddress").length === 0, "sent from a review that is over");
+  // Asked for from the screen of the person, reviewed, and back to it: what
+  // the page had written in Send is gone with the review.
+  await fresh();
+  addressBook = [{name: "Karim", address: "tq21book", looks_like: null}];
+  await choose(K);
+  await review("50");
+  await way("pay-chain");
+  await transfer(null, "5");
+  check(sPrepared !== null && el("s-to").value === "tq21book", "no review");
+  await choose(K);
+  showSimple("send"); await instTick();
+  check(el("s-to").value === "" && el("s-amount").value === "" && instChain === null, "still ready in Send: " + el("s-to").value + " " + el("s-amount").value);
+  addressBook = [];
+
+  // Answers that come once the screen was left prepare nothing.
+  await fresh();
+  let answer;
+  const prepare = answers.preparesend, list = answers.channellist;
+  showSimple("send");
+  answers.preparesend = p => new Promise(ok => { answer = () => ok(prepare(p)); });
+  const late = transfer("tq21karim", "5");
+  await breathe();
+  showSimple("home");
+  answer(); await late;
+  check(sPrepared === null, "a transfer is reviewed behind another screen");
+  answers.preparesend = prepare;
+  await choose(K);
+  answers.channellist = () => new Promise(ok => { answer = () => ok(links); });
+  const later = review("5");
+  await breathe();
+  showSimple("home");
+  answer(); await later;
+  check(instPay === null, "a payment is reviewed behind another screen");
+  answers.channellist = list;
+
+  // An instant payment leaving holds the other screen, and it says so.
+  await fresh();
+  await choose(K);
+  await review("5");
+  answers.channelpay = () => new Promise(ok => { answer = () => ok({status: "settled"}); });
+  const paying = press("inst-send");
+  await breathe();
+  showSimple("send");
+  await transfer("tq21stranger", "1");
+  check(prepared.length === 0 && seen(el("s-send-result").innerHTML) === "Another payment is being sent. Try again in a few seconds.", seen(el("s-send-result").innerHTML));
+  // The face of someone else meanwhile: the payment under way comes first.
+  await choose(S);
+  check(instPay !== null && instPay.name === "Karim" && el("s-pay-form").hidden, "a payment under way is hidden");
+  answer(); await paying;
+  await settle();
+  check(instPay.step === "paid", instPay.step);
+  // And a transfer leaving holds this one.
+  await fresh();
+  showSimple("send");
+  await transfer("tq21stranger", "1");
+  answers.sendtoaddress = () => new Promise(ok => { answer = () => ok({txid: id("c"), fee: {units: 1000}}); });
+  const sending = fire("s-send-now", "click");
+  await breathe();
+  await choose(K);
+  await review("5");
+  check(instPay === null && seen(el("s-pay-result").innerHTML) === "Another payment is being sent. Try again in a few seconds.", seen(el("s-pay-result").innerHTML));
+  check(el("s-pay-review").disabled, "Review is offered during a transfer");
+  answer(); await sending;
+  await review("5");
+  check(instPay !== null && instPay.step === "review", "held for ever");
+
+  // An end that is not known comes first on any screen of a person, and what
+  // it leaves typed is for that person alone.
+  await fresh();
+  await choose(K);
+  await review("5");
+  answers.channelpay = () => { throw new Error("the wallet does not answer"); };
+  await press("inst-send");
+  await choose(S);
+  check(instPay.step === "unknown" && instPay.name === "Karim" && el("s-pay-form").hidden, "an end not known is hidden");
+  let looks = 0;
+  onWait = () => { if (instPay !== null && instPay.step === "unsent" || ++looks > 20) pageEnded = true; };
+  await settle();
+  pageEnded = false; queue.length = 0; onWait = null;
+  check(instPay.step === "unsent", instPay.step);
+  await choose(S);
+  check(instPay === null && el("s-pay-amount").value === "", "the amount of Karim is ready for Sophie: " + el("s-pay-amount").value);
+  await choose(K);
+  check(instTyped === K, "typed for " + instTyped);
+
+  // One that left without its answer, while another screen was shown: told
+  // once, first, whoever is opened next.
+  await fresh();
+  await choose(K);
+  await review("5");
+  answers.channelpay = () => new Promise(ok => { answer = () => ok({status: "pending"}); });
+  const away = press("inst-send");
+  await breathe();
+  showSimple("home");
+  links[0].in_flight = true;
+  answer(); await away;
+  await choose(S);
+  check(instPay !== null && instPay.step === "way" && el("s-pay-form").hidden, "a payment on its way was never told");
+  await choose(S);
+  check(instPay === null && !el("s-pay-form").hidden, "it holds the screen of everyone");
+  queue.length = 0;
+
+  // Refused while another screen was shown: said on the way back.
+  await fresh();
+  await choose(K);
+  await review("5");
+  answers.channelpay = () => new Promise((ok, no) => { answer = () => no(new Error("insufficient channel balance")); });
+  const refused = press("inst-send");
+  await breathe();
+  showSimple("home");
+  answer(); await refused;
+  await choose(K);
+  check(seen(el("s-pay-result").innerHTML).startsWith("Payment not made |"), "a refusal is lost");
+  await choose(K);
+  check(el("s-pay-result").innerHTML === "", "a refusal already read stays");
+"#,
+        );
+    }
+
+    /// Nobody mining, and the blocks one waits for do not come: said, after ten
+    /// minutes watched by this page without one, and never from the time a
+    /// block bears, which is its miner's. A wallet that is alone or behind says
+    /// that instead: the network is not the one to blame.
+    #[test]
+    fn a_wait_without_blocks_says_what_holds_them() {
+        assert!(
+            !instant_script().contains("tip_time"),
+            "the time of a block is its miner's"
+        );
+        assert!(js_function("function pulse(sync){").contains("lastSync = sync;"));
+        instant_runs(
+            "instant-quiet",
+            r#"
+  const real = Date.now;
+  let t = real();
+  Date.now = () => t;
+  const wait = async (seconds, look) => { for (let s = 0; s < seconds; s += 6){ t += 6000; if (look !== false) lastSample = t; await instTick(); } };
+  links = [channel({channel_id: id("e"), phase: "funded", funding_txid: id("7"), funding_height: null, capacity: 2007000000, close_reserve: 7000000})];
+  lastSample = t;
+  await instTick();
+  await fire("s-instant-people", "click", button("inst", id("a")));
+  const card = () => seen(el("s-add-way").innerHTML);
+  await wait(590);
+  check(!card().includes("No block"), "said of an ordinary wait: " + card());
+  await wait(20);
+  check(card().includes("No block for 10 minutes: the network is waiting for a miner."), card());
+  await wait(120);
+  check(card().includes("No block for 12 minutes:"), card());
+  // A block: the count starts again.
+  lastHeight++;
+  await wait(6);
+  check(!card().includes("No block"), "said after a block: " + card());
+  await wait(660);
+  check(card().includes("No block for 11 minutes:"), card());
+  // The computer slept, or the page was out of sight: what came meanwhile is
+  // not known, and nothing is said of it.
+  t += 8 * 3600000; lastSample = t;
+  await instTick();
+  check(!card().includes("No block"), "counted while asleep: " + card());
+  // The height is no longer read: nothing is counted either.
+  await wait(1200, false);
+  check(!card().includes("No block"), "counted from an old height: " + card());
+  // Alone, or behind: that is what is said.
+  lastSync = {peers: 0, synced: false};
+  await wait(660);
+  check(card().includes("This wallet is connected to nobody: it sees no new block for now.") && !card().includes("miner"), card());
+  lastSync = {peers: 2, synced: false};
+  await wait(6);
+  check(card().includes("This wallet is catching up with the network: the count follows.") && !card().includes("miner"), card());
+  Date.now = real;
+"#,
+        );
+    }
+
+    /// A name typed with a letter or two wrong finds the contact it is near to,
+    /// and a registered name that only looks the same is told as what it may
+    /// be: someone else. Each is a search to make, and chooses nobody.
+    #[test]
+    fn a_name_close_to_a_contact_is_a_search_to_make() {
+        assert!(include_str!("rpc.rs").contains(".set(\"similar\""));
+        instant_runs(
+            "instant-near",
+            r#"
+  for (const [a, b, n] of [["mactest", "mactest", 0], ["mactest", "mactes", 1], ["mactest", "mcatest", 1], ["mactest", "maktest", 1], ["mactest", "mmactest", 1], ["mactest", "mctst", 2], ["mactest", "pctest1", 3], ["", "abc", 3]])
+    check(instApart(a, b) === n && instApart(b, a) === n, a + " " + b + ": " + instApart(a, b));
+  people = [contact({label: "Mac de Paul", name: "mactest", owner: id("d")}), contact({label: "Marie", name: "marie", owner: id("e")}), contact({label: "Mario", name: null, owner: id("f")})]; links = [];
+  await instTick();
+  instAddOpen("home", "");
+  answers.namelookup = p => ({name: p.name, registered: false, pending: false, similar: null});
+  const type = async t => { el("s-add-field").value = t; await fire("s-add-form", "submit"); return seen(el("s-add-found").innerHTML); };
+  let said = await type("@mactst");
+  check(said.startsWith("Not found |") && said.endsWith("| Did you mean one of your contacts? | mactest"), said);
+  check(!el("s-add-found").innerHTML.includes("data-add-pick"), "someone near is offered as the one asked for");
+  // Pressed: the search is made again with that name, and it finds them. It
+  // chooses nobody.
+  await add("add-near", "mactest");
+  await breathe();
+  check(el("s-add-field").value === "mactest" && seen(el("s-add-found").innerHTML).startsWith("In your contacts | M | Mac de Paul"), seen(el("s-add-found").innerHTML));
+  check(SCREEN === "add" && instAdd.step === 1 && instAdd.owner === "", "someone was chosen");
+  // Two that are close: both, with a word of caution.
+  said = await type("maria");
+  check(said.includes("Did you mean one of your contacts? | These names are close to each other: check which one it is. | marie | Mario"), said);
+  // Far from everyone, or a short name with two letters wrong: nobody.
+  check((await type("zorglub")).endsWith("private channel tab."), await type("zorglub"));
+  for (const t of ["ma", "xarix"]) check((await type(t)).endsWith("private channel tab."), await type(t));
+  // A registered name that looks the same: never "it is them".
+  answers.namelookup = p => p.name === "mactest" ? {name: "mactest", registered: true, owner: id("c")} : {name: p.name, registered: false, pending: false, similar: "s0phie"};
+  said = await type("sophie");
+  check(said.includes("A registered name looks the same as this one. It may belong to someone else: ask this person for the exact name, letter by letter. | Look for | @s0phie") && !said.includes("It is them"), said);
+  // Found: no other name is put beside it.
+  people = [];
+  await instTick();
+  said = await type("mactest");
+  check(said.startsWith("Found on the network") && !said.includes("Did you mean") && !said.includes("looks the same"), said);
+"#,
+        );
+    }
+
+    /// The block of the instant payment comes as soon as the node answers: a
+    /// first answer missed is asked again at the next turn, not a minute
+    /// later. A node that has no channels, or whose chain is up to date and
+    /// says they are not active, is asked again a minute later.
+    #[test]
+    fn the_instant_block_does_not_wait_a_minute_for_a_first_answer() {
+        instant_runs(
+            "instant-start",
+            r#"
+  const asked = async () => { calls.length = 0; await instTick(); return sent("channelstatus").length; };
+  const good = answers.channelstatus;
+  answers.channelstatus = () => { throw new Error("the wallet does not answer"); };
+  check(await asked() === 1 && el("s-instant").hidden, "shown without an answer");
+  check(await asked() === 1, "a missed answer waits a minute");
+  answers.channelstatus = () => { throw new Error("Starting…"); };
+  check(await asked() === 1, "a node that starts waits a minute");
+  // Not active yet, for a chain that is still being caught up.
+  answers.channelstatus = () => ({active: false});
+  lastSync = {peers: 1, synced: false};
+  check(await asked() === 1 && await asked() === 1, "a node that catches up waits a minute");
+  answers.channelstatus = good;
+  check(await asked() === 1 && !el("s-instant").hidden, "not shown at the first answer");
+  check(await asked() === 0, "asked at every turn once it has answered");
+  // It has answered: no channels, or not active. A minute, then.
+  for (const no of [() => { throw new Error("unknown method: channelstatus"); }, () => ({active: false})]){
+    lastSync = {peers: 1, synced: true}; instStatusAt = 0; instOn = false; answers.channelstatus = no;
+    check(await asked() === 1 && await asked() === 0, "asked again at once");
+    instStatusAt -= 60000;
+    check(await asked() === 1, "never asked again");
+  }
+"#,
+        );
+    }
+
+    /// The caret shows in the fields and nowhere else: a click on a text of the
+    /// page left one blinking there.
+    #[test]
+    fn the_caret_stays_in_the_fields() {
+        assert!(PAGE.contains("html{caret-color:transparent}\ninput,textarea{caret-color:auto}\n"));
+        assert_eq!(PAGE.matches("caret-color").count(), 2);
+        // Someone who is not there: gray, and no bolt.
+        assert!(PAGE.contains(".i-person:not(.on) .i-tag{display:none}"));
+    }
+
+    /// A channel is closed from the screen of the person, without leaving the
+    /// simple mode: reviewed with the node's figures, asked once, together
+    /// with the other side and never alone. What was reviewed is what is asked
+    /// for, a payment without an end holds it, and an answer that is lost is
+    /// never told as a refusal.
+    #[test]
+    fn a_channel_is_closed_from_the_screen_of_the_person() {
+        // One call for the two modes; what makes a closing alone is written
+        // in the full mode only.
+        let s = script();
+        assert_eq!(s.matches("call(\"channelclose\"").count(), 2);
+        assert!(js_function("async function confirmChannel(button){").contains("await askClose("));
+        let from = instant_script();
+        assert_eq!(from.matches("\"force\":true").count(), 1);
+        assert_eq!(
+            from.matches("\"force\":true,\"unfunded_only\":true")
+                .count(),
+            1
+        );
+        assert!(!from.contains("despite_claim") && !from.contains("forceOffer"));
+        instant_runs(
+            "instant-close",
+            r#"
+  const card = () => seen(el("s-pay-close").innerHTML), way4 = () => seen(el("s-add-way").innerHTML);
+  let asked = 0;
+  answers.channelclose = p => { asked++; links = links.map(c => c.channel_id === p.channel_id ? Object.assign({}, c, {phase: "closing"}) : c); return {status: "closing"}; };
+  const open = async more => { people = [contact()]; links = [channel(more)]; asked = 0; instShutAsked.clear(); instPay = null; instLost = null; calls.length = 0;
+    await choose(id("a")); await way("inst-close", id("1")); };
+
+  // The review: what each side has, the fee apart, when it is usable, and
+  // what it ends. Nothing is asked by it.
+  await open();
+  check(card() === "Karim | K | Get your Q21 back | online | · | verified | In the channel, yours | 12.04 Q21 | In the channel, Karim's | 8.00 Q21 | Closing fee, taken from your share | 0.00005432 Q21 | Usable | after the first block, about 2 min | The channel closes. You will no longer be able to pay Karim instantly, unless you open another one. | Close the channel | Keep the channel", card());
+  check(el("s-pay-form").hidden && !el("s-pay-close").hidden && sent("channelclose").length === 0, "asked by the review");
+  await shut("shut-keep");
+  check(!el("s-pay-form").hidden && el("s-pay-close").hidden && sent("channelclose").length === 0 && SCREEN === "pay", "kept, and something was asked");
+
+  // Asked once, for this channel, and nothing more than that.
+  await open();
+  await Promise.all([shut("shut-go"), shut("shut-go")]);
+  await settle();
+  check(sent("channelclose").length === 1 && sent("channelclose")[0][1] === '{"channel_id":"' + id("1") + '"}', JSON.stringify(sent("channelclose")));
+  check(SCREEN === "add" && way4().startsWith("K | The channel with Karim is closing | 12.04 Q21 in the channel are yours. They join your balance at the first block, in about 2 min, less the closing fee. | waiting for the first block |"), way4());
+
+  // A review never waits behind another screen, nor behind another person.
+  await open();
+  showSimple("home");
+  check(instShut === null && el("s-pay-close").hidden, "a closing waits behind another screen");
+  await shut("shut-go");
+  check(asked === 0, "closed from a review that is over");
+  await open();
+  setMode("full"); setMode("simple");
+  check(instShut === null && !el("s-pay-form").hidden, "a closing waits behind the full mode");
+
+  // The channel moved during the review: the new figures, said to be new.
+  await open();
+  links = [channel({state: 8, local_balance: 1304000000, remote_balance: 700000000})];
+  await instTick();
+  check(card().includes("The channel changed since your review: these are the new figures. | In the channel, yours | 13.04 Q21"), card());
+  await shut("shut-go"); await settle();
+  check(asked === 1, "the new figures cannot be accepted");
+  // It moved between the last reading and the button: nothing is asked.
+  await open();
+  const info = answers.channelinfo;
+  answers.channelinfo = p => Object.assign({}, info(p), {state: 8, local_balance: 104000000});
+  await shut("shut-go"); await settle();
+  check(asked === 0 && SCREEN === "pay" && !el("s-pay-close").hidden, "closed on figures that were not those reviewed");
+  answers.channelinfo = info;
+  links = [channel({state: 8, local_balance: 1304000000})];
+  await shut("shut-go"); await settle();
+  check(asked === 0 && card().includes("these are the new figures. | In the channel, yours | 13.04 Q21"), "closed on another state: " + card());
+
+  // What keeps it from being closed together: said, with the two ways out,
+  // and nothing is asked.
+  for (const [who, ch, says] of [
+    [{connected: false}, {}, "Karim is offline: the two wallets must be open to close the channel together. Wait for them, or see the full mode."],
+    [{}, {in_flight: true}, "A payment with Karim has no end yet. The channel can be closed once it has one."],
+    [{}, {synced: false}, "The private channel with Karim is busy. Try again in a few seconds."],
+    [{}, {splice: {}}, channelProblem("coins are being added")],
+    [{}, {funding_gone: true}, channelProblem("funding is no longer confirmed")],
+    [{}, {behind: true}, channelProblem("older than your contact")],
+    [{}, {behind_claimed: true}, "The two wallets do not agree on this channel. The full mode says what can be done."],
+    [{}, {peer_behind: true}, "The two wallets do not agree on this channel. The full mode says what can be done."]]){
+    await open();
+    people = [contact(who)]; links = [channel(ch)];
+    await instTick();
+    check(card().endsWith("Not possible right now | " + says + " | Keep the channel | See the full mode"), JSON.stringify([who, ch]) + ": " + card());
+    check(!el("s-pay-close").innerHTML.includes("data-shut-go"), "the button is offered: " + says);
+    await shut("shut-go"); await settle();
+    check(asked === 0, "closed all the same: " + says);
+  }
+  // It comes back: the review is there again.
+  people = [contact()]; links = [channel()];
+  await instTick();
+  check(card().includes("Close the channel"), card());
+
+  // A payment that seemed lost, or has no end: not before it has one. Beside
+  // a result, the button leads to the same review.
+  await open();
+  instLost = {owner: id("a"), name: "Karim", cid: id("1"), amount: 1n, state: 7};
+  await instTick();
+  check(card().includes("A payment with Karim has no end yet."), "closed over a payment that may still leave: " + card());
+  instLost = null;
+  people = [contact()]; links = [channel()]; instShut = null;
+  await choose(id("a"));
+  await review("5");
+  answers.channelpay = () => { links = [channel({in_flight: true})]; return {status: "pending"}; };
+  await press("inst-send");
+  await press("inst-close", id("1"));
+  check(instPay !== null && instPay.step === "way" && instShut === null && seen(el("s-pay-result").innerHTML).includes("has no end yet"), "a payment on its way is hidden by a closing");
+  instPay = null; queue.length = 0;
+  answers.channelpay = () => ({status: "settled"});
+  links = [channel()];
+  await choose(id("a"));
+  await review("5");
+  await press("inst-send");
+  await press("inst-close", id("1"));
+  check(instPay === null && el("s-instant-pay").hidden && card().startsWith("Karim | K | Get your Q21 back"), "beside a result: " + card());
+  await shut("shut-keep");
+  check(!el("s-pay-form").hidden, "an empty screen after a closing given up");
+
+  // No answer: not a refusal, not asked again, and read from the channel.
+  await open();
+  answers.channelclose = () => { asked++; throw new Error("the wallet does not answer"); };
+  await shut("shut-go"); await settle();
+  check(way4().startsWith("Result not known yet | The wallet did not answer. This page is reading the private channel to find out: do not start again.") && !way4().includes("No funds"), way4());
+  await instTick();
+  check(asked === 1 && !/alone|without the peer|force/i.test(way4()), "asked again, or another way is offered: " + way4());
+  links = [channel({phase: "closing"})];
+  await instTick();
+  check(way4().includes("The channel with Karim is closing"), way4());
+  // Still open long after: said, without a word on who failed.
+  await open();
+  await shut("shut-go"); await settle();
+  instShutAsked.get(id("1")).at -= 181000;
+  await instTick();
+  check(way4() === "The channel is still open | Nothing shows as closing. You can ask again from the screen of Karim. | Back to home", way4());
+  // The other wallet left before it signed: agreed, and it completes.
+  await open();
+  answers.channelclose = p => { links = [channel({phase: "closing"})]; people = [contact({connected: false})]; throw new Error("peer disconnected; the close completes when the channel reconnects"); };
+  await shut("shut-go"); await settle();
+  await instTick();
+  check(way4().includes("The channel with Karim is closing") && way4().includes("Karim is offline. If their wallet had not signed yet, the closing completes when it is back. If it does not come back, the full mode says what can be done. | Until the first block, do not leave your wallet closed for more than 24 h. | Back to home | See the full mode") && !way4().includes("nothing to do"), way4());
+  // Refused: said in the words of the full mode, with no other way offered.
+  for (const m of ["peer is not connected", "your share of this channel, once the closing fee is paid, would be dust"]){
+    await open();
+    answers.channelclose = () => { throw new Error(m); };
+    await shut("shut-go"); await settle();
+    const said = seen(el("s-pay-result").innerHTML);
+    check(said.startsWith("Channel not closed | ") && said.includes(channelProblem(m)) && SCREEN === "pay" && !/without the peer|alone:/i.test(card()), said);
+  }
+
+  // While it is asked for, nothing is paid from anywhere else.
+  await open();
+  let answer;
+  answers.channelclose = () => new Promise(ok => { answer = () => { links = [channel({phase: "closing"})]; ok({status: "closing"}); }; });
+  const closing = shut("shut-go");
+  await breathe();
+  showSimple("send");
+  await transfer("tq21stranger", "1");
+  check(seen(el("s-send-result").innerHTML).startsWith("Another payment is being sent."), "a transfer leaves during a closing: " + seen(el("s-send-result").innerHTML));
+  answer(); await closing; await settle();
+  check(SCREEN === "send" && instShut === null, "the screen changed by itself: " + SCREEN);
+"#,
+        );
+    }
+
+    /// The two sides follow a closing: the person stays on Home with the
+    /// blocks, a line says it once on the side that did not ask, and another
+    /// one, on both, once it is over, with what came back as the node read it.
+    /// A channel that ends any other way is never told as one both agreed on.
+    #[test]
+    fn both_sides_follow_a_closing_to_its_end() {
+        // An agreed closing alone has that phase: any commitment put on the
+        // chain by one side, an old one included, moves the channel out of it.
+        let manager = include_str!("channel/manager.rs");
+        assert!(manager.contains("Phase::Closing => ClosedHow::Cooperative,"));
+        assert!(
+            js_function("function simpleMoveRow(m, long){").contains("instBackTitle(m)"),
+            "one's own money back is told as a payment received"
+        );
+        // Known before the first paint, in the two lists.
+        let tick = js_function("async function simpleTick(){");
+        assert!(tick.contains("await chainNames(simpleHistory);\n      simpleHistoryLang = null;"));
+        let list = js_function("async function simpleHistoryLoad(reset){");
+        assert!(
+            list.find("await chainNames(h);").unwrap()
+                < list.find("paintSimpleHistory(h, limit);").unwrap()
+        );
+        // What can be sent follows the balance while Send is in view.
+        assert!(tick.contains(
+            "if (SCREEN === \"send\" && sAvail !== null && sendableOf(balance) !== sAvail){"
+        ));
+        instant_runs(
+            "instant-closing",
+            r#"
+  const told = () => seen(el("s-strips").innerHTML).replace(/ \| · \| \d+:\d\d [AP]M/g, ""), home = () => seen(el("s-instant-people").innerHTML);
+  const card = () => seen(el("s-add-way").innerHTML), close = async key => fire("s-strips", "click", button("strip", key));
+  const T = "7".repeat(64), end = "end " + id("1");
+  const face = async () => { showSimple("home"); await instTick(); await fire("s-instant-people", "click", button("inst", id("a"))); };
+  let got = [];
+  answers.listtransactions = p => { if (p.kind !== "receive") throw new Error("another list"); return {movements: got}; };
+
+  // The side that did not ask. The channel is open, then it closes.
+  links = [channel()];
+  await instTick();
+  check(told() === "", told());
+  links = [channel({phase: "closing", close_txid: null})];
+  await instTick();
+  check(told() === "The channel with Karim is closing | · | 12.04 Q21 in the channel are yours | Close", told());
+  check(!/asked|wants/.test(told()), "it says whose idea it was");
+  check(home().startsWith("K | Karim | closing |") && !el("s-instant-people").innerHTML.includes('i-person on"'), home());
+  check(el("s-instant-count").textContent === "· no channel open", el("s-instant-count").textContent);
+  await instTick();
+  check(told().split("closing").length === 2, "told again: " + told());
+  // Pressed: where it is, never the screen to pay them.
+  await face();
+  check(SCREEN === "add" && card() === "K | The channel with Karim is closing | 12.04 Q21 in the channel are yours. They join your balance at the first block, in about 2 min, less the closing fee if you asked for the closing. | waiting for the first block | You have nothing to do. The blocks that follow make the closing final. | Until the first block, do not leave your wallet closed for more than 24 h. | Back to home", card());
+  // Three blocks: the count of the blocks, and the share already back.
+  links = [channel({phase: "closing", close_txid: T, close_height: 98})];
+  got = [{txid: T, kind: "receive", height: 98, received: {units: 1203994568}}];
+  await instTick();
+  const bars = () => (el("s-add-way").innerHTML.match(/<i class="(on)?"><\/i>/g) || []).map(b => b.includes("on") ? "1" : "0").join("");
+  check(card().includes("Your share joined your balance at the first block. | 3 of 6 blocks") && bars() === "111000", card() + " " + bars());
+  check(!card().includes("Until the first block"), "said once a block has it: " + card());
+  showSimple("home"); await instTick();
+  check(home().startsWith("K | Karim | closing · 3 of 6 blocks |"), home());
+  check(!told().includes("in your balance"), "said to be over before its last block: " + told());
+  // Six: over. What came back is the line of that transaction, not a figure
+  // worked out here, and it takes the place of the first line.
+  lastHeight = 103;
+  await instTick();
+  check(told() === "The channel with Karim is closed | · | 12.03994568 Q21 are in your balance | Close", told());
+  check(!home().includes("Karim"), "still on Home: " + home());
+  await close(end); await instTick();
+  check(told() === "", "told twice: " + told());
+  // The movement of the chain says what it is, by its transaction, and later
+  // by what the node wrote down.
+  check(instBackTitle(got[0]) === "Channel closed with Karim", instBackTitle(got[0]));
+  // Put away by the node: it no longer says which transaction it was, and the
+  // channel stays in the list for a while. The archive is read then.
+  links = [channel({phase: "closed", close_txid: null})]; answers.channelarchive = () => [];
+  await instTick();
+  check(instBackTitle(got[0]) === "Channel closed with Karim", "the name goes once it is put away: " + instBackTitle(got[0]));
+  answers.channelarchive = () => [{channel_id: id("1"), peer_owner: id("a"), closed_height: 98, came_back: 1203994568}];
+  instBack.clear(); links = [channel({phase: "closing", close_txid: null})]; await instTick();
+  links = [channel({phase: "closed", close_txid: null})]; await instTick();
+  check(instBackTitle(got[0]) === "Channel closed with Karim", "the archive is not read again: " + instBackTitle(got[0]));
+  links = [];
+  await instTick();
+  check(instBackTitle(got[0]) === "Channel closed with Karim", "forgotten once put away: " + instBackTitle(got[0]));
+  check(instBackTitle(Object.assign({}, got[0], {received: {units: 5}})) === null && instBackTitle(Object.assign({}, got[0], {height: 97})) === null && instBackTitle(Object.assign({}, got[0], {kind: "send"})) === null, "another movement is taken for it");
+
+  const again = async (from, to) => { lastHeight = 100; instEnds.clear(); strips.clear(); paintStrips(); instShutAsked.clear(); links = [from]; showSimple("home"); await instTick(); links = [to]; await instTick(); };
+  // The movement is not confirmed yet, or cannot be read: said later.
+  got = [{txid: T, kind: "receive", pending: true, received: {units: 5}}];
+  const over = channel({phase: "closing", close_txid: T, close_height: 95});
+  await again(channel(), over);
+  check(told() === "", "in the balance before it is: " + told());
+  answers.listtransactions = () => { throw new Error("the wallet does not answer"); };
+  await instTick();
+  check(told() === "", told());
+  answers.listtransactions = () => ({movements: got});
+  got = [{txid: T, kind: "receive", height: 95, received: {units: 700000000}}];
+  await instTick();
+  check(told().includes("7.00 Q21 are in your balance"), told());
+  // A node that takes its time to find it is asked once, whatever the turns.
+  let found, looks = 0;
+  const quick = answers.listtransactions;
+  answers.listtransactions = () => { looks++; return new Promise(ok => { found = () => ok({movements: got}); }); };
+  await Promise.race([again(channel(), over), settle()]);
+  await breathe();
+  const second = instTick(); await breathe();
+  check(looks === 1, "looked for " + looks + " times at once");
+  found(); await second; await breathe();
+  answers.listtransactions = quick;
+  check(told().includes("7.00 Q21 are in your balance"), told());
+  // Nothing of it was this side's: no amount.
+  got = []; answers.channelarchive = () => [];
+  await again(channel({local_balance: 0, sendable: 0, we_funded: false}), channel({local_balance: 0, sendable: 0, we_funded: false, phase: "closing", close_txid: T, close_height: 100}));
+  check(told() === "The channel with Karim is closing | · | you have nothing to do | Close", told());
+  await face();
+  check(card().includes("Nothing in it was yours.") && !card().includes("0.00"), card());
+  lastHeight = 105; await instTick();
+  check(told() === "The channel with Karim is closed | Close", told());
+  // Put away by the node before this page saw its transaction: what the node
+  // wrote down.
+  answers.channelarchive = () => [{channel_id: id("1"), peer_owner: id("a"), closed_height: 95, came_back: 300000000}];
+  await again(channel(), channel({phase: "closed", close_txid: null}));
+  check(told().includes("3.00 Q21 are in your balance"), told());
+  // Found so when the page opens: no news of what was, only of its end.
+  await again(over, over);
+  check(told() === "", "an old closing is told as new: " + told());
+  await again(channel({phase: "closing", close_txid: T, close_height: 97}), channel({phase: "closing", close_txid: T, close_height: 97}));
+  check(told() === "", told());
+  got = [{txid: T, kind: "receive", height: 97, received: {units: 700000000}}];
+  lastHeight = 102; await instTick();
+  check(told().includes("is closed"), "the end is not told: " + told());
+
+  // The page that asked: no line for what it did, one for its end.
+  await again(channel(), channel());
+  instShutAsked.set(id("1"), {at: Date.now(), lost: false});
+  links = [channel({phase: "closing"})]; await instTick();
+  check(told() === "", "told of its own closing: " + told());
+  got = [{txid: T, kind: "receive", height: 95, received: {units: 700000000}}];
+  links = [over]; await instTick();
+  check(told().includes("is closed"), told());
+
+  // One side alone, an old state, a copy that cannot be trusted: never told as
+  // agreed, never "nothing to do", and never said to be over before it is.
+  for (const how of [{phase: "forcing", release_height: 820}, {phase: "forcing"}, {phase: "penalised"}, {phase: "closing", behind: true}, {phase: "closing", funding_gone: true}]){
+    await again(channel(), channel(how));
+    check(told() === "The channel with Karim is being closed on the chain | · | keep this wallet open | Close", JSON.stringify(how) + ": " + told());
+    check(home().startsWith("K | Karim | being closed |"), home());
+    await face();
+    check(card().startsWith("The channel with Karim is being closed on the chain | Keep this wallet open: it may have to answer in time." + (how.release_height ? " What is yours comes back after a safety delay, in about 24 h." : "")) && card().includes("See the full mode") && !card().includes("nothing to do"), card());
+  }
+  // Agreed first, then broken by one side: that is what is said from then on.
+  await again(channel(), channel({phase: "closing"}));
+  links = [channel({phase: "forcing"})]; await instTick();
+  check(told() === "The channel with Karim is being closed on the chain | · | keep this wallet open | Close", told());
+
+  // Another channel with them is open: they stay payable, and the closing is
+  // said besides. One closing alone does not keep them from being added again.
+  await again(channel(), channel());
+  links = [channel({phase: "closing", close_height: 99, close_txid: T}), channel({channel_id: id("2")})];
+  await instTick();
+  check(home().startsWith("K | Karim | 12.00 ready | closing · 2 of 6 blocks |") && el("s-instant-people").innerHTML.includes('i-person on"'), home());
+  await face();
+  check(SCREEN === "pay", "not payable: " + SCREEN);
+  links = [channel({phase: "closing", close_height: 99, close_txid: T})];
+  await instTick();
+  check(SCREEN === "home", "on the screen to pay someone whose channel closes");
+  instAddOpen("home");
+  await breathe();
+  check(seen(el("s-add-found").innerHTML).includes("Karim") && seen(el("s-add-found").innerHTML).includes("in your contacts"), seen(el("s-add-found").innerHTML));
+  await add("add-pick", id("a")); await settle();
+  check(instAdd.step === 3, "a channel that closes keeps another from being opened: step " + instAdd.step);
+  // Someone who is no contact: said without a name.
+  people = [];
+  await again(channel(), channel({phase: "closing"}));
+  check(told().startsWith("A private channel is closing | · | 12.04 Q21 in the channel are yours"), told());
+"#,
+        );
+    }
+
+    /// Two ways lead to the same person. While an instant payment to them has
+    /// no end, no transfer to them is prepared, reached by whatever road: one
+    /// not known yet comes back on screen, one signed is said, and going on is
+    /// a press that says this is another payment. A transfer already reviewed
+    /// is looked at again when it is sent.
+    #[test]
+    fn no_transfer_replaces_an_instant_payment_without_an_end() {
+        instant_runs(
+            "instant-no-end",
+            r#"
+  const K = id("a"), BOOK = [{name: "Karim", address: "tq21karim"}, {name: "Paul", address: "tq21paul"}];
+  const said = () => seen(el("s-send-result").innerHTML), recap = () => seen(el("s-recap").innerHTML);
+  const GO = "It is another payment: go on";
+  const fresh = async () => { people = [contact()]; links = [channel()]; past = []; addressBook = BOOK; instPay = null; instLost = null; instChain = null; onWait = null; pageEnded = false; queue.length = 0;
+    calls.length = 0; prepared.length = 0; simpleSendReset(); el("s-send-result").innerHTML = ""; el("s-to").value = ""; el("s-amount").value = ""; answers.channelpay = () => ({status: "settled"});
+    showSimple("home"); await instTick(); };
+  const lose = async () => { await fresh(); await choose(K); await review("5"); answers.channelpay = () => { throw new Error("the wallet does not answer"); }; await press("inst-send"); check(instPay.step === "unknown", instPay.step); };
+  const sign = async () => { await fresh(); await choose(K); await review("5"); answers.channelpay = () => { links = [channel({in_flight: true})]; people = [contact({connected: false})]; return {status: "pending"}; }; await press("inst-send"); check(instPay.step === "way", instPay.step); pageEnded = true; await settle(); pageEnded = false; queue.length = 0; };
+  // The roads to Send: the bar, the button of Home, the full mode and back.
+  const roads = {bar: () => showSimple("send"), home: () => { showSimple("home"); showSimple("send"); }, full: () => { showSimple("send"); setMode("full"); setMode("simple"); }};
+
+  for (const road in roads) for (const to of ["tq21karim", "tq21typed"]){
+    // Not known yet: nothing is prepared, and it is on screen again.
+    await lose();
+    roads[road]();
+    await transfer(to, "5");
+    check(prepared.length === 0 && sPrepared === null, road + " " + to + ": a transfer is reviewed over a payment whose end is not known");
+    check(SCREEN === "pay" && seen(el("s-instant-pay").innerHTML).startsWith("Result not known yet"), road + " " + to + ": the payment is not shown: " + SCREEN);
+    // It had paid: nothing is left ready to pay again in Send.
+    onWait = () => { links = [channel({state: 8, sendable: 700000000, local_balance: 704000000})]; past = [{state: 8, time: 1, direction: "sent", amount: {units: 500000000}}]; };
+    await settle(); onWait = null;
+    check(instPay.step === "late" && el("s-amount").value === "", road + ": ready again with " + el("s-amount").value);
+    // Signed, not confirmed: said, and nothing is prepared before the press.
+    await sign();
+    roads[road]();
+    await transfer(to, "5");
+    check(prepared.length === 0 && sPrepared === null, road + " " + to + ": a transfer is reviewed over a payment on its way");
+    check(SCREEN === "send" && said() === "Payment on its way | A payment to Karim is on its way: it completes by itself once they are back. | Do not send it again. | " + GO, said());
+  }
+  // The press: this transfer, and what it means in its review.
+  await fire("s-send-result", "click", button("send-on"));
+  await breathe();
+  check(prepared.length === 1 && recap().includes("An instant payment to Karim has no end yet. If this transfer replaces it, both could go out."), recap());
+  // Nothing to them is kept waiting meanwhile, nor to an address nobody vouches
+  // for. To somebody else, it is: signed, or seemed lost.
+  const holds = what => { for (const [to, open] of [[["tq21paul"], false], [["tq21karim"], true], [["tq21typed"], true], [["tq21paul", "tq21karim"], true]])
+    check((instOpenLines(to) !== "") === open, what + ": " + to.join() + (open ? " may be kept waiting" : " cannot be kept waiting")); };
+  holds("signed");
+  const kept = links; links = instChannels = []; const now = instPay; instPay = null;
+  instLost = {owner: K, name: "Karim", cid: id("1"), amount: 1n, state: 7};
+  holds("seemed lost");
+  instLost = null; instPay = now; links = instChannels = kept;
+  await fire("s-send-now", "click");
+  check(sent("sendtoaddress").length === 1, "the press does not go on");
+  // It was for that one: the next is asked about again.
+  await transfer("tq21typed", "5");
+  check(prepared.length === 1 && said().endsWith(GO), "asked once for all: " + said());
+  await transfer("tq21karim", "5");
+  await fire("s-send-result", "click", button("send-on")); await breathe();
+  simpleSendReset(); prepared.length = 0;
+  await transfer("tq21karim", "6");
+  check(prepared.length === 0, "the press holds for another amount");
+  await fire("s-send-result", "click", button("send-on")); await breathe();
+  simpleSendReset(); prepared.length = 0;
+  showSimple("home"); showSimple("send");
+  await transfer("tq21karim", "6");
+  check(prepared.length === 0, "the press holds behind another screen");
+  // Someone else of the address book is not held back, and it is said.
+  await transfer("tq21paul", "5");
+  check(prepared.length === 1 && recap().includes("An instant payment to Karim has no end yet."), "Paul waits for Karim: " + said());
+
+  // The page was loaded again, or another tab paid, or the full mode: this
+  // page knows nothing but the channel, which has a payment under way.
+  await fresh();
+  links = [channel({in_flight: true})]; people = [contact({connected: false})];
+  showSimple("send");
+  await transfer("tq21karim", "5");
+  check(prepared.length === 0 && said().startsWith("Payment on its way | A payment to Karim"), "a payment of another tab is not seen: " + said());
+  people = [contact()];
+  await transfer("tq21karim", "5");
+  check(prepared.length === 0 && said() === "Payment on its way | A payment with Karim is finishing. Try again in a few seconds. | Do not send it again. | " + GO, said());
+  // One they are making to us holds nothing back.
+  links = [channel({in_flight: true, pending_incoming: 100000000})];
+  await transfer("tq21karim", "5");
+  check(prepared.length === 1, "held back by a payment received: " + said());
+
+  // Reviewed before, and the payment made meanwhile somewhere else: the last
+  // press looks again.
+  await fresh();
+  showSimple("send");
+  await transfer("tq21karim", "5");
+  check(sPrepared !== null, "no review");
+  links = [channel({in_flight: true})];
+  await fire("s-send-now", "click");
+  check(sent("sendtoaddress").length === 0 && sPrepared === null && el("s-confirm").hidden && said().endsWith(GO), "sent over a payment made meanwhile: " + said());
+
+  // The channels cannot be read: an ordinary transfer goes on, one that could
+  // be a second payment does not.
+  await fresh();
+  const list = answers.channellist, broken = () => { throw new Error("the wallet does not answer"); };
+  showSimple("send");
+  answers.channellist = broken;
+  await transfer("tq21paul", "5");
+  check(prepared.length === 1, "every transfer waits for the channels");
+  answers.channellist = list;
+  await lose();
+  showSimple("send");
+  answers.channellist = broken;
+  await transfer("tq21paul", "5");
+  check(prepared.length === 0 && said().startsWith("Payment not prepared | "), "prepared without looking: " + said());
+  answers.channellist = list;
+  // Signed a moment ago, and the channels not read since: this page knows.
+  await fresh(); await choose(K); await review("5");
+  answers.channelpay = () => { answers.channellist = broken; return {status: "pending"}; };
+  await press("inst-send");
+  showSimple("send");
+  await transfer("tq21karim", "5");
+  check(prepared.length === 0 && said().startsWith("Payment not prepared | "), "a payment this page has just made is forgotten: " + said());
+  answers.channellist = list;
+"#,
+        );
+    }
+
+    /// The other way round: a payment kept waiting because the network was full
+    /// leaves by itself hours later, and a transfer without an answer may have
+    /// left. The review of an instant payment to the same person says it, and
+    /// lets the one that waits be canceled there.
+    #[test]
+    fn an_instant_payment_says_what_waits_over_the_chain() {
+        let hold = js_function("async function holdOffer(o){");
+        assert!(
+            hold.find("const open = instOpenLines(h.destinations.map(d => d.address));")
+                .unwrap()
+                < hold.find("call(\"holdpayment\"").unwrap(),
+            "a payment is offered to be kept before the look"
+        );
+        instant_runs(
+            "instant-waits",
+            r#"
+  const K = id("a"), card = () => seen(el("s-instant-pay").innerHTML);
+  const held = (to, more) => Object.assign({id: "h1", state: "waiting", destinations: [{address: to, units: 500000000}], max_fee: {units: 1}, seconds_left: 3600}, more || {});
+  let list = [];
+  answers.listheldpayments = () => ({payments: list});
+  addressBook = [{name: "Karim", address: "tq21karim"}, {name: "Paul", address: "tq21paul"}];
+  await choose(K);
+  await review("5");
+  check(!card().includes("transfer"), "said of nothing: " + card());
+  const again = async () => { await press("inst-edit"); await review("5"); };
+
+  // Waiting for them, by the name of its address: said, with its cancel.
+  list = [held("tq21karim")];
+  await again();
+  check(card().includes("A transfer of 5.00 Q21 to Karim is waiting, and will leave by itself. If this payment replaces it, cancel it first. | Cancel the waiting transfer"), card());
+  check(el("s-instant-pay").innerHTML.includes('data-held-cancel="h1"') && heldIds.has("h1"), "it cannot be canceled from there");
+  // Canceled: gone from the review.
+  list = [held("tq21karim", {state: "canceled"})];
+  await heldRefresh(true); paintInstantPay();
+  check(!card().includes("transfer"), "still said once canceled: " + card());
+  // Leaving at this very moment.
+  list = [held("tq21karim", {state: "departing"})];
+  await again();
+  check(card().includes("A transfer of 5.00 Q21 to Karim is leaving right now. If this payment replaces it, do not make this one.") && !card().includes("Cancel the waiting"), card());
+  // To someone else of the address book: nothing to say. To an address nobody
+  // vouches for: it may be theirs, and no name is put on it.
+  list = [held("tq21paul")];
+  await again();
+  check(!card().includes("transfer"), "said for Paul: " + card());
+  list = [held("tq21typed")];
+  await again();
+  check(card().includes("A transfer of 5.00 Q21 is waiting, and will leave by itself."), card());
+  // Several destinations: what goes to them.
+  list = [held("tq21karim", {destinations: [{address: "tq21karim", units: 100000000}, {address: "tq21paul", units: 700000000}]})];
+  await again();
+  check(card().includes("A transfer of 1.00 Q21 to Karim"), card());
+
+  // Asked for from their screen, the address typed by hand: it is for them.
+  list = [];
+  await press("inst-edit");
+  people = [contact({connected: false})]; await instTick(); await way("pay-chain");
+  await transfer("tq21hand", "5");
+  check(prepared.length === 1, "not prepared");
+  people = [contact()];
+  list = [held("tq21hand")];
+  await choose(K); await review("5");
+  check(card().includes("A transfer of 5.00 Q21 to Karim is waiting"), "the address given for them is forgotten: " + card());
+
+  // A transfer without an answer: it may have left, until History is looked at.
+  list = [];
+  await press("inst-edit");
+  showSimple("send");
+  await transfer("tq21karim", "7");
+  answers.sendtoaddress = () => { throw new Error("the wallet does not answer"); };
+  await fire("s-send-now", "click");
+  check(seen(el("s-send-result").innerHTML).startsWith("Result unknown"), seen(el("s-send-result").innerHTML));
+  await choose(K); await review("5");
+  check(card().includes("A transfer of 7.00 Q21 had no answer: it may have left. Look at History before paying again."), card());
+  showSimple("history");
+  await choose(K); await review("5");
+  check(!card().includes("no answer"), "said for ever: " + card());
+"#,
+        );
+    }
+
+    /// The name of a contact that went to someone else is said where one pays
+    /// them, by the instant way and by the other: the contact is still the
+    /// wallet it was.
+    #[test]
+    fn a_contact_whose_name_moved_is_told_before_paying() {
+        instant_runs(
+            "instant-moved-name",
+            r#"
+  const says = "Karim's @name now belongs to someone else. This contact still leads to the wallet you added.";
+  const at = n => seen(el(n).innerHTML).includes(says);
+  await choose(id("a"));
+  await review("1");
+  check(!at("s-instant-banner") && !at("s-instant-pay"), "said of a name that did not move");
+  await press("inst-edit");
+  people = [contact({name: null, name_moved: true})];
+  await instTick();
+  check(at("s-instant-banner"), seen(el("s-instant-banner").innerHTML));
+  await review("1");
+  check(at("s-instant-pay"), seen(el("s-instant-pay").innerHTML));
+  await press("inst-edit");
+  await review("999");
+  check(at("s-instant-why"), "above the channel: " + seen(el("s-instant-why").innerHTML));
+  people = [contact({name: null, name_moved: true, connected: false})];
+  await instTick();
+  check(at("s-instant-why"), seen(el("s-instant-why").innerHTML));
+  await way("pay-chain");
+  check(SCREEN === "send" && at("s-chain-note"), "over the chain: " + seen(el("s-chain-note").innerHTML));
+"#,
+        );
+    }
+
+    /// The channels are read every six seconds on every screen of the simple
+    /// mode, Receive and History included: a payment received is told on all of
+    /// them, and one reads Receive while waiting for one. It is a reading of
+    /// the node's memory. The payments of a channel, which are read from its
+    /// file, are asked for only when it moved; and nothing is read in the full
+    /// mode, nor out of sight. A wallet that does not answer at all is told
+    /// after fifteen seconds: nothing then says that a person is still there.
+    #[test]
+    fn the_channels_are_read_on_every_screen_of_the_simple_mode() {
+        let shown = js_function("function showSimple(name){");
+        assert!(shown.contains(r#"if (SCREEN !== "add") instTick();"#));
+        assert!(
+            js_function("function setMode(m){").contains(r#"if (MODE === "simple") instTick();"#)
+        );
+        assert!(js_function("async function simpleTick(){").contains("    chainNews();\n"));
+        instant_runs(
+            "instant-pace",
+            r#"
+  const every = timers.filter(t => t[1] === 6000);
+  check(every.length === 1 && timers.length === 1, "timers: " + timers.map(t => t[1]).join());
+  const turn = async () => { calls.length = 0; every[0][0](); await settle(); return sent("channellist").length; };
+  past = [{state: 7, time: 1, direction: "sent", amount: {units: 1}}];
+  await instTick();
+  instTo = id("a");
+  for (const s of ["home", "send", "pay", "receive", "history", "add"]){
+    SCREEN = s;
+    check(await turn() === 1, s + " is not followed");
+    check(sent("channelhistory").length === 0 && sent("channelarchive").length === 0, "the payments are read again though nothing moved: " + s);
+  }
+  SCREEN = "receive";
+  links = [channel({state: 8})]; past = past.concat({state: 8, time: 2, direction: "received", amount: {units: 100000000}});
+  await turn();
+  check(sent("channelhistory").length === 1 && strips.size === 1, "a payment is not told in Receive");
+  MODE = "full";
+  check(await turn() === 0 && calls.length === 0, "read in the full mode: " + JSON.stringify(calls));
+  MODE = "simple"; document.hidden = true;
+  check(await turn() === 0 && calls.length === 0, "read out of sight");
+  document.hidden = false;
+
+  // No answer, and no failure either.
+  SCREEN = "home";
+  let answer;
+  answers.contactlist = () => new Promise(ok => { answer = () => ok(people); });
+  const hung = instTick();
+  await breathe();
+  check(el("s-instant-count").textContent === "· 1 of 1 person connected", "said too early: " + el("s-instant-count").textContent);
+  const wait = queue.find(q => q[1] === 15000);
+  check(wait, "nothing waits for the answer");
+  wait[0]();
+  check(el("s-instant-count").textContent === "· updating…", "after fifteen seconds: " + el("s-instant-count").textContent);
+  answer();
+  await hung;
+  check(el("s-instant-count").textContent === "· 1 of 1 person connected", "the answer came: " + el("s-instant-count").textContent);
+  wait[0]();
+  check(!instStale, "an old wait speaks of a new reading");
+"#,
+        );
+    }
+
+    /// Someone is found by a contact's name, by the name they registered or
+    /// by their identity address, and called until they answer, calmly. What
+    /// is typed later wins over an earlier answer that comes late.
+    #[test]
+    fn a_person_to_add_is_found_and_called() {
+        instant_runs(
+            "instant-find",
+            r#"
+  people = []; links = [];
+  await instTick();
+  instAddOpen("home", "");
+  const type = async t => { el("s-add-field").value = t; await fire("s-add-form", "submit"); return seen(el("s-add-found").innerHTML); };
+  answers.namelookup = p => p.name === "sophie" ? {name: "sophie", registered: true, owner: id("d")} : {name: p.name, registered: false, pending: p.name === "soon"};
+  let said = await type("@Sophie");
+  check(said.startsWith("Found on the network | S | @sophie | Registered on the chain"), said);
+  check((await type("nobody")).startsWith("Not found | Ask this person for the @name"), await type("nobody"));
+  check((await type("soon")).startsWith("Being registered"), await type("soon"));
+  said = await type("tq21q" + "a".repeat(40));
+  check(said.includes("Identity address") && sent("namelookup").length === 5, said + " " + sent("namelookup").length);
+  // A slow answer to what was typed before.
+  let release;
+  answers.namelookup = p => p.name === "slow" ? new Promise(ok => { release = () => ok({name: "slow", registered: true, owner: id("e")}); }) : {name: p.name, registered: false};
+  el("s-add-field").value = "slow";
+  const first = fire("s-add-form", "submit");
+  await breathe();
+  await type("other");
+  release();
+  await first;
+  await breathe();
+  check(!el("s-add-found").innerHTML.includes("@slow"), "a late answer replaced a newer one");
+
+  // The name of a contact went to someone else: said on the contact, and the
+  // new holder is not taken for it.
+  people = [contact({owner: id("d"), label: "sophie", name: null, name_moved: true})];
+  await instTick();
+  answers.namelookup = p => ({name: "sophie", registered: true, owner: id("e")});
+  said = await type("@sophie");
+  check(said.includes("sophie | online | · | in your contacts | its name now belongs to someone else"), "nothing says the name moved: " + said);
+  check(said.includes("Found on the network | This is not your contact sophie: it is another wallet. | S | @sophie"), "the new holder passes for the contact: " + said);
+  people = [];
+  await instTick();
+
+  // Added, then called: away at first, tried again by itself, then there.
+  answers.namelookup = p => ({name: "sophie", registered: true, owner: id("d")});
+  await type("sophie");
+  el("s-add-label").value = "Sophie";
+  answers.contactadd = p => { people = [contact({owner: id("d"), label: p.label, verified: false, connected: false, connection: null, node_id: null})]; return people[0]; };
+  let tries = 0;
+  answers.contactconnect = p => {
+    if (p.check) return {status: tries < 2 ? "unreachable" : "connected"};
+    tries++;
+    if (tries === 2){ people[0].connected = true; people[0].connection = 7; people[0].node_id = id("4"); }
+    return {status: "dialing"};
+  };
+  answers.verifications = () => [];
+  answers.contactverify = () => ({status: "started"});
+  const heard = new Set();
+  onWait = () => heard.add(seen(el("s-add-check").innerHTML).split(" | ")[0]);
+  await add("add-new");
+  await settle();
+  check(sent("contactadd")[0][1] === '{"label":"Sophie","name":"sophie"}', sent("contactadd")[0][1]);
+  check(tries === 2 && heard.has("Calling this contact…") && heard.has("Trying to reach this contact…"), tries + " " + [...heard].join(" / "));
+  check(sent("contactverify").length === 1, "the words were not asked for once connected");
+  // Left: nothing goes on behind.
+  people[0].connected = false; tries = 0; calls.length = 0;
+  instAddOpen("home", "");
+  await add("add-pick", id("d"));
+  showSimple("home");
+  await settle();
+  check(sent("contactconnect").length <= 1 && sent("contactverify").length === 0, "the call goes on after leaving: " + JSON.stringify(calls));
+"#,
+        );
+    }
+
+    /// Instant payment is offered to someone paid three times in thirty days
+    /// at the same address, once, and to nobody with a channel. The count is
+    /// made of this wallet's own payments, each looked up once; a payment to
+    /// another address, or an older one, does not count.
+    #[test]
+    fn the_suggestion_counts_only_payments_to_that_address_in_30_days() {
+        instant_runs(
+            "instant-offer",
+            r#"
+  const day = 86400, today = Math.floor(Date.now() / 1000);
+  let sends = [];
+  const pay = (n, age, to, more) => Object.assign({txid: String(n).repeat(64).slice(0, 64), height: 1000 - n, timestamp: today - age, to: to}, more || {});
+  answers.listtransactions = p => ({movements: p.kind === "send" && p.limit === 20 ? sends : []});
+  answers.getblock = p => ({transactions: sends.filter(m => m.height === p.height).map(m => ({txid: m.txid, outputs: [{address: m.to}, {address: "tq21change"}]}))});
+  answers.gettransaction = p => ({transaction: {outputs: [{address: sends.find(m => m.txid === p.txid).to}]}});
+  people = []; links = [];
+  addressBook = [{name: "Sophie", address: "tq21sophie", looks_like: null}, {name: "Marc", address: "tq21marc", looks_like: null}];
+  await instTick();
+  showSimple("send");
+  const pick = async to => { el("s-to").value = to; await fire("s-contacts", "click", button("to", to)); await settle(); return !el("s-instant-offer").hidden; };
+  const again = () => { instOffered.clear(); instOfferFor = ""; instOffer = null; lastHeight++; };
+
+  // Two payments, or a third one past thirty days, or to someone else: no.
+  sends = [pay(1, day, "tq21sophie"), pay(2, 2 * day, "tq21SOPHIE")];
+  check(!(await pick("tq21sophie")), "offered after two payments");
+  again(); sends.push(pay(3, 31 * day, "tq21sophie"));
+  check(!(await pick("tq21sophie")), "a payment older than thirty days counts");
+  again(); sends[2] = pay(4, 3 * day, "tq21marc");
+  check(!(await pick("tq21sophie")), "a payment to someone else counts");
+  // Three, one of them still waiting for its block: yes, with its count.
+  again(); sends[2] = pay(5, 0, "tq21sophie", {height: null, pending: true});
+  check(await pick("tq21sophie"), "not offered after three payments");
+  let said = seen(el("s-instant-offer").innerHTML);
+  check(said.startsWith("Do you pay Sophie often?") && said.includes("ready in about 12 min.") && said.includes("Sophie's wallet must be open for this."), said);
+  check(el("s-contacts").innerHTML.includes("3 payments in 30 days"), seen(el("s-contacts").innerHTML));
+  // Later: gone, and not offered again to them before the next launch.
+  await fire("s-instant-offer", "click", button("offer-later"));
+  check(el("s-instant-offer").hidden, "Later does nothing");
+  await pick("tq21marc");
+  check(!(await pick("tq21sophie")), "offered twice to the same person");
+  // Each payment in a block is looked up once.
+  calls.length = 0; again();
+  await pick("tq21marc"); again(); await pick("tq21sophie");
+  check(sent("getblock").length === 0, "blocks read again: " + sent("getblock").length);
+  // Yes: on to adding them. Only an address is known of them: their name is
+  // not looked for, since whoever registered it would be shown as them.
+  check(!el("s-instant-offer").hidden, "not offered again after a new launch");
+  people = [contact({label: "Karim"})];
+  await instTick();
+  answers.namelookup = p => ({name: p.name, registered: true, owner: id("e")});
+  await fire("s-instant-offer", "click", button("offer-yes"));
+  await settle();
+  check(SCREEN === "add" && instAdd.step === 1 && instAdd.from === "send" && el("s-add-field").value === "", "not on to adding them");
+  said = seen(el("s-add-found").innerHTML);
+  check(sent("namelookup").length === 0 && !said.includes("Found on the network"), "a stranger is offered in their place: " + said);
+  check(said.startsWith("Ask this person for their @name or identity address. | In your contacts | K | Karim"), said);
+  people = [];
+  await instTick();
+  // The list of the payments costs the node a walk over its blocks: read
+  // once for each height, whoever is chosen, and again after a failure.
+  showSimple("send"); again(); calls.length = 0;
+  for (const to of ["tq21marc", "tq21sophie", "tq21marc", "tq21sophie"]) await pick(to);
+  check(sent("listtransactions").length === 1, "listed " + sent("listtransactions").length + " times at one height");
+  lastHeight++; await pick("tq21marc");
+  check(sent("listtransactions").length === 2, "not listed again at a new height");
+  const good = answers.listtransactions;
+  answers.listtransactions = () => { throw new Error("busy"); };
+  again(); await pick("tq21sophie");
+  check(el("s-instant-offer").hidden, "offered without a count");
+  answers.listtransactions = good; instOfferFor = "";
+  check(await pick("tq21sophie"), "a failure is kept");
+  // A wallet where the list takes seconds is asked once for the launch.
+  await fire("s-instant-offer", "click", button("offer-later"));
+  answers.listtransactions = p => { now += 1500; return good(p); };
+  again(); calls.length = 0;
+  for (const to of ["tq21marc", "tq21sophie", "tq21marc"]){ await pick(to); lastHeight++; }
+  check(sent("listtransactions").length === 1, "a slow list read " + sent("listtransactions").length + " times");
+  answers.listtransactions = good; instSends = null; again();
+  await pick("tq21sophie");
+  await fire("s-instant-offer", "click", button("offer-later"));
+
+  // Someone with a channel already, or an address nobody knows: no offer.
+  people = [contact({label: "Sophie"})]; links = [channel()];
+  await instTick();
+  showSimple("send"); again();
+  check(!(await pick("tq21sophie")), "offered to someone with a channel");
+  again(); sends = [1, 2, 3].map(n => pay(n + 5, day, "tq21stranger"));
+  check(!(await pick("tq21stranger")), "offered to an address without a name");
+  // Before the activation: nothing is counted.
+  instOn = false; again(); calls.length = 0;
+  await pick("tq21marc");
+  check(sent("listtransactions").length === 0, "counted before the activation");
+"#,
+        );
+    }
+
+    /// The instant payments show among the latest movements and in the
+    /// History screen, in their place in time and under their filter, though
+    /// the chain does not have them. A list that stops somewhere takes none
+    /// older than its end, and a channel is read again only when it moved.
+    #[test]
+    fn instant_payments_take_their_place_in_the_history() {
+        instant_runs(
+            "instant-history",
+            r#"
+  const when = l => l.map(m => (m.instant ? "i" : "c") + m.timestamp).join(" ");
+  past = [{state: 5, time: 500, direction: "sent", amount: {units: 300000000}}, {state: 6, time: 900, direction: "received", amount: {units: 250000001}},
+          {state: 7, time: 950, direction: "added", amount: {units: 100000000}}];
+  answers.channelarchive = () => [{channel_id: id("9"), peer_owner: id("f")}];
+  const all = answers.channelhistory;
+  answers.channelhistory = p => p.channel_id === id("9") ? [{state: 1, time: 100, direction: "sent", amount: {units: 100000000}}] : all(p);
+  await instTick();
+  check(sent("channelhistory").length === 2, "read " + sent("channelhistory").length + " channels");
+  await instTick();
+  check(sent("channelhistory").length === 2, "read again though nothing moved");
+  links = [channel({state: 8, in_flight: true})];
+  await instTick();
+  check(sent("channelhistory").length === 2, "read before the payment settled");
+  links = [channel({state: 8})]; past = past.concat({state: 8, time: 1000, direction: "sent", amount: {units: 100000000}});
+  await instTick();
+  check(sent("channelhistory").length === 3, "a payment is missed");
+  await instTick();
+  check(sent("channelhistory").length === 3, "read again though nothing moved since");
+  // The state first, its line a moment later: it is not missed.
+  links = [channel({state: 9})];
+  await instTick();
+  past = past.concat({state: 9, time: 1001, direction: "received", amount: {units: 100000000}});
+  await instTick();
+  check(when(instWith([], "receive", true)).startsWith("i1001"), "a line written late is missed");
+  past.pop(); links = [channel({state: 8})];
+  await instTick();
+
+  const chain = [{txid: "a", timestamp: 980, kind: "mining"}, {txid: "b", timestamp: 600, kind: "send"}];
+  check(when(instWith(chain, "all", true)) === "i1000 c980 i900 c600 i500 i100", when(instWith(chain, "all", true)));
+  check(when(instWith(chain, "all", false)) === "i1000 c980 i900 c600", "older than where the list stops: " + when(instWith(chain, "all", false)));
+  check(when(instWith([], "receive", true)) === "i900" && when(instWith([], "send", true)) === "i1000 i500 i100", "the filter is not kept");
+  check(when(instWith(chain, "mining", true)) === "c980 c600", "an instant payment among the rewards");
+  const waiting = [{txid: "c", timestamp: 0, pending: true}].concat(chain);
+  check(when(instWith(waiting, "all", true)).startsWith("c0 i1000"), "a payment waiting for its block is not first");
+  // The time of a block is its miner's: two movements of the chain are never
+  // exchanged, whatever their times.
+  const odd = [{txid: "d", timestamp: 700}, {txid: "e", timestamp: 990}, {txid: "f", timestamp: 650}];
+  check(when(instWith(odd, "all", true)).replace(/i\d+ ?/g, "").trim() === "c700 c990 c650", "the chain is put in another order: " + when(instWith(odd, "all", true)));
+  // One just made comes first: above a block dated later than now, and above
+  // a payment that was already waiting for its block.
+  const today = Math.floor(Date.now() / 1000);
+  const ahead = [{txid: "7", timestamp: 0, pending: true}, {txid: "8", timestamp: today + 900}, {txid: "9", timestamp: 600}];
+  instWith(ahead, "all", true);
+  const kept = instPasts.get(id("1")).rows;
+  kept.push({state: 9, time: today + 2, direction: "sent", amount: {units: 1}});
+  check(when(instWith(ahead, "all", true)).startsWith("i" + (today + 2) + " c0 c" + (today + 900)), "under an older movement: " + when(instWith(ahead, "all", true)));
+  kept.pop();
+  const row = m => seen(instMoveRow(m, false));
+  const list = instWith([], "all", true);
+  check(row(list[0]).startsWith("Instant payment to Karim | ") && row(list[0]).endsWith("| · | paid through the private channel | − 1.00 Q21"), row(list[0]));
+  check(row(list[1]).startsWith("Instant payment from Karim | ") && row(list[1]).endsWith("| · | available for instant payments | + 2.50000001 Q21"), row(list[1]));
+  // With someone who is no contact any more: no name is made up.
+  check(row(list[3]).startsWith("Instant payment | "), row(list[3]));
+  // A channel that closes, or is over: what was received there can no longer
+  // be sent back the same way, and nothing says it can.
+  links = [channel({state: 8, phase: "closing"})];
+  await instTick();
+  const after = instWith([], "receive", true);
+  check(row(after[0]).startsWith("Instant payment from Karim | ") && !/available|·/.test(row(after[0])), row(after[0]));
+  links = [];
+  await instTick();
+  check(!/available|·/.test(row(instWith([], "receive", true)[0])), row(instWith([], "receive", true)[0]));
+"#,
+        );
+        assert!(js_function("function paintSimpleRecent(h){")
+            .contains("instWith(all, \"all\", all.length < 3).slice(0, 3)"));
+        assert!(js_function("function paintSimpleHistory(h, limit){")
+            .contains("instWith(list, sKind, list.length < asked)"));
+    }
+
+    /// A payment received through a channel is told once, in one line, with
+    /// who, how much and when. What was there when the page opened is no news,
+    /// however late it is read; what came to a channel opened since is. The
+    /// line and the one of the latest activity come from the same reading.
+    #[test]
+    fn a_payment_received_is_told_once_in_one_line() {
+        instant_runs(
+            "instant-strip",
+            r#"
+  const at = Math.floor(new Date(new Date().setHours(12, 34, 0, 0)).getTime() / 1000);
+  const told = () => seen(el("s-strips").innerHTML), close = async key => fire("s-strips", "click", button("strip", key));
+  const got = (state, units, time) => ({state: state, time: time || at, direction: "received", amount: {units: units}});
+  const line = (state, amount) => channel({state: state, local_balance: 1204000000 + amount});
+  simpleHistory = {movements: []};
+
+  // The payments of before: read, listed, and not told. One whose line comes
+  // late, for the state the channel already had, is one of them.
+  past = [got(5, 100000000), got(6, 200000000)];
+  await instTick();
+  check(told() === "", "old payments are told as new: " + told());
+  past = past.concat(got(7, 300000000));
+  await instTick();
+  check(told() === "", "a line written late is told as new: " + told());
+
+  // One arrives: told, with the exact amount, the name and the time.
+  links = [line(8, 0)]; past = past.concat(got(8, 2500000001));
+  painted = 0;
+  await instTick();
+  check(told() === "You received 25.00000001 Q21 from Karim | · | instant payment, 12:34 PM | Close", told());
+  check(painted === 1 && when(instWith([], "receive", true)).startsWith("i" + at), "the latest activity does not have it");
+  await instTick();
+  check(told().includes("25.00000001"), "gone by itself: " + told());
+  // More from the same person while it is there: one line, the sum.
+  links = [line(10, 0)]; past = past.concat(got(9, 1, at - 60), got(10, 100000000, at - 30));
+  await instTick();
+  check(told() === "You received 26.00000002 Q21 from Karim | · | 3 instant payments, the last at 12:34 PM | Close", told());
+  // On every screen, folded or not, and it has one button.
+  await fire("s-instant-fold", "click");
+  for (const s of ["send", "receive", "history", "home"]){ showSimple(s); await instTick(); check(told().includes("26.00000002"), "not on " + s); }
+  await fire("s-instant-fold", "click");
+  check((el("s-strips").innerHTML.match(/<button/g) || []).length === 1, "more than one button");
+  // Closed: gone, and only what comes next is told.
+  await close("instant " + id("a"));
+  check(told() === "", "Close does nothing");
+  await instTick();
+  check(told() === "", "told twice");
+  links = [line(11, 0)]; past = past.concat(got(11, 700000000));
+  await instTick();
+  check(told().startsWith("You received 7.00 Q21 from Karim | · | instant payment, "), told());
+  await close("instant " + id("a"));
+
+  // What this wallet sends is no arrival.
+  links = [line(12, 0)]; past = past.concat({state: 12, time: at, direction: "sent", amount: {units: 100000000}});
+  await instTick();
+  check(told() === "", "a payment sent is told as received: " + told());
+
+  // Two people: two lines, each with its own sum.
+  people = [contact(), contact({label: "Alice", owner: id("b"), node_id: id("4")})];
+  const hers = [];
+  const all = answers.channelhistory;
+  answers.channelhistory = p => p.channel_id === id("2") ? hers : all(p);
+  // Her channel opened during the session: everything received in it is news,
+  // even seen for the first time already open.
+  lastHeight = 120;
+  links = [line(13, 0), channel({channel_id: id("2"), peer_owner: id("b"), state: 2, funding_height: 112})];
+  hers.push(got(1, 100000000), got(2, 200000000)); past = past.concat(got(13, 400000000));
+  await instTick();
+  check(told().includes("You received 4.00 Q21 from Karim") && told().includes("You received 3.00 Q21 from Alice | · | 2 instant payments"), told());
+  LANG = "fr"; paintStrips();
+  check(told().includes("Vous avez reçu 3,00 Q21 d'Alice | · | 2 paiements instantanés, le dernier à 12:34 | Fermer") && told().includes("Vous avez reçu 4,00 Q21 de Karim | · | paiement instantané, 12:34"), told());
+  LANG = "en";
+  await close("instant " + id("a")); await close("instant " + id("b"));
+
+  // One first listed late though it is older than the page: nothing is told
+  // of what it holds, only of what comes next.
+  links = links.concat(channel({channel_id: id("3"), peer_owner: id("b"), state: 4, funding_height: 60}));
+  const third = [got(3, 100000000), got(4, 100000000)];
+  const both = answers.channelhistory;
+  answers.channelhistory = p => p.channel_id === id("3") ? third : both(p);
+  await instTick();
+  check(told() === "", "an older channel is told as opened now: " + told());
+  // A channel that cannot be read holds back none of the others.
+  answers.channelhistory = p => { if (p.channel_id === id("1")) throw new Error("unreadable"); return p.channel_id === id("3") ? third : both(p); };
+  links = [line(14, 0), links[1], channel({channel_id: id("3"), peer_owner: id("b"), state: 5, funding_height: 60})];
+  third.push(got(5, 500000000));
+  await instTick();
+  check(told().startsWith("You received 5.00 Q21 from Alice"), "held back by another channel: " + told());
+  await close("instant " + id("b"));
+
+  // The channel closes with a last payment not read yet: told from the list
+  // of the channels that are over. One that was over before the page is not.
+  third.push(got(6, 600000000));
+  links = links.slice(1, 2);
+  answers.channelarchive = () => [{channel_id: id("3"), peer_owner: id("b")}, {channel_id: id("9"), peer_owner: id("b")}];
+  const before = answers.channelhistory;
+  answers.channelhistory = p => p.channel_id === id("9") ? [got(1, 900000000)] : before(p);
+  await instTick();
+  check(told().startsWith("You received 6.00 Q21 from Alice | · | instant payment"), "the last payment of a channel: " + told());
+  await close("instant " + id("b"));
+  // Another day: the date is written, never "just now".
+  links = [channel({channel_id: id("2"), peer_owner: id("b"), state: 3, funding_height: 112})];
+  hers.push(got(3, 100000000, at - 3 * 86400));
+  await instTick();
+  check(/instant payment, \d+\/\d+\/\d+/.test(told()), told());
+  // With someone who is no contact: no name is made up.
+  people = [contact()];
+  await close("instant " + id("b"));
+  links = [channel({channel_id: id("2"), peer_owner: id("b"), state: 4, funding_height: 112})];
+  hers.push(got(4, 100000000));
+  await instTick();
+  check(told().startsWith("You received 1.00 Q21 | · | instant payment, "), told());
+  function when(l){ return l.map(m => (m.instant ? "i" : "c") + m.timestamp).join(" "); }
+"#,
+        );
+        // The page opened while the node still started: the first list it gives
+        // is what was there.
+        instant_runs(
+            "instant-strip-late",
+            r#"
+  const told = () => seen(el("s-strips").innerHTML);
+  past = [{state: 7, time: 5, direction: "received", amount: {units: 100000000}}];
+  answers.channellist = () => { throw new Error("the wallet does not answer"); };
+  await instTick();
+  answers.channellist = () => links;
+  // The list of the channels that are over cannot be read: the payments of
+  // the others are told all the same.
+  answers.channelarchive = () => { throw new Error("unreadable"); };
+  // A payment is settling in the first list: its line is not one of before.
+  links = [channel({in_flight: true})];
+  await instTick();
+  check(told() === "", told());
+  links = [channel({state: 8})]; past = past.concat({state: 8, time: 6, direction: "received", amount: {units: 200000000}});
+  await instTick();
+  check(told().startsWith("You received 2.00 Q21 from Karim"), told());
+"#,
+        );
+        // One region, announced by a screen reader, under the bar whatever the
+        // scroll, and out of the way of the notes over every page.
+        assert!(PAGE.contains(
+            r#"<div class="s-strips" id="s-strips" role="status" aria-atomic="false"></div>"#
+        ));
+        assert!(PAGE.contains(".s-strips{position:sticky;top:0;z-index:15;"));
+        assert!(js_function("function paintStrips(){").contains("zone.style.top = "));
+        assert!(
+            PAGE.find(r#"id="instant-late""#).unwrap() < PAGE.find(r#"id="s-strips""#).unwrap()
+        );
+        assert!(PAGE.find(r#"id="s-strips""#).unwrap() < PAGE.find(r#"id="s-home""#).unwrap());
+    }
+
+    /// A transfer on the chain is told twice: when the network has it, then
+    /// when a block does. Nothing of before the page opened is told, nothing
+    /// twice, and nothing that is this wallet's own money coming back.
+    #[test]
+    fn a_transfer_is_told_when_it_arrives_and_when_it_is_confirmed() {
+        // What the page reads in the node's answers is what the node writes.
+        assert!(include_str!("sig.rs").contains(r#"SchemeId::Policy => "policy","#));
+        assert!(include_str!("rpc.rs").contains(r#""transaction not found""#));
+        instant_runs(
+            "instant-chain",
+            r#"
+  const now = Math.floor(Date.now() / 1000), told = () => seen(el("s-strips").innerHTML).replace(/ \| · \| \d+:\d\d [AP]M/g, "");
+  const close = async key => fire("s-strips", "click", button("strip", key));
+  const tx = n => String(n).padStart(64, "0");
+  const row = (n, units, more) => Object.assign({txid: tx(n), kind: "receive", received: {units: units}, height: 90, timestamp: now - 60}, more || {});
+  const wait = {pending: true, height: null, timestamp: now};
+  let rows = [];
+  // What each transaction spends and pays; a transfer by default.
+  const txs = {};
+  const pays = (n, inputs, outputs) => { txs[tx(n)] = {inputs: inputs.map(i => ({txid: tx(i[0]), index: i[1]})), outputs: outputs.map(s => ({scheme: s}))}; };
+  pays(1000, [[2000, 0]], ["ML-DSA-87", "ML-DSA-87"]);
+  answers.listtransactions = p => { if (p.kind !== "receive") throw new Error("another list"); return {movements: rows.slice(0, p.limit)}; };
+  let missing = "transaction not found";
+  answers.gettransaction = p => { const n = p.txid; if (!txs[n]) throw new Error(missing); const r = rows.find(x => x.txid === n);
+    return {confirmed: !r || r.pending !== true, transaction: txs[n]}; };
+  const plain = n => { pays(n, [[1000, 0]], ["ML-DSA-87", "ML-DSA-87"]); return n; };
+  const look = async () => { chainAt = 0; await chainNews(); };
+  links = [];
+  await instTick();
+
+  // The first list is what was there: confirmed, or still waiting.
+  rows = [row(plain(2), 200000000, wait), row(plain(1), 100000000)];
+  await look();
+  check(told() === "", "a transfer of before is told: " + told());
+  // One of it is confirmed: that is news.
+  simpleSeenHeight = 90;
+  rows = [row(2, 200000000), row(1, 100000000)];
+  await look();
+  check(told() === "You received 2.00 Q21 | · | transfer confirmed, added to your balance | Close", told());
+  check(simpleSeenHeight === null, "the latest activity is not read with it");
+  await close("received");
+
+  // One arrives, then is confirmed: two lines, one after the other.
+  rows = [row(plain(3), 1000000001, wait)].concat(rows);
+  await look();
+  check(told() === "A transfer is arriving: 10.00000001 Q21 | · | the network is confirming it, you can use it afterwards | Close", told());
+  await look();
+  check(told().split("arriving").length === 2, "told again: " + told());
+  rows = rows.map(r => r.txid === tx(3) ? row(3, 1000000001) : r);
+  await look();
+  check(told() === "You received 10.00000001 Q21 | · | transfer confirmed, added to your balance | Close", told());
+  // The block goes away in a reorganization, then comes back: nothing twice.
+  await close("received");
+  rows = rows.map(r => r.txid === tx(3) ? row(3, 1000000001, wait) : r);
+  await look();
+  check(told() === "", "a reorganization tells it again: " + told());
+  rows = rows.map(r => r.txid === tx(3) ? row(3, 1000000001) : r);
+  await look();
+  check(told() === "", "received twice: " + told());
+
+  // Several: one line of each kind, the sum and the count.
+  rows = [row(plain(4), 100000000, wait), row(plain(5), 200000000, wait), row(plain(6), 300000000), row(plain(7), 400000000)].concat(rows);
+  await look();
+  check(told().includes("2 transfers are arriving: 3.00 Q21 | · | the network is confirming them, you can use them afterwards") && told().includes("You received 7.00 Q21 | · | 2 transfers confirmed, added to your balance"), told());
+  // The line of the arriving ones closed: what comes next alone is told, and
+  // each one is still told once confirmed.
+  await close("arriving"); await close("received");
+  rows = [row(plain(8), 500000000, wait)].concat(rows);
+  await look();
+  check(told().startsWith("A transfer is arriving: 5.00 Q21"), told());
+  // One is replaced by its sender with a higher fee, one goes from the
+  // network: the line counts the transfers that are there now.
+  rows = [row(plain(9), 500000000, wait)].concat(rows.filter(r => ![tx(8), tx(4)].includes(r.txid)));
+  delete txs[tx(8)]; delete txs[tx(4)];
+  await look();
+  check(told().startsWith("A transfer is arriving: 5.00 Q21"), "a replaced transfer is counted twice: " + told());
+  rows = rows.filter(r => r.txid !== tx(9)); delete txs[tx(9)];
+  await look();
+  check(told() === "", "a transfer that is gone is still announced: " + told());
+
+  // Confirmed further down the list than the ten rows read: asked for by
+  // itself, and told.
+  rows = [row(plain(10), 600000000, wait)].concat(rows);
+  await look();
+  await close("arriving");
+  rows = Array.from({length: 11}, (x, i) => row(plain(20 + i), 1, {pending: false})).concat([row(10, 600000000)], rows.slice(1));
+  await look();
+  check(told().startsWith("You received 6.00000011 Q21 | · | 12 transfers confirmed"), "lost past the ten rows: " + told());
+  await close("received");
+
+  // A wallet that catches up: nothing older than two days is poured out.
+  rows = [row(plain(40), 100000000, {timestamp: now - 2 * 86400 - 60}), row(plain(41), 200000000, {timestamp: now - 86400})].concat(rows);
+  await look();
+  check(told().startsWith("You received 2.00 Q21 | · | transfer confirmed"), "old transfers are told: " + told());
+  await close("received");
+
+  // One's own money: the end of a channel agreed by both, the sweep and the
+  // claim of a close made alone. Each spends one coin that no key holds, or
+  // that a closing left.
+  links = [channel({phase: "forcing", funding_txid: tx(500)}), channel({channel_id: id("2"), phase: "closing", close_txid: tx(68)})];
+  await instTick();
+  pays(500, [[1000, 0]], ["policy", "ML-DSA-87"]);
+  pays(510, [[500, 0]], ["policy", "ML-DSA-87"]);
+  pays(520, [[1000, 1]], ["policy"]);
+  pays(60, [[500, 0]], ["ML-DSA-87", "ML-DSA-87"]);
+  pays(61, [[510, 0]], ["ML-DSA-87"]);
+  pays(62, [[510, 1]], ["ML-DSA-87"]);
+  pays(63, [[520, 0]], ["ML-DSA-87"]);
+  pays(530, [[500, 0]], ["ML-DSA-87"]);
+  pays(64, [[530, 0]], ["ML-DSA-87"]);
+  for (const n of [60, 61, 62, 64, 68]) for (const more of [wait, {}]){
+    rows = [row(n, 100000000, more)].concat(rows.filter(r => r.txid !== tx(n)));
+    await look();
+    check(told() === "", "one's own money is told as a transfer: " + n + ": " + told());
+  }
+  // In the latest activity, no payment from anybody: the channel it closes,
+  // or one's own money.
+  check(instBackTitle(row(61, 1)) === "From a private channel or a swap" && instBackTitle(row(1, 1)) === null, String(instBackTitle(row(61, 1))));
+  // The end of a swap spends a contract that no channel of this wallet
+  // explains, as a payment shaped by its sender does: told, without its origin.
+  rows = [row(63, 100000000)].concat(rows);
+  await look();
+  check(told() === "1.00 Q21 were added to your balance | · | the network has confirmed | Close" && instBackTitle(rows[0]) === "Added to your balance", "the end of a swap: " + told());
+  // Its transaction may be seen before the channel is read as closing.
+  links = [channel({funding_txid: tx(540)})];
+  await instTick();
+  pays(540, [[1000, 0]], ["policy", "ML-DSA-87"]);
+  pays(72, [[540, 0]], ["ML-DSA-87", "ML-DSA-87"]);
+  rows = [row(72, 100000000, wait)].concat(rows);
+  await look();
+  check(!/arriving|received/.test(told()), told());
+  check(instBackTitle(rows[0]) === "Channel closing with Karim", String(instBackTitle(rows[0])));
+  strips.clear(); paintStrips();
+  // What a stranger pays is a transfer, taken whole or not. The whole change
+  // of an opening: what was before holds a contract, and spent an ordinary
+  // coin. The whole share of a closing both agreed on: it spent a contract,
+  // and holds none. The change of an addition: it spent two coins.
+  const tells = async (what, says, title) => { await look(); check(told() === says, what + ": " + told()); check(instBackTitle(rows[0]) === (title || null), what + ", called: " + instBackTitle(rows[0])); strips.clear(); paintStrips(); };
+  const GOT = "You received 1.00 Q21 | · | transfer confirmed, added to your balance | Close";
+  links = [channel({phase: "closing", funding_txid: tx(500), close_txid: tx(60), close_height: 90})];
+  await instTick(); strips.clear(); paintStrips();
+  pays(700, [[1000, 0]], ["policy", "ML-DSA-87"]);
+  pays(71, [[700, 1]], ["ML-DSA-87"]);
+  rows = [row(71, 100000000)].concat(rows);
+  await tells("the change of an opening", GOT);
+  pays(73, [[60, 1]], ["ML-DSA-87"]);
+  rows = [row(73, 100000000)].concat(rows);
+  await tells("the share of an agreed closing", GOT);
+  pays(560, [[500, 0], [1000, 0]], ["policy", "ML-DSA-87"]);
+  pays(74, [[560, 1]], ["ML-DSA-87"]);
+  rows = [row(74, 100000000)].concat(rows);
+  await tells("the change of an addition", GOT);
+  pays(570, [], ["ML-DSA-87"]); txs[tx(570)].coinbase = true; txs[tx(570)].inputs = [{txid: tx(0), index: 0}];
+  pays(75, [[570, 0]], ["ML-DSA-87"]);
+  rows = [row(75, 100000000)].concat(rows);
+  await tells("a reward paid whole", GOT);
+  // The claim of a channel whose other side had nothing left, and that this
+  // wallet no longer knows: it may be either. The money is told, and nothing
+  // is said of where it comes from.
+  links = [];
+  await instTick();
+  pays(76, [[530, 0]], ["ML-DSA-87"]);
+  rows = [row(76, 100000000, wait)].concat(rows);
+  await look();
+  check(told() === "1.00 Q21 are arriving | · | the network is confirming it, you can use it afterwards | Close", told());
+  rows[0] = row(76, 100000000);
+  await tells("one that may be either", "1.00 Q21 were added to your balance | · | the network has confirmed | Close", "Added to your balance");
+
+  // In a list, before anything was looked at: no word on where it is from.
+  // Looked at before the list is shown, each is called what it is.
+  links = [channel({phase: "closing", funding_txid: tx(540)})];
+  await instTick(); strips.clear(); paintStrips();
+  pays(77, [[540, 0]], ["ML-DSA-87", "ML-DSA-87"]); plain(78);
+  const soon = [row(77, 100000000, wait), row(78, 100000000, wait), row(79, 100000000, Object.assign({}, wait, {kind: "send"}))];
+  check(soon.map(instBackTitle).join() === "Q21 arriving,Q21 arriving,", "a title before it is known: " + soon.map(instBackTitle).join());
+  await chainNames({movements: soon});
+  check(instBackTitle(soon[0]) === "Channel closing with Karim" && instBackTitle(soon[1]) === null, "looked at, and called: " + soon.map(instBackTitle).join());
+  calls.length = 0;
+  await chainNames({movements: soon});
+  check(sent("gettransaction").length === 0, "looked at each time the list is read");
+
+  // The block comes before the page has read that the channel closes: read
+  // before the list is shown, and called by its name at once.
+  const first = async (m, says, what) => { await chainNames({movements: [m]}); check(instBackTitle(m) === says, what + ": " + instBackTitle(m)); };
+  const fresh = () => { instChannels = []; instArchived = null; instBack.clear(); instFundings.clear(); chainKnown.clear(); chainNamed.clear(); calls.length = 0; };
+  links = [channel({funding_txid: tx(540)})];
+  await instTick();
+  links = [channel({phase: "closing", funding_txid: tx(540), close_txid: tx(771)})];
+  await first(row(771, 100000000), "Channel closed with Karim", "its block came first");
+  // A page that opens: the end of a channel, then one that was put away.
+  fresh();
+  await first(row(771, 100000000), "Channel closed with Karim", "a page that opens");
+  calls.length = 0;
+  await first(row(771, 100000000), "Channel closed with Karim", "a page that opens, again");
+  check(calls.length === 0, "a name known is read again: " + calls.map(c => c.method).join());
+  links = []; fresh();
+  answers.channelarchive = () => [{channel_id: id("1"), peer_owner: id("a"), closed_height: 90, came_back: 100000000}];
+  await first(row(772, 100000000), "Channel closed with Karim", "put away before the page opens");
+  // The money claimed after a closing alone, not final yet.
+  links = [channel({phase: "forcing", funding_txid: tx(777)})]; fresh();
+  answers.channelarchive = () => [];
+  pays(540, [[777, 0]], ["policy", "ML-DSA-87"]);
+  pays(773, [[540, 0]], ["ML-DSA-87"]);
+  await first(row(773, 100000000), "From a private channel or a swap", "claimed, and in a block");
+  // The same once the node has put the channel away: this page knew it. By a
+  // coin of its own the closing left, or by the contract it left.
+  pays(778, [[540, 1]], ["ML-DSA-87"]);
+  links = []; await instTick();
+  chainKnown.clear(); chainNamed.clear();
+  await first(row(773, 100000000), "From a private channel or a swap", "claimed, and put away");
+  await first(row(778, 100000000), "From a private channel or a swap", "claimed by a plain coin, and put away");
+  // A page that opens on a closing no block has yet, before anything else of
+  // the channels was read: not told as money that comes from elsewhere.
+  links = [channel({phase: "closing", funding_txid: tx(888)})]; fresh();
+  pays(888, [[1000, 0]], ["policy", "ML-DSA-87"]);
+  pays(779, [[888, 0]], ["ML-DSA-87", "ML-DSA-87"]);
+  instOn = false; strips.clear(); paintStrips();
+  const before = rows; rows = [row(779, 100000000, wait)].concat(rows);
+  await look();
+  check(told() === "", "a closing already waiting is told as an arrival: " + told());
+  check(instBackTitle(rows[0]) === "Channel closing with Karim", "a closing already waiting: " + instBackTitle(rows[0]));
+  instOn = true; rows = before;
+  // Someone who pays straight from a contract of theirs, or with a coin that
+  // one left, the wallet having a channel of its own: told, and nothing is said
+  // of where it comes from.
+  links = [channel({funding_txid: tx(888)})]; fresh(); await instTick();
+  pays(800, [[1000, 0]], ["policy"]);
+  pays(781, [[800, 0]], ["ML-DSA-87", "ML-DSA-87"]);
+  rows = [row(781, 300000000, wait)].concat(rows);
+  await look();
+  check(told() === "3.00 Q21 are arriving | · | the network is confirming it, you can use it afterwards | Close", "a payment from a contract is silent: " + told());
+  rows[0] = row(781, 300000000);
+  await tells("a payment from a contract", "3.00 Q21 were added to your balance | · | the network has confirmed | Close", "Added to your balance");
+  pays(810, [[800, 0]], ["policy", "ML-DSA-87"]);
+  pays(782, [[810, 1]], ["ML-DSA-87"]);
+  rows = [row(782, 400000000)].concat(rows);
+  await tells("a payment in two steps", "4.00 Q21 were added to your balance | · | the network has confirmed | Close", "Added to your balance");
+  // A node that has no channels to read: a transfer is told all the same.
+  const some = answers.channellist;
+  answers.channellist = () => { throw new Error("this node does not run payment channels"); };
+  instOn = false;
+  pays(783, [[888, 1]], ["ML-DSA-87"]);
+  rows = [row(783, 100000000)].concat(rows);
+  await tells("a transfer to a node without channels", GOT);
+  answers.channellist = some; instOn = true;
+  // A reading that another one overtakes says nothing: read again.
+  links = [channel({phase: "closing", funding_txid: tx(540), close_txid: tx(771)})]; fresh();
+  const reads = answers.channellist, busy = () => { throw new Error("busy"); };
+  let turn = 0;
+  answers.channellist = p => ++turn === 2 ? busy() : reads(p);
+  const both = chainNames({movements: [row(771, 100000000)]}), other = instRead().catch(() => null);
+  await both; await other;
+  answers.channellist = reads;
+  check(instBackTitle(row(771, 100000000)) === "Channel closed with Karim", "another reading overtook it: " + instBackTitle(row(771, 100000000)));
+  // A transfer stays one, and is looked at once.
+  fresh();
+  await first(row(plain(774), 100000000), null, "a transfer");
+  check(sent("gettransaction").length > 0, "not looked at");
+  calls.length = 0;
+  await first(row(774, 100000000), null, "a transfer, again");
+  await chainOwn(tx(774));
+  check(calls.length === 0, "read again: " + calls.map(c => c.method).join());
+  // An old one, or a wallet that never had a channel: nothing is looked up.
+  fresh(); lastHeight += 1000;
+  await first(row(plain(775), 100000000), null, "an old one");
+  check(sent("gettransaction").length === 0, "an old one is looked up");
+  lastHeight -= 1000; links = []; fresh();
+  await first(row(plain(776), 100000000), null, "never a channel");
+  check(sent("gettransaction").length === 0, "looked up for nothing");
+  // Channels that cannot be read: asked again the next time.
+  links = [channel({phase: "closing", funding_txid: tx(540), close_txid: tx(771)})]; fresh();
+  answers.channellist = busy;
+  await chainNames({movements: [row(771, 100000000)]});
+  answers.channellist = reads;
+  await first(row(771, 100000000), "Channel closed with Karim", "a failed reading is kept");
+
+  // A node without an index looks back two thousand blocks: an older coin is
+  // not found there. A transfer paid with one is told all the same.
+  missing = "transaction not found in the last 2000 blocks. This node has no index by identifier: beyond that, the search is not carried out.";
+  links = [channel({funding_txid: tx(900)})];
+  await instTick();
+  pays(90, [[4242, 0]], ["ML-DSA-87"]);
+  rows = [row(90, 500000000, wait)].concat(rows);
+  await look();
+  check(told().startsWith("A transfer is arriving: 5.00 Q21"), "an old coin silences a transfer: " + told());
+  rows[0] = row(90, 100000000);
+  await tells("an old coin", GOT);
+  // The old change of the opening of a channel that goes on: a transfer.
+  pays(91, [[900, 1]], ["ML-DSA-87"]);
+  rows = [row(91, 100000000)].concat(rows);
+  await tells("the old change of an opening", GOT);
+  // The same coin once that channel closes: its closing, seen before the page
+  // had read that it does.
+  links = [channel({phase: "closing", funding_txid: tx(900)})];
+  pays(92, [[900, 0]], ["ML-DSA-87", "ML-DSA-87"]);
+  rows = [row(92, 100000000, wait)].concat(rows);
+  await look();
+  check(!/arriving|received|added/.test(told()) && instBackTitle(rows[0]) === "Channel closing with Karim", "an old channel that closes: " + told() + ", " + instBackTitle(rows[0]));
+  await instTick(); strips.clear(); paintStrips();
+  // A channel is on its way out, and a coin is not found: it may be its money.
+  // Told, without calling it a transfer; two of them, one line.
+  links = [channel({phase: "forcing", funding_txid: tx(901)})];
+  await instTick(); strips.clear(); paintStrips();
+  pays(93, [[4243, 0]], ["ML-DSA-87"]); pays(94, [[4244, 0]], ["ML-DSA-87"]);
+  rows = [row(93, 300000000, wait), row(94, 400000000, wait)].concat(rows);
+  await look();
+  check(told() === "7.00 Q21 are arriving | · | the network is confirming them, you can use them afterwards | Close", told());
+  await close("coming");
+  rows = [row(plain(96), 100000000, wait)].concat(rows);
+  await look();
+  check(told() === "A transfer is arriving: 1.00 Q21 | · | the network is confirming it, you can use it afterwards | Close", "closed, and back: " + told());
+  await close("arriving");
+  // A reward, paid whole: the coin comes from no channel.
+  pays(97, [[570, 0]], ["ML-DSA-87"]);
+  rows = [row(97, 100000000)].concat(rows);
+  await tells("a reward paid whole while a channel closes", GOT);
+  rows = rows.map(r => r.txid === tx(93) ? row(93, 300000000) : r.txid === tx(94) ? row(94, 400000000) : r);
+  await look();
+  check(told() === "7.00 Q21 were added to your balance | · | the network has confirmed | Close", told());
+  await close("came");
+  missing = "transaction not found";
+  // A transfer paid with the change of an opening, or with what a closing gave
+  // back to the payer, is a transfer.
+  pays(66, [[500, 1]], ["ML-DSA-87", "ML-DSA-87"]);
+  pays(67, [[60, 0]], ["ML-DSA-87", "ML-DSA-87"]);
+  rows = [row(66, 100000000), row(67, 200000000)].concat(rows);
+  await look();
+  check(told().startsWith("You received 3.00 Q21 | · | 2 transfers"), "a transfer is taken for one's own money: " + told());
+  await close("received");
+  // The claim of a channel this wallet no longer knows, after a restore: what
+  // it spends came with a contract, and it takes the whole of it. Nothing says
+  // whose contract it was: told, without its origin.
+  links = []; instFundings.clear();
+  await instTick();
+  pays(69, [[510, 1]], ["ML-DSA-87"]);
+  rows = [row(69, 100000000)].concat(rows);
+  await tells("the money of a channel nobody knows", "1.00 Q21 were added to your balance | · | the network has confirmed | Close", "Added to your balance");
+  // A payment to the identity address is not in the balance.
+  rows = [row(plain(70), 100000000, {purpose: "identity"})].concat(rows);
+  await look();
+  check(told() === "", "said to be in the balance: " + told());
+
+  // One still waiting, past the ten rows, is followed by itself to its end.
+  rows = rows.map(r => r.txid === tx(5) ? row(5, 200000000) : r);
+  await look();
+  check(told().startsWith("You received 2.00 Q21"), "a transfer waiting for long is forgotten: " + told());
+  await close("received");
+  // Read at each block and every half minute, and at each block alone where it
+  // takes the node long. A failure is asked again, and hides nothing.
+  calls.length = 0;
+  await chainNews();
+  check(calls.length === 0, "read again at once");
+  chainAt -= 30001; await chainNews();
+  check(sent("listtransactions").length === 1 && sent("gettransaction").length === 0, "half a minute, or known ones looked at again: " + JSON.stringify(calls));
+  lastHeight++; await chainNews();
+  check(sent("listtransactions").length === 2, "a new block, and nothing read");
+  const good = answers.listtransactions;
+  answers.listtransactions = p => { elapsed += 1500; return good(p); };
+  lastHeight++; await chainNews();
+  calls.length = 0; chainAt -= 30001; await chainNews();
+  check(calls.length === 0, "a slow list is read between blocks");
+  answers.listtransactions = () => { throw new Error("the wallet does not answer"); };
+  lastHeight++; await chainNews();
+  answers.listtransactions = good;
+  rows = [row(plain(80), 100000000)].concat(rows);
+  lastHeight++; await chainNews();
+  check(told().startsWith("You received 1.00 Q21"), "a failed reading loses a transfer: " + told());
+"#,
+        );
+    }
+
+    /// Every text of the instant payment reads in French and in Japanese as
+    /// written here, through the page's own translation: the sentences built
+    /// around a name or a figure as a reader sees them, singular and plural.
+    /// And no text of its markup or of its script is left in English alone.
+    #[test]
+    fn every_instant_text_is_translated_as_validated() {
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "Instant payment",
+                "Paiement instantané",
+                "即時支払い",
+            ),
+            (
+                "· 0 of 3 people connected",
+                "· 0 connecté sur 3",
+                "· 3人中0人が接続中",
+            ),
+            (
+                "· 1 of 3 people connected",
+                "· 1 connecté sur 3",
+                "· 3人中1人が接続中",
+            ),
+            (
+                "· 2 of 3 people connected",
+                "· 2 connectés sur 3",
+                "· 3人中2人が接続中",
+            ),
+            (
+                "· 1 of 1 person connected",
+                "· 1 connecté sur 1",
+                "· 1人中1人が接続中",
+            ),
+            (
+                "Right away, with no fee, with these people.",
+                "Tout de suite, sans frais, avec ces personnes.",
+                "この人たちとは、すぐに、手数料なしで。",
+            ),
+            (
+                "12.00 ready",
+                "12,00 prêts",
+                "12.00 送金可能",
+            ),
+            (
+                "1.50 ready",
+                "1,50 prêt",
+                "1.50 送金可能",
+            ),
+            (
+                "1,234.50 ready",
+                "1\u{202f}234,50 prêts",
+                "1,234.50 送金可能",
+            ),
+            (
+                "offline",
+                "hors ligne",
+                "オフライン",
+            ),
+            (
+                "busy",
+                "occupé",
+                "処理中",
+            ),
+            (
+                "opening · 1 of 6 blocks",
+                "ouverture · 1 bloc sur 6",
+                "開設中 · 6ブロック中1",
+            ),
+            (
+                "opening · 2 of 6 blocks",
+                "ouverture · 2 blocs sur 6",
+                "開設中 · 6ブロック中2",
+            ),
+            (
+                "a person",
+                "une personne",
+                "新しい相手",
+            ),
+            (
+                "online",
+                "en ligne",
+                "オンライン",
+            ),
+            (
+                "Karim is offline: an instant payment needs their wallet open.",
+                "Karim est hors ligne\u{a0}: pour un paiement instantané, son portefeuille doit être ouvert.",
+                "Karimさんはオフラインです。即時支払いには、相手のウォレットが開いている必要があります。",
+            ),
+            (
+                "The most you can send Karim in one instant payment is 7.00 Q21.",
+                "Vous pouvez envoyer au plus 7,00 Q21 à Karim en un seul paiement instantané.",
+                "Karimさんへの即時支払いは、1回につき最大7.00 Q21です。",
+            ),
+            (
+                "A payment with Karim is finishing. Try again in a few seconds.",
+                "Un paiement avec Karim se termine. Réessayez dans quelques secondes.",
+                "Karimさんとの支払いを完了しています。数秒後にもう一度お試しください。",
+            ),
+            (
+                "None",
+                "Aucun",
+                "なし",
+            ),
+            (
+                "Left to send to Karim",
+                "Vous pourrez encore lui envoyer",
+                "Karimさんに送れる残り",
+            ),
+            (
+                "An instant payment is final as soon as Karim's wallet has accepted it.",
+                "Un paiement instantané est définitif dès que le portefeuille de Karim l'a accepté.",
+                "即時支払いは、Karimさんのウォレットが受け入れた時点で確定します。",
+            ),
+            (
+                "An instant payment is final as soon as Alice's wallet has accepted it.",
+                "Un paiement instantané est définitif dès que le portefeuille d'Alice l'a accepté.",
+                "即時支払いは、Aliceさんのウォレットが受け入れた時点で確定します。",
+            ),
+            (
+                "Paid in 0.8 seconds",
+                "Payé en 0,8 seconde",
+                "0.8秒で支払い完了",
+            ),
+            (
+                "Paid in 2.3 seconds",
+                "Payé en 2,3 secondes",
+                "2.3秒で支払い完了",
+            ),
+            (
+                "Paid in less than 0.1 second",
+                "Payé en moins de 0,1 seconde",
+                "0.1秒未満で支払い完了",
+            ),
+            (
+                "Karim received 5.00 Q21. No fee.",
+                "Karim a reçu 5,00 Q21, sans frais.",
+                "Karimさんが5.00 Q21を受け取りました。手数料はかかっていません。",
+            ),
+            (
+                "Paid",
+                "Payé",
+                "支払い完了",
+            ),
+            (
+                "Payment on its way",
+                "Paiement en route",
+                "支払い処理中",
+            ),
+            (
+                "Your payment has left, but Karim's wallet has not confirmed it yet. It completes by itself: do not send it again.",
+                "Votre paiement est parti, mais le portefeuille de Karim ne l'a pas encore confirmé. Il aboutira tout seul\u{a0}: ne l'envoyez pas une seconde fois.",
+                "支払いは送られましたが、Karimさんのウォレットがまだ確認していません。自動的に完了するので、もう一度送らないでください。",
+            ),
+            (
+                "Result not known yet",
+                "Résultat pas encore connu",
+                "結果はまだ不明です",
+            ),
+            (
+                "The wallet did not answer. This page is reading the private channel to find out: do not send again.",
+                "Le portefeuille n'a pas répondu. Cette page vérifie si le paiement est parti\u{a0}: n'envoyez rien de plus en attendant.",
+                "ウォレットから応答がありません。このページがプライベートチャネルを読み取って確認しています。もう一度送らないでください。",
+            ),
+            (
+                "Nothing has left so far",
+                "Rien n'est parti pour le moment",
+                "今のところ何も送られていません",
+            ),
+            (
+                "This page keeps watching the private channel with Karim: if this payment leaves later, it will say so.",
+                "Cette page continue de surveiller le canal privé avec Karim\u{a0}: si ce paiement part plus tard, elle vous le dira.",
+                "このページはKarimさんとのプライベートチャネルを見守り続けます。この支払いが後から送られた場合は、お知らせします。",
+            ),
+            (
+                "The private channel with Karim changed in the meantime, and this page cannot tell whether your payment is part of it. Look at the last payments between you two before sending again.",
+                "Le canal privé avec Karim a changé entre-temps, et cette page ne peut pas dire si votre paiement en fait partie. Regardez les derniers paiements entre vous deux avant d'envoyer de nouveau.",
+                "その間にKarimさんとのプライベートチャネルが変わりました。あなたの支払いが含まれているかどうか、このページからは判断できません。再送信する前に、二人の間の最近の支払いを確認してください。",
+            ),
+            (
+                "The private channel with Karim changed since your review. This payment was most likely not made: look at the last payments between you two before sending again.",
+                "Le canal privé avec Karim a changé depuis que vous avez relu ce paiement. Ce paiement n'a sans doute pas été effectué\u{a0}: regardez les derniers paiements entre vous deux avant d'envoyer de nouveau.",
+                "確認した後にKarimさんとのプライベートチャネルが変わりました。この支払いはおそらく行われていません。再送信する前に、二人の間の最近の支払いを確認してください。",
+            ),
+            (
+                "Back to home",
+                "Retour à l'accueil",
+                "ホームに戻る",
+            ),
+            (
+                "With Karim",
+                "Avec Karim",
+                "Karimさんと",
+            ),
+            (
+                "you can still send",
+                "vous pouvez encore lui envoyer",
+                "まだ送れる額",
+            ),
+            (
+                "they can send you",
+                "vous pouvez recevoir",
+                "相手から受け取れる額",
+            ),
+            (
+                "Get my Q21 back",
+                "Récupérer mes Q21",
+                "Q21を戻す",
+            ),
+            (
+                "Between you two",
+                "Entre vous deux",
+                "二人の間の履歴",
+            ),
+            (
+                "You → Karim",
+                "Vous → Karim",
+                "あなた → Karim",
+            ),
+            (
+                "Karim → you",
+                "Karim → vous",
+                "Karim → あなた",
+            ),
+            (
+                "You added",
+                "Vous avez ajouté",
+                "あなたが追加",
+            ),
+            (
+                "Karim added",
+                "Karim a ajouté",
+                "Karimさんが追加",
+            ),
+            (
+                "Do you pay Sophie often?",
+                "Vous payez souvent Sophie\u{a0}?",
+                "Sophieさんによく支払いますか？",
+            ),
+            (
+                "Turn on instant payment with this person. You set an amount aside once, and it is ready in about 12 min. Then each payment leaves right away, with no fee. What you did not send comes back to you when you turn it off, less the closing fee.",
+                "Activez le paiement instantané avec cette personne. Vous mettez un montant de côté une seule fois, prêt dans environ 12 minutes. Ensuite, chaque paiement part tout de suite, sans frais. Ce que vous n'avez pas envoyé vous revient quand vous l'arrêtez, moins les frais de fermeture.",
+                "この相手との即時支払いを有効にしましょう。金額を一度だけ取り分け、約12分後に使えるようになります。その後の支払いはすぐに、手数料なしで送られます。送らなかった分は、停止すると、閉鎖手数料を差し引いて戻ります。",
+            ),
+            (
+                "Turn on instant payment with this person. You set an amount aside once, and it is ready in about 2 days. Then each payment leaves right away, with no fee. What you did not send comes back to you when you turn it off, less the closing fee.",
+                "Activez le paiement instantané avec cette personne. Vous mettez un montant de côté une seule fois, prêt dans environ 2 jours. Ensuite, chaque paiement part tout de suite, sans frais. Ce que vous n'avez pas envoyé vous revient quand vous l'arrêtez, moins les frais de fermeture.",
+                "この相手との即時支払いを有効にしましょう。金額を一度だけ取り分け、約2日後に使えるようになります。その後の支払いはすぐに、手数料なしで送られます。送らなかった分は、停止すると、閉鎖手数料を差し引いて戻ります。",
+            ),
+            (
+                "Sophie's wallet must be open for this.",
+                "Le portefeuille de Sophie doit être ouvert pour cela.",
+                "これにはSophieさんのウォレットが開いている必要があります。",
+            ),
+            (
+                "Élodie's wallet must be open for this.",
+                "Le portefeuille d'Élodie doit être ouvert pour cela.",
+                "これにはÉlodieさんのウォレットが開いている必要があります。",
+            ),
+            (
+                "Turn it on",
+                "Activer",
+                "有効にする",
+            ),
+            (
+                "3 payments in 30 days",
+                "3 paiements en 30 jours",
+                "30日間で3回の支払い",
+            ),
+            (
+                "Their name, their @name or their address",
+                "Son nom, son @nom ou son adresse",
+                "相手の名前、@名前、またはアドレス",
+            ),
+            (
+                "Found on the network",
+                "Trouvé sur le réseau",
+                "ネットワーク上で見つかりました",
+            ),
+            (
+                "It is them",
+                "C'est cette personne",
+                "この人です",
+            ),
+            (
+                "Their wallet must be open for the next step: you will compare 6 words together.",
+                "Son portefeuille doit être ouvert pour la suite\u{a0}: vous allez comparer 6 mots ensemble.",
+                "次のステップでは、相手のウォレットが開いている必要があります。一緒に6つの単語を比べます。",
+            ),
+            (
+                "Compare these 6 words with Sophie",
+                "Comparez ces 6 mots avec Sophie",
+                "Sophieさんとこの6つの単語を比べてください",
+            ),
+            (
+                "How much to set aside with Sophie?",
+                "Combien mettre de côté avec Sophie\u{a0}?",
+                "Sophieさんとの間にいくら取り分けますか？",
+            ),
+            (
+                "It is what you will be able to send them instantly. You can add more later, or get it back less the closing fee.",
+                "C'est le montant que vous pourrez lui envoyer en paiement instantané. Vous pourrez en ajouter plus tard, ou le récupérer, moins les frais de fermeture.",
+                "即時支払いで送れる額です。後で追加することも、閉鎖手数料を差し引いて戻すこともできます。",
+            ),
+            (
+                "Other",
+                "Autre",
+                "その他",
+            ),
+            (
+                "Set aside with Sophie",
+                "Mis de côté avec Sophie",
+                "Sophieさんとの取り分け額",
+            ),
+            (
+                "Turn on instant payment with Sophie",
+                "Activer le paiement instantané avec Sophie",
+                "Sophieさんとの即時支払いを有効にする",
+            ),
+            (
+                "While this is on, do not leave your wallet closed for more than 24 h.",
+                "Tant que c'est activé, ne laissez pas votre portefeuille fermé plus de 24 h.",
+                "有効な間は、ウォレットを24時間より長く閉じたままにしないでください。",
+            ),
+            (
+                "While this is on, do not leave your wallet closed for more than 2 days.",
+                "Tant que c'est activé, ne laissez pas votre portefeuille fermé plus de 2 jours.",
+                "有効な間は、ウォレットを2日より長く閉じたままにしないでください。",
+            ),
+            (
+                "If the other person ever put an old balance on the chain, your wallet must be open to correct it in time.",
+                "Si l'autre personne publie un jour un ancien solde sur la chaîne, votre portefeuille doit être ouvert pour le corriger à temps.",
+                "相手が古い残高をチェーンに出した場合、期限内に訂正するには、あなたのウォレットが開いている必要があります。",
+            ),
+            (
+                "Sophie's wallet must be open and connected now, and each time you pay them.",
+                "Le portefeuille de Sophie doit être ouvert et connecté maintenant, et à chaque paiement.",
+                "Sophieさんのウォレットは、今も、支払うたびにも、開いて接続している必要があります。",
+            ),
+            (
+                "Alice's wallet must be open and connected now, and each time you pay them.",
+                "Le portefeuille d'Alice doit être ouvert et connecté maintenant, et à chaque paiement.",
+                "Aliceさんのウォレットは、今も、支払うたびにも、開いて接続している必要があります。",
+            ),
+            (
+                "If Sophie cannot be reached, getting this amount back takes about 24 h.",
+                "Si Sophie est injoignable, récupérer ce montant prend environ 24 h.",
+                "Sophieさんに連絡がつかない場合、この額を戻すには約24時間かかります。",
+            ),
+            (
+                "If Sophie cannot be reached, getting this amount back takes about 2 days.",
+                "Si Sophie est injoignable, récupérer ce montant prend environ 2 jours.",
+                "Sophieさんに連絡がつかない場合、この額を戻すには約2日かかります。",
+            ),
+            (
+                "On its way with Sophie",
+                "C'est parti avec Sophie",
+                "Sophieさんとの準備が始まりました",
+            ),
+            (
+                "1 of 6 blocks",
+                "1 bloc sur 6",
+                "6ブロック中1",
+            ),
+            (
+                "2 of 6 blocks",
+                "2 blocs sur 6",
+                "6ブロック中2",
+            ),
+            (
+                "You can keep using the wallet. Sophie will show in color in “Instant payment” as soon as it is ready.",
+                "Vous pouvez continuer à utiliser le portefeuille. Sophie apparaîtra en couleur dans «\u{a0}Paiement instantané\u{a0}» dès que tout sera prêt.",
+                "ウォレットはそのまま使えます。準備ができると、Sophieさんが「即時支払い」にカラーで表示されます。",
+            ),
+            (
+                "Sophie's wallet did not answer in time. Look at “Instant payment” on Home in a minute before trying again.",
+                "Le portefeuille de Sophie n'a pas répondu à temps. Regardez «\u{a0}Paiement instantané\u{a0}» sur l'accueil dans une minute avant de réessayer.",
+                "Sophieさんのウォレットが時間内に応答しませんでした。再試行する前に、1分後にホームの「即時支払い」を確認してください。",
+            ),
+            (
+                "Nothing shows as opened",
+                "Rien n'apparaît comme ouvert",
+                "開設されたものは表示されていません",
+            ),
+            (
+                "· updating…",
+                "· mise à jour…",
+                "· 更新中…",
+            ),
+            (
+                "Or an address",
+                "Ou une adresse",
+                "またはアドレス",
+            ),
+            (
+                "Edit",
+                "Modifier",
+                "修正する",
+            ),
+            (
+                "verified",
+                "vérifié",
+                "検証済み",
+            ),
+            (
+                "The private channel is closing",
+                "Le canal privé se ferme",
+                "プライベートチャネルを閉じています",
+            ),
+            (
+                "The private channel is closing before this payment was confirmed. What you get back will show whether it counted: look at it before paying again.",
+                "Le canal privé se ferme avant la confirmation de ce paiement. Regardez ce que vous récupérez avant de payer de nouveau.",
+                "この支払いが確認される前に、プライベートチャネルが閉じられています。もう一度支払う前に、戻ってくる額を確認してください。",
+            ),
+            (
+                "Check before sending again",
+                "Vérifiez avant d'envoyer de nouveau",
+                "再送信する前に確認してください",
+            ),
+            (
+                "Back to the payment",
+                "Revenir au paiement",
+                "支払いに戻る",
+            ),
+            (
+                "A payment to Karim is on its way: it completes by itself once they are back.",
+                "Un paiement à Karim est en route\u{a0}: il aboutira tout seul dès que Karim sera de nouveau en ligne.",
+                "Karimさんへの支払いは処理中です。相手がオンラインに戻ると自動的に完了します。",
+            ),
+            (
+                "Add a person to instant payment",
+                "Ajouter une personne au paiement instantané",
+                "即時支払いに相手を追加",
+            ),
+            (
+                "Who?",
+                "Qui\u{a0}?",
+                "相手",
+            ),
+            (
+                "Check together",
+                "Vérifier ensemble",
+                "一緒に確認",
+            ),
+            (
+                "In your contacts",
+                "Dans vos contacts",
+                "連絡先にいます",
+            ),
+            (
+                "in your contacts",
+                "dans vos contacts",
+                "連絡先にいます",
+            ),
+            (
+                "instant payment on",
+                "paiement instantané activé",
+                "即時支払い有効",
+            ),
+            (
+                "New person",
+                "Nouvelle personne",
+                "新しい相手",
+            ),
+            (
+                "Identity address",
+                "Adresse d'identité",
+                "アイデンティティアドレス",
+            ),
+            (
+                "Ask this person for the @name they registered, or for the identity address shown in their private channel tab.",
+                "Demandez à cette personne le @nom qu'elle a enregistré, ou l'adresse d'identité affichée dans son onglet Canal privé.",
+                "この人に、登録した@名前か、「プライベートチャネル」タブに表示されるアイデンティティアドレスを聞いてください。",
+            ),
+            (
+                "Try again",
+                "Réessayer",
+                "もう一度試す",
+            ),
+            (
+                "Never compare them by a message sent from this computer.",
+                "Ne les comparez jamais par un message envoyé depuis cet ordinateur.",
+                "このコンピューターから送るメッセージで比べてはいけません。",
+            ),
+            (
+                "The wallet did not answer. This page is reading the list of private channels to find out: do not start again.",
+                "Le portefeuille n'a pas répondu. Cette page vérifie si le canal privé a été ouvert\u{a0}: ne recommencez pas en attendant.",
+                "ウォレットから応答がありません。このページがプライベートチャネルの一覧を読み取って確認しています。もう一度始めないでください。",
+            ),
+            (
+                "Go on only if you know this person and are talking with them now, face to face or on a call to or from a number you already had. The words prove the wallet belongs to the voice you hear; they cannot prove whose voice it is: a voice can be imitated. Q21 has no support desk, and nobody from the project verifies wallets.",
+                "Ne continuez que si vous connaissez cette personne et lui parlez en ce moment, en face à face ou lors d'un appel avec un numéro que vous aviez déjà. Les mots prouvent que le portefeuille appartient à la voix que vous entendez\u{a0}; ils ne peuvent pas prouver à qui est cette voix\u{a0}: une voix peut s'imiter. Q21 n'a pas de service d'assistance, et personne au projet ne vérifie les portefeuilles.",
+                "この人を知っていて、いま対面で、または以前から知っている番号との通話で話している場合にだけ続けてください。単語が証明するのは、聞こえている声の主のウォレットであることだけで、その声が誰のものかは証明できません。声はまねできます。Q21にはサポート窓口がなく、プロジェクトの誰もウォレットを確認しません。",
+            ),
+            (
+                "You can set aside up to 1,234.50 Q21.",
+                "Vous pouvez mettre de côté jusqu'à 1\u{202f}234,50 Q21.",
+                "最大1,234.50 Q21まで取り分けられます。",
+            ),
+            (
+                "The least you can set aside is 0.13 Q21.",
+                "Vous devez mettre de côté au moins 0,13 Q21.",
+                "取り分ける額は0.13 Q21以上にしてください。",
+            ),
+            (
+                "about 12 min",
+                "environ 12 minutes",
+                "約12分",
+            ),
+            (
+                "about 2 days",
+                "environ 2 jours",
+                "約2日",
+            ),
+            (
+                "Sophie's wallet has not answered yet. No Q21 has left your wallet.",
+                "Le portefeuille de Sophie n'a pas encore répondu. Aucun Q21 n'a quitté votre portefeuille.",
+                "Sophieさんのウォレットはまだ応答していません。Q21はまだあなたのウォレットから出ていません。",
+            ),
+            (
+                "The network is confirming the 20.00 Q21 you set aside. Instant payment will be ready in about 8 min.",
+                "Le réseau confirme les 20,00 Q21 mis de côté. Le paiement instantané sera prêt dans environ 8 minutes.",
+                "取り分けた20.00 Q21をネットワークが承認しています。即時支払いは約8分後に使えます。",
+            ),
+            (
+                "The network is confirming the 20.00 Q21 you set aside. Instant payment will be ready in about 2 days.",
+                "Le réseau confirme les 20,00 Q21 mis de côté. Le paiement instantané sera prêt dans environ 2 jours.",
+                "取り分けた20.00 Q21をネットワークが承認しています。即時支払いは約2日後に使えます。",
+            ),
+            (
+                "Instant payment is on with Sophie",
+                "Le paiement instantané est activé avec Sophie",
+                "Sophieさんとの即時支払いが有効になりました",
+            ),
+            (
+                "You can send them up to 20.00 Q21, right away and with no fee.",
+                "Vous pouvez lui envoyer jusqu'à 20,00 Q21, tout de suite et sans frais.",
+                "最大20.00 Q21まで、すぐに手数料なしで送れます。",
+            ),
+            (
+                "Pay Sophie",
+                "Payer Sophie",
+                "Sophieさんに支払う",
+            ),
+            (
+                "Instant payment to Karim",
+                "Paiement instantané à Karim",
+                "Karimさんへの即時支払い",
+            ),
+            (
+                "Instant payment from Karim",
+                "Paiement instantané de Karim",
+                "Karimさんからの即時支払い",
+            ),
+            (
+                "Instant payment from Alice",
+                "Paiement instantané d'Alice",
+                "Aliceさんからの即時支払い",
+            ),
+            (
+                "A payment is being settled. The amounts show again once it is done.",
+                "Un paiement est en cours. Les montants s'afficheront de nouveau quand il sera terminé.",
+                "支払いを処理しています。完了すると金額が再び表示されます。",
+            ),
+            (
+                "A payment left after all",
+                "Un paiement est finalement parti",
+                "支払いが後から送られました",
+            ),
+            (
+                "Your payment of 5.00 Q21 to Karim, which had not left, has now been made. Do not send it again.",
+                "Votre paiement de 5,00 Q21 à Karim, qui n'était pas parti, vient d'être effectué. Ne l'envoyez pas de nouveau.",
+                "まだ送られていなかったKarimさんへの5.00 Q21の支払いが、いま行われました。もう一度送らないでください。",
+            ),
+            (
+                "12 min long",
+                "12 minutes",
+                "12分",
+            ),
+            (
+                "24 h long",
+                "24 h",
+                "24時間",
+            ),
+            (
+                "45 s long",
+                "45 secondes",
+                "45秒",
+            ),
+            (
+                "2 days long",
+                "2 jours",
+                "2日",
+            ),
+            (
+                "The wallet did not answer, and nothing shows as opened. Look at “Instant payment” on Home in a minute before trying again.",
+                "Le portefeuille n'a pas répondu, et rien n'apparaît comme ouvert. Regardez «\u{a0}Paiement instantané\u{a0}» sur l'accueil dans une minute avant de réessayer.",
+                "ウォレットから応答がなく、開設されたものは表示されていません。再試行する前に、1分後にホームの「即時支払い」を確認してください。",
+            ),
+            (
+                "Address saved under “Karim” in your address book: check it is the right person.",
+                "Adresse enregistrée sous «\u{a0}Karim\u{a0}» dans votre carnet\u{a0}: vérifiez que c'est bien la bonne personne.",
+                "アドレス帳に「Karim」として保存されたアドレスです。正しい相手か確認してください。",
+            ),
+            (
+                "Ask this person for their @name or identity address.",
+                "Demandez à cette personne son @nom ou son adresse d'identité.",
+                "この人に、@名前かアイデンティティアドレスを聞いてください。",
+            ),
+            (
+                "The private channel with Karim changed since your review, so this page sent nothing. Look at the last payments between you two: if this one is not there, start again.",
+                "Le canal privé avec Karim a changé depuis que vous avez relu ce paiement\u{a0}: cette page n'a rien envoyé. Regardez les derniers paiements entre vous deux\u{a0}: si celui-ci n'y est pas, recommencez.",
+                "確認した後にKarimさんとのプライベートチャネルが変わったため、このページは何も送っていません。二人の間の最近の支払いを見て、この支払いがなければ、もう一度やり直してください。",
+            ),
+            (
+                "Closing fee, when you turn it off",
+                "Frais de fermeture, quand vous l'arrêterez",
+                "閉鎖手数料（停止するとき）",
+            ),
+            (
+                "Karim's @name now belongs to someone else. This contact still leads to the wallet you added.",
+                "Le @nom de Karim appartient maintenant à quelqu'un d'autre. Ce contact mène toujours au portefeuille que vous avez ajouté.",
+                "Karimさんの@名前は、いま別の人のものです。この連絡先は、あなたが追加したウォレットのままです。",
+            ),
+            (
+                "Alice's @name now belongs to someone else. This contact still leads to the wallet you added.",
+                "Le @nom d'Alice appartient maintenant à quelqu'un d'autre. Ce contact mène toujours au portefeuille que vous avez ajouté.",
+                "Aliceさんの@名前は、いま別の人のものです。この連絡先は、あなたが追加したウォレットのままです。",
+            ),
+            (
+                "This is not your contact Karim: it is another wallet.",
+                "Ce n'est pas votre contact Karim\u{a0}: c'est un autre portefeuille.",
+                "これは連絡先のKarimさんではありません。別のウォレットです。",
+            ),
+            (
+                "waiting for them",
+                "en attente de sa réponse",
+                "応答待ち",
+            ),
+            (
+                "Waiting for Sophie's wallet",
+                "En attente du portefeuille de Sophie",
+                "Sophieさんのウォレットを待っています",
+            ),
+            (
+                "Waiting for Alice's wallet",
+                "En attente du portefeuille d'Alice",
+                "Aliceさんのウォレットを待っています",
+            ),
+            (
+                "The opening was given up. Nothing had left your wallet.",
+                "L'ouverture a été abandonnée. Rien n'avait quitté votre portefeuille.",
+                "開設を取りやめました。ウォレットからは何も出ていません。",
+            ),
+            (
+                "In your address book",
+                "Dans votre carnet",
+                "アドレス帳から",
+            ),
+            (
+                "saved address",
+                "adresse enregistrée",
+                "保存済みのアドレス",
+            ),
+            (
+                "Click a person to pay them instantly. The “Send” button is for ordinary transfers, over the chain.",
+                "Cliquez sur une personne pour la payer en instantané. Le bouton «\u{a0}Envoyer\u{a0}» sert aux envois classiques, sur la chaîne.",
+                "相手を選ぶと、即時に支払えます。「送る」ボタンは、チェーン上の通常の送金に使います。",
+            ),
+            (
+                "The payment arrives right away, with no fee.",
+                "Le paiement arrive tout de suite, sans frais.",
+                "支払いはすぐに届き、手数料はかかりません。",
+            ),
+            (
+                "Nothing to send for now",
+                "Rien à envoyer pour l'instant",
+                "今は送れるQ21がありません",
+            ),
+            (
+                "Too much for this channel",
+                "Trop pour ce canal",
+                "このチャネルで送れる額を超えています",
+            ),
+            (
+                "Not possible right now",
+                "Pas possible pour le moment",
+                "今は利用できません",
+            ),
+            (
+                "Do not send it again.",
+                "Ne l'envoyez pas de nouveau.",
+                "もう一度送らないでください。",
+            ),
+            (
+                "Add Q21 to the channel",
+                "Ajouter des Q21 au canal",
+                "チャネルにQ21を追加",
+            ),
+            (
+                "Send over the chain, with a fee",
+                "Envoyer par la chaîne, avec des frais",
+                "チェーンで送る（手数料あり）",
+            ),
+            (
+                "Another payment is being sent. Try again in a few seconds.",
+                "Un autre paiement est en cours d'envoi. Réessayez dans quelques secondes.",
+                "別の支払いを送信中です。数秒後にもう一度お試しください。",
+            ),
+            (
+                "Arrival",
+                "Arrivée",
+                "到着",
+            ),
+            (
+                "Right away",
+                "Tout de suite",
+                "すぐに",
+            ),
+            (
+                "Pay right now",
+                "Payer maintenant",
+                "今すぐ支払う",
+            ),
+            (
+                "Up to 1,012.00000001 Q21",
+                "Jusqu'à 1\u{202f}012,00000001 Q21",
+                "最大1,012.00000001 Q21",
+            ),
+            (
+                "You have no Q21 to send Karim instantly for now. What Karim pays you becomes available right away.",
+                "Vous n'avez pas de Q21 à envoyer à Karim en instantané pour l'instant. Ce que Karim vous paie devient disponible tout de suite.",
+                "今はKarimさんに即時に送れるQ21がありません。Karimさんから受け取った分は、すぐに使えるようになります。",
+            ),
+            (
+                "Send 80.00 over the chain, with a fee",
+                "Envoyer 80,00 par la chaîne, avec des frais",
+                "80.00をチェーンで送る（手数料あり）",
+            ),
+            (
+                "Use 54.00",
+                "Mettre 54,00",
+                "54.00にする",
+            ),
+            (
+                "To pay Karim over the chain, enter their address.",
+                "Pour payer Karim par la chaîne, saisissez son adresse.",
+                "Karimさんにチェーンで支払うには、相手のアドレスを入力してください。",
+            ),
+            (
+                "An instant payment of 5.00 Q21 to Karim has not left so far, but it still can. If this transfer replaces it, both could go out.",
+                "Un paiement instantané de 5,00 Q21 à Karim n'est pas parti pour le moment, mais il peut encore partir. Si ce virement le remplace, les deux pourraient partir.",
+                "Karimさんへの5.00 Q21の即時支払いはまだ送られていませんが、これから送られる可能性があります。この送金をその代わりにすると、両方が送られるおそれがあります。",
+            ),
+            (
+                "Pay 10.00 Q21 to Karim",
+                "Payer 10,00 Q21 à Karim",
+                "Karimさんに10.00 Q21を支払う",
+            ),
+            (
+                "Pay Karim",
+                "Payer Karim",
+                "Karimさんに支払う",
+            ),
+            (
+                "Pay Karim again",
+                "Payer Karim à nouveau",
+                "Karimさんにもう一度支払う",
+            ),
+            (
+                "Your payment of 5.00 Q21 to Alice, which had not left, has now been made. Do not send it again.",
+                "Votre paiement de 5,00 Q21 à Alice, qui n'était pas parti, vient d'être effectué. Ne l'envoyez pas de nouveau.",
+                "まだ送られていなかったAliceさんへの5.00 Q21の支払いが、いま行われました。もう一度送らないでください。",
+            ),
+            (
+                "the network is confirming it, you can use it afterwards",
+                "le réseau le confirme, vous pourrez l'utiliser ensuite",
+                "ネットワークが承認中です。承認後に使えます",
+            ),
+            (
+                "the network is confirming them, you can use them afterwards",
+                "le réseau les confirme, vous pourrez les utiliser ensuite",
+                "ネットワークが承認中です。承認後に使えます",
+            ),
+            (
+                "transfer confirmed, added to your balance",
+                "virement confirmé, ajouté à votre solde",
+                "送金が承認され、残高に加わりました",
+            ),
+            (
+                "You received 25.00 Q21 from pctest1",
+                "Vous avez reçu 25,00 Q21 de pctest1",
+                "pctest1さんから25.00 Q21を受け取りました",
+            ),
+            (
+                "You received 25.00 Q21 from Alice",
+                "Vous avez reçu 25,00 Q21 d'Alice",
+                "Aliceさんから25.00 Q21を受け取りました",
+            ),
+            (
+                "You received 10.00 Q21",
+                "Vous avez reçu 10,00 Q21",
+                "10.00 Q21を受け取りました",
+            ),
+            (
+                "instant payment, 20:52",
+                "paiement instantané, 20:52",
+                "即時支払い、20:52",
+            ),
+            (
+                "3 instant payments, the last at 20:52",
+                "3 paiements instantanés, le dernier à 20:52",
+                "即時支払い3件、最後は20:52",
+            ),
+            (
+                "3 instant payments, the last on 29/12/2026 20:52",
+                "3 paiements instantanés, le dernier le 29/12/2026 20:52",
+                "即時支払い3件、最後は29/12/2026 20:52",
+            ),
+            (
+                "A transfer is arriving: 10.00 Q21",
+                "Un virement arrive\u{a0}: 10,00 Q21",
+                "送金が届きつつあります：10.00 Q21",
+            ),
+            (
+                "2 transfers are arriving: 30.00 Q21",
+                "2 virements arrivent\u{a0}: 30,00 Q21",
+                "2件の送金が届きつつあります：合計30.00 Q21",
+            ),
+            (
+                "2 transfers confirmed, added to your balance",
+                "2 virements confirmés, ajoutés à votre solde",
+                "2件の送金が承認され、残高に加わりました",
+            ),
+            (
+                "waiting for the first block",
+                "en attente du premier bloc",
+                "最初のブロックを待っています",
+            ),
+            (
+                "This wallet is connected to nobody: it sees no new block for now.",
+                "Ce portefeuille n'est connecté à personne\u{a0}: il ne voit aucun nouveau bloc pour l'instant.",
+                "このウォレットは誰とも接続していないため、今は新しいブロックが見えません。",
+            ),
+            (
+                "This wallet is catching up with the network: the count follows.",
+                "Ce portefeuille rattrape son retard sur le réseau\u{a0}: le compte suivra.",
+                "このウォレットはネットワークに追いついている途中です。数は後から更新されます。",
+            ),
+            (
+                "paid through the private channel",
+                "payé avec le canal privé",
+                "プライベートチャネルで支払い",
+            ),
+            (
+                "available for instant payments",
+                "disponible pour payer en instantané",
+                "即時支払いに使えます",
+            ),
+            (
+                "Did you mean one of your contacts?",
+                "Vouliez-vous dire un de vos contacts\u{a0}?",
+                "連絡先のこの人ですか？",
+            ),
+            (
+                "These names are close to each other: check which one it is.",
+                "Ces noms se ressemblent\u{a0}: vérifiez lequel est le bon.",
+                "似た名前があります。どれが正しいか確認してください。",
+            ),
+            (
+                "A registered name looks the same as this one. It may belong to someone else: ask this person for the exact name, letter by letter.",
+                "Un nom enregistré ressemble à celui-ci. Il appartient peut-être à quelqu'un d'autre\u{a0}: demandez à cette personne son nom exact, lettre par lettre.",
+                "これとよく似た登録名があります。別の人のものかもしれません。正確な名前を、一文字ずつ本人に確認してください。",
+            ),
+            (
+                "Look for",
+                "Chercher",
+                "検索",
+            ),
+            (
+                "No block for 12 minutes: the network is waiting for a miner.",
+                "Aucun bloc depuis 12 minutes\u{a0}: le réseau attend un mineur.",
+                "12分間、新しいブロックがありません。ネットワークはマイナーを待っています。",
+            ),
+            (
+                "pctest1 is opening a channel with you",
+                "pctest1 ouvre un canal avec vous",
+                "pctest1さんがあなたとのチャネルを開設しています",
+            ),
+            (
+                "pctest1 set aside 79.00 Q21 to pay you instantly. The network is confirming it: ready in about 6 min.",
+                "pctest1 a mis 79,00 Q21 de côté pour vous payer en instantané. Le réseau confirme\u{a0}: ce sera prêt dans environ 6 minutes.",
+                "pctest1さんが、あなたへの即時支払い用に79.00 Q21を取り分けました。ネットワークが承認中で、約6分後に使えるようになります。",
+            ),
+            (
+                "You have nothing to pay and nothing to do: just keep this wallet open. Once pctest1 has paid you, you can send some back.",
+                "Vous n'avez rien à payer et rien à faire\u{a0}: gardez seulement ce portefeuille ouvert. Dès que pctest1 vous aura payé, vous pourrez lui en renvoyer.",
+                "支払うものも、することもありません。このウォレットを開いたままにしておいてください。pctest1さんから支払いを受けると、こちらからも送れるようになります。",
+            ),
+            (
+                "pctest1 can now pay you right away, with no fee. What you receive, you can send back the same way.",
+                "pctest1 peut maintenant vous payer tout de suite, sans frais. Ce que vous recevez, vous pourrez le renvoyer de la même façon.",
+                "pctest1さんから、すぐに、手数料なしで支払いを受けられます。受け取った分は、同じ方法で送り返せます。",
+            ),
+            (
+                "Get your Q21 back",
+                "Récupérer vos Q21",
+                "Q21を戻す",
+            ),
+            (
+                "In the channel, yours",
+                "Dans le canal, à vous",
+                "チャネル内のあなたの分",
+            ),
+            (
+                "Closing fee, taken from your share",
+                "Frais de fermeture, pris sur votre part",
+                "閉鎖手数料（あなたの分から差し引き）",
+            ),
+            (
+                "Usable",
+                "Utilisable",
+                "使える時期",
+            ),
+            (
+                "The channel changed since your review: these are the new figures.",
+                "Le canal a changé entre-temps\u{a0}: voici les nouveaux montants.",
+                "確認中にチャネルが変わりました。新しい金額を表示しています。",
+            ),
+            (
+                "The two wallets do not agree on this channel. The full mode says what can be done.",
+                "Vos deux portefeuilles ne sont pas d'accord sur ce canal. Le mode complet dit ce qui est possible.",
+                "2つのウォレットの間で、このチャネルの状態が一致していません。できることは詳細モードで確認できます。",
+            ),
+            (
+                "See the full mode",
+                "Voir le mode complet",
+                "詳細モードを見る",
+            ),
+            (
+                "Keep the channel",
+                "Garder le canal",
+                "チャネルを残す",
+            ),
+            (
+                "The wallet did not answer. This page is reading the private channel to find out: do not start again.",
+                "Le portefeuille n'a pas répondu. Cette page lit le canal privé pour savoir ce qu'il en est\u{a0}: ne recommencez pas.",
+                "ウォレットから応答がありません。このページがプライベートチャネルを読み取って確認しています。やり直さないでください。",
+            ),
+            (
+                "The channel is still open",
+                "Le canal est toujours ouvert",
+                "チャネルはまだ開いています",
+            ),
+            (
+                "Nothing in it was yours.",
+                "Rien n'était à vous dans ce canal.",
+                "このチャネルに、あなたの分はありませんでした。",
+            ),
+            (
+                "Your share joined your balance at the first block.",
+                "Votre part a rejoint votre solde au premier bloc.",
+                "あなたの分は、最初のブロックで残高に戻りました。",
+            ),
+            (
+                "You have nothing to do. The blocks that follow make the closing final.",
+                "Vous n'avez rien à faire. Les blocs qui suivent rendent la fermeture définitive.",
+                "することはありません。続くブロックで、閉鎖が確定します。",
+            ),
+            (
+                "Keep this wallet open: it may have to answer in time.",
+                "Gardez ce portefeuille ouvert\u{a0}: il devra peut-être répondre à temps.",
+                "このウォレットを開いたままにしてください。期限内に対応が必要になることがあります。",
+            ),
+            (
+                "· no channel open",
+                "· aucun canal ouvert",
+                "· 開いているチャネルはありません",
+            ),
+            (
+                "being closed",
+                "fermeture en cours",
+                "閉鎖中",
+            ),
+            (
+                "you have nothing to do",
+                "vous n'avez rien à faire",
+                "することはありません",
+            ),
+            (
+                "keep this wallet open",
+                "gardez ce portefeuille ouvert",
+                "このウォレットを開いたままにしてください",
+            ),
+            (
+                "A private channel is closing",
+                "Un canal privé se ferme",
+                "プライベートチャネルが閉じられています",
+            ),
+            (
+                "A private channel is closed",
+                "Un canal privé est fermé",
+                "プライベートチャネルが閉じられました",
+            ),
+            (
+                "A private channel is being closed on the chain",
+                "Un canal privé est en train d'être fermé sur la chaîne",
+                "プライベートチャネルがチェーン上で閉じられています",
+            ),
+            (
+                "Channel closing",
+                "Canal en cours de fermeture",
+                "閉鎖中のチャネル",
+            ),
+            (
+                "Channel closed",
+                "Canal fermé",
+                "閉じたチャネル",
+            ),
+            (
+                "closing · 1 of 6 blocks",
+                "fermeture · 1\u{a0}bloc\u{a0}sur\u{a0}6",
+                "閉鎖中 · 6ブロック中1",
+            ),
+            (
+                "closing · 3 of 6 blocks",
+                "fermeture · 3\u{a0}blocs\u{a0}sur\u{a0}6",
+                "閉鎖中 · 6ブロック中3",
+            ),
+            (
+                "In the channel, mactest's",
+                "Dans le canal, à mactest",
+                "チャネル内のmactestさんの分",
+            ),
+            (
+                "after the first block, about 2 min",
+                "après le premier bloc, environ 2 minutes",
+                "最初のブロックの後、約2分",
+            ),
+            (
+                "The channel closes. You will no longer be able to pay mactest instantly, unless you open another one.",
+                "Le canal se ferme. Vous ne pourrez plus payer mactest en instantané, sauf si vous en ouvrez un autre.",
+                "チャネルが閉じられます。別のチャネルを開かない限り、mactestさんに即時に支払えなくなります。",
+            ),
+            (
+                "The private channel with Karim is busy. Try again in a few seconds.",
+                "Le canal privé avec Karim est occupé. Réessayez dans quelques secondes.",
+                "Karimさんとのプライベートチャネルは処理中です。数秒後にもう一度お試しください。",
+            ),
+            (
+                "A payment with Karim has no end yet. The channel can be closed once it has one.",
+                "Un paiement avec Karim n'est pas encore terminé. Le canal pourra être fermé ensuite.",
+                "Karimさんとの支払いがまだ終わっていません。終わった後にチャネルを閉じられます。",
+            ),
+            (
+                "Karim is offline: the two wallets must be open to close the channel together. Wait for them, or see the full mode.",
+                "Karim est hors ligne\u{a0}: vos deux portefeuilles doivent être ouverts pour fermer le canal ensemble. Attendez son retour, ou voyez le mode complet.",
+                "Karimさんはオフラインです。一緒にチャネルを閉じるには、両方のウォレットが開いている必要があります。相手の復帰を待つか、詳細モードを見てください。",
+            ),
+            (
+                "Nothing shows as closing. You can ask again from the screen of Karim.",
+                "Rien n'apparaît comme en cours de fermeture. Vous pouvez recommencer depuis l'écran de Karim.",
+                "閉鎖中のものは表示されていません。Karimさんの画面からもう一度始められます。",
+            ),
+            (
+                "Nothing shows as closing. You can ask again from the screen of Alice.",
+                "Rien n'apparaît comme en cours de fermeture. Vous pouvez recommencer depuis l'écran d'Alice.",
+                "閉鎖中のものは表示されていません。Aliceさんの画面からもう一度始められます。",
+            ),
+            (
+                "The channel with pctest1 is closing",
+                "Le canal avec pctest1 se ferme",
+                "pctest1さんとのチャネルが閉じられています",
+            ),
+            (
+                "The channel with pctest1 is closed",
+                "Le canal avec pctest1 est fermé",
+                "pctest1さんとのチャネルが閉じられました",
+            ),
+            (
+                "The channel with pctest1 is being closed on the chain",
+                "Le canal avec pctest1 est en train d'être fermé sur la chaîne",
+                "pctest1さんとのチャネルがチェーン上で閉じられています",
+            ),
+            (
+                "35.00 Q21 are in your balance",
+                "35,00 Q21 sont dans votre solde",
+                "35.00 Q21が残高に戻りました",
+            ),
+            (
+                "35.00 Q21 in the channel are yours",
+                "35,00 Q21 dans le canal sont à vous",
+                "チャネル内の35.00 Q21はあなたの分です",
+            ),
+            (
+                "1.50 Q21 in the channel are yours",
+                "1,50 Q21 dans le canal est à vous",
+                "チャネル内の1.50 Q21はあなたの分です",
+            ),
+            (
+                "35.00 Q21 in the channel are yours. They join your balance at the first block, in about 2 min, less the closing fee.",
+                "Dans le canal, à vous\u{a0}: 35,00 Q21. Ce montant rejoint votre solde au premier bloc, dans environ 2 minutes, moins les frais de fermeture.",
+                "チャネル内のあなたの分は35.00 Q21です。約2分後の最初のブロックで、閉鎖手数料を差し引いて残高に戻ります。",
+            ),
+            (
+                "Keep this wallet open: it may have to answer in time. What is yours comes back after a safety delay, in about 24 h.",
+                "Gardez ce portefeuille ouvert\u{a0}: il devra peut-être répondre à temps. Ce qui est à vous revient après un délai de sécurité, dans environ 24 h.",
+                "このウォレットを開いたままにしてください。期限内に対応が必要になることがあります。あなたの分は、安全のための待ち時間の後、約24時間後に戻ります。",
+            ),
+            (
+                "Channel closing with pctest1",
+                "Canal en cours de fermeture avec pctest1",
+                "pctest1さんとのチャネル（閉鎖中）",
+            ),
+            (
+                "Channel closed with pctest1",
+                "Canal fermé avec pctest1",
+                "pctest1さんと閉じたチャネル",
+            ),
+            (
+                "It is another payment: go on",
+                "C'est un autre paiement\u{a0}: continuer",
+                "別の支払いなので続ける",
+            ),
+            (
+                "A payment through a private channel is on its way: it completes by itself.",
+                "Un paiement par un canal privé est en route\u{a0}: il aboutira tout seul.",
+                "プライベートチャネルでの支払いを処理中です。自動的に完了します。",
+            ),
+            (
+                "An instant payment to Karim has no end yet. If this transfer replaces it, both could go out.",
+                "Un paiement instantané à Karim n'est pas encore terminé. Si ce virement le remplace, les deux pourraient partir.",
+                "Karimさんへの即時支払いがまだ終わっていません。この送金をその代わりにすると、両方が送られるおそれがあります。",
+            ),
+            (
+                "Cancel the waiting transfer",
+                "Annuler le virement en attente",
+                "待機中の送金を取り消す",
+            ),
+            (
+                "A transfer of 5.00 Q21 to Karim is waiting, and will leave by itself. If this payment replaces it, cancel it first.",
+                "Un virement de 5,00 Q21 à Karim est en attente et partira tout seul. Si ce paiement le remplace, annulez-le d'abord.",
+                "Karimさんへの5.00 Q21の送金が待機中で、自動的に送られます。この支払いをその代わりにする場合は、先に取り消してください。",
+            ),
+            (
+                "A transfer of 5.00 Q21 is waiting, and will leave by itself. If this payment replaces it, cancel it first.",
+                "Un virement de 5,00 Q21 est en attente et partira tout seul. Si ce paiement le remplace, annulez-le d'abord.",
+                "5.00 Q21の送金が待機中で、自動的に送られます。この支払いをその代わりにする場合は、先に取り消してください。",
+            ),
+            (
+                "A transfer of 5.00 Q21 to Karim is leaving right now. If this payment replaces it, do not make this one.",
+                "Un virement de 5,00 Q21 à Karim est en train de partir. Si ce paiement le remplace, ne le faites pas.",
+                "Karimさんへの5.00 Q21の送金が、いま送られています。この支払いがその代わりなら、支払わないでください。",
+            ),
+            (
+                "A transfer of 5.00 Q21 is leaving right now. If this payment replaces it, do not make this one.",
+                "Un virement de 5,00 Q21 est en train de partir. Si ce paiement le remplace, ne le faites pas.",
+                "5.00 Q21の送金が、いま送られています。この支払いがその代わりなら、支払わないでください。",
+            ),
+            (
+                "A transfer of 7.00 Q21 had no answer: it may have left. Look at History before paying again.",
+                "Un virement de 7,00 Q21 est resté sans réponse\u{a0}: il est peut-être parti. Regardez l'historique avant de payer de nouveau.",
+                "7.00 Q21の送金に応答がありませんでした。すでに送られた可能性があります。もう一度支払う前に履歴を確認してください。",
+            ),
+            (
+                "The wallet did not answer: the payment may have left. Look at Activity before sending again.",
+                "Le portefeuille n'a pas répondu\u{a0}: le paiement est peut-être parti. Regardez l'onglet Activité avant de renvoyer.",
+                "ウォレットが応答しませんでした。送金はすでに出ている可能性があります。もう一度送る前に「履歴」を確認してください。",
+            ),
+            (
+                "10.00 Q21 are arriving",
+                "10,00 Q21 arrivent",
+                "10.00 Q21が届きつつあります",
+            ),
+            (
+                "1.50 Q21 are arriving",
+                "1,50 Q21 arrive",
+                "1.50 Q21が届きつつあります",
+            ),
+            (
+                "10.00 Q21 were added to your balance",
+                "10,00 Q21 ont été ajoutés à votre solde",
+                "10.00 Q21が残高に加わりました",
+            ),
+            (
+                "0.50 Q21 were added to your balance",
+                "0,50 Q21 a été ajouté à votre solde",
+                "0.50 Q21が残高に加わりました",
+            ),
+            (
+                "the network has confirmed",
+                "le réseau a confirmé",
+                "ネットワークが承認しました",
+            ),
+            (
+                "From a private channel or a swap",
+                "Venu d'un canal privé ou d'un échange",
+                "プライベートチャネルまたは交換から",
+            ),
+            (
+                "Q21 arriving",
+                "Q21 en route",
+                "Q21が届きつつあります",
+            ),
+            // The heading of a column of the full mode, as it was validated.
+            (
+                "Arriving",
+                "En arrivée",
+                "受取中",
+            ),
+            (
+                "Added to your balance",
+                "Ajouté à votre solde",
+                "残高に追加",
+            ),
+            (
+                "0.50 Q21 are in your balance.",
+                "0,50 Q21 est dans votre solde.",
+                "0.50 Q21が残高に戻りました。",
+            ),
+            (
+                "35.00 Q21 are in your balance.",
+                "35,00 Q21 sont dans votre solde.",
+                "35.00 Q21が残高に戻りました。",
+            ),
+            (
+                "0.50 Q21 are in your balance",
+                "0,50 Q21 est dans votre solde",
+                "0.50 Q21が残高に戻りました",
+            ),
+            (
+                "35.00 Q21 in the channel are yours. They join your balance at the first block, in about 2 min, less the closing fee if you asked for the closing.",
+                "Dans le canal, à vous\u{a0}: 35,00 Q21. Ce montant rejoint votre solde au premier bloc, dans environ 2 minutes, moins les frais de fermeture si c'est vous qui l'avez demandée.",
+                "チャネル内のあなたの分は35.00 Q21です。約2分後の最初のブロックで残高に戻ります。閉鎖を求めたのがあなたの場合は、閉鎖手数料が差し引かれます。",
+            ),
+            (
+                "Until the first block, do not leave your wallet closed for more than 24 h.",
+                "Jusqu'au premier bloc, ne laissez pas votre portefeuille fermé plus de 24 h.",
+                "最初のブロックまで、ウォレットを24時間より長く閉じたままにしないでください。",
+            ),
+            (
+                "Karim is offline. If their wallet had not signed yet, the closing completes when it is back. If it does not come back, the full mode says what can be done.",
+                "Karim est hors ligne. Si son portefeuille n'avait pas encore signé, la fermeture se terminera à son retour. S'il ne revient pas, le mode complet dit ce qui est possible.",
+                "Karimさんはオフラインです。相手のウォレットがまだ署名していない場合、閉鎖は復帰したときに完了します。復帰しない場合にできることは、詳細モードで確認できます。",
+            ),
+            (
+                "0.0095 ready",
+                "0,0095 prêt",
+                "0.0095 送金可能",
+            ),
+            (
+                "This transfer is not kept waiting while that payment has no end.",
+                "Ce virement n'est pas mis en attente tant que ce paiement n'est pas terminé.",
+                "その支払いが終わるまで、この送金は待機させません。",
+            ),
+        ];
+        let mut scenario = String::from("const rows = [\n");
+        for (en, fr, ja) in rows {
+            let js = |t: &str| crate::json::Json::str(t.to_string()).encode();
+            scenario.push_str(&format!("[{}, {}, {}],\n", js(en), js(fr), js(ja)));
+        }
+        scenario.push_str(
+            r#"];
+// The page writes its figures in the reader's language before the words.
+const inFrench = t => t.replace(/(\d),(\d{3})/g, "$1\u202f$2").replace(/(\d)\.(\d)/g, "$1,$2");
+const spans = t => t.replace(/((?:about|than|takes) )([\d.,]+ (?:h|min|s|days))(?![a-z])/g, (m, a, d) => a + q21Translate(d + " long"));
+for (const [en, fr, ja] of rows){
+  LANG = "fr"; let t = spans(inFrench(en)); check(q21Translate(t) === fr, "French of: " + t + "\n" + q21Translate(t));
+  LANG = "ja"; t = spans(en); check(q21Translate(t) === ja, "Japanese of: " + t + "\n" + q21Translate(t));
+}
+"#,
+        );
+        instant_runs("instant-texts", &scenario);
+
+        let fr = table("I18N", "fr");
+        let ja = table("I18N", "ja");
+        let both = |t: &str| fr.contains_key(t) && ja.contains_key(t);
+        let mut texts = Vec::new();
+        for (zone, end) in [
+            (r#"<div class="i-box" id="s-instant""#, "\n    </div>\n"),
+            (r#"<form class="s-card i-mid" id="s-send-form""#, "</form>"),
+            (
+                r#"<form class="s-card i-narrow" id="s-pay-form""#,
+                "</form>",
+            ),
+            (r#"<div class="s-screen" id="s-add""#, "\n  </div>\n"),
+        ] {
+            let a = PAGE.find(zone).unwrap_or_else(|| panic!("no {zone}"));
+            let b = a + PAGE[a..].find(end).expect("its end");
+            texts.extend(text_nodes(&PAGE[a..b]));
+        }
+        let s = instant_script();
+        let mut i = 0;
+        while let Some(a) = s[i..].find('`') {
+            let a = i + a + 1;
+            let b = a + s[a..].find('`').expect("closed template");
+            texts.extend(text_nodes(&s[a..b]));
+            i = b + 1;
+        }
+        // The sentences written whole, and the ones that open with their
+        // first words: these are in the rows above.
+        for line in s.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            let mut i = 0;
+            while let Some(a) = line[i..].find('"') {
+                let a = i + a + 1;
+                let Some(b) = line[a..].find('"').map(|b| a + b) else {
+                    break;
+                };
+                let lit = &line[a..b];
+                i = b + 1;
+                if !lit.starts_with(|c: char| c.is_ascii_uppercase()) || !lit.contains(' ') {
+                    continue;
+                }
+                if !rows.iter().any(|(en, _, _)| en.starts_with(lit)) {
+                    texts.push(lit.to_string());
+                }
+            }
+        }
+        let prefixes = ["fr", "ja"].map(|l| table("I18N_PREFIXES", l));
+        let patterns = {
+            let page = script();
+            let a = page.find("const I18N_PATTERNS = {").expect("patterns");
+            &page[a..a + page[a..]
+                .find(
+                    "
+};",
+                )
+                .expect("their end")]
+        };
+        // A sentence of the full mode built around a figure opens one of its
+        // prefixes or patterns, in both languages.
+        let opens = |t: &str| {
+            prefixes.iter().all(|p| p.contains_key(t))
+                || (t.ends_with(' ')
+                    && patterns
+                        .lines()
+                        .filter_map(|l| l.trim().strip_prefix("[/^"))
+                        .filter(|p| p.replace('\\', "").starts_with(t))
+                        .count()
+                        >= 2)
+        };
+        // Code between two tags, and the paths of the icons, are no texts.
+        let code = |t: &str| {
+            t.contains('"')
+                || t.contains('}')
+                || (t.starts_with('M') && t[1..].starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let missing: Vec<&String> = texts
+            .iter()
+            .filter(|t| !both(t) && !opens(t) && !code(t))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "instant payment texts without French or Japanese: {missing:#?}"
+        );
+        assert!(texts.len() > 60, "only {} texts found", texts.len());
+    }
+
+    /// No sentence is ever half translated: a pattern made for a short text
+    /// that ends on a name ("Turn on instant payment with ...") took a whole
+    /// sentence that started like it, and left the rest in English on the
+    /// screen. Each pattern of the page, the full mode's included, is given a
+    /// sentence of its own, translated as the page does, and must come out as
+    /// that very pattern writes it, with no run of the English words left.
+    #[test]
+    fn no_sentence_is_half_translated() {
+        instant_runs(
+            "half-translated",
+            r#"
+  const values = ["7", "1", "12", "1.50", "12.00", "0.8", "2.3", "0.1", "0.0095", "12 min", "Alice", "Karim", ""];
+  // A sentence a pattern is made for: its groups filled, its escapes undone.
+  const sentence = (source, name) => {
+    let out = "", i = 1;
+    const s = source.slice(0, -1);
+    while (i < s.length){
+      if (s[i] === "\\"){ out += s[i + 1]; i += 2; continue; }
+      if (s[i] === "("){
+        let depth = 1, j = i + 1, set = false;
+        for (; depth > 0; j++){
+          if (s[j] === "\\"){ j++; continue; }
+          if (s[j] === "[") set = true; else if (s[j] === "]") set = false;
+          else if (!set && s[j] === "(") depth++; else if (!set && s[j] === ")") depth--;
+        }
+        const group = s.slice(i, j);
+        if (group.startsWith("(?:")) out += group.slice(3, -1).split("|")[0];
+        else {
+          const one = new RegExp("^" + group + "$");
+          const v = (name ? ["Alice", "Karim"] : []).concat(values).find(x => one.test(x));
+          if (v === undefined) throw new Error("no value for " + group + " in " + source);
+          out += v;
+        }
+        i = j; continue;
+      }
+      if (s[i] === "?" || s[i] === "+") { i++; continue; }
+      out += s[i++];
+    }
+    return out;
+  };
+  // Two words of the English one after the other, in what the reader is
+  // shown. The figures and the names put in it are no English.
+  const left = (en, out) => {
+    const w = [...en.matchAll(/[A-Za-z']{3,}/g)].filter(m => !values.includes(m[0]) && m[0] !== "min");
+    for (let i = 0; i + 1 < w.length; i++){
+      const run = en.slice(w[i].index, w[i + 1].index + w[i + 1][0].length);
+      if (out.includes(run)) return run;
+    }
+    return null;
+  };
+  check(left("Turn on instant payment with this person. You set an amount aside once.", "Activer le paiement avec this person. You set an amount aside once.") !== null, "the check sees nothing");
+  let seenOnes = 0;
+  const wrong = [];
+  for (const lang of ["fr", "ja"]){
+    LANG = lang;
+    for (const [pattern, template] of I18N_PATTERNS[lang]) for (const name of [false, true]){
+      const en = sentence(pattern.source, name);
+      if (!pattern.test(en)) throw new Error("not a sentence of its own: " + en + " for " + pattern.source);
+      const out = q21Translate(en);
+      seenOnes++;
+      // Taken by another pattern, or by a prefix: whole, or not at all.
+      if (out !== en.replace(pattern, template) && left(en, out) !== null) wrong.push(lang + ": " + en + "\n   reads: " + out);
+    }
+  }
+  check(seenOnes > 300, "only " + seenOnes + " sentences tried");
+  check(wrong.length === 0, "half translated:\n" + wrong.join("\n"));
+  // The sentence that was.
+  LANG = "fr";
+  const offer = q21Translate("Turn on instant payment with this person. You set an amount aside once, and it is ready in about 12 min. Then each payment leaves right away, with no fee. What you did not send comes back to you when you turn it off, less the closing fee.");
+  check(offer.startsWith("Activez le paiement instantané avec cette personne."), offer);
+  // A wait is told in the reader's words, its unit included.
+  const waits = {en: "about 2.0 days|2 days|24 h|1.5 h|12 min|40 s", fr: "environ 2.0 jours|2 jours|24 h|1,5 h|12 minutes|40 secondes",
+    ja: "約2.0日|2日|24時間|1.5時間|12分|40秒"};
+  for (const lang of ["en", "fr", "ja"]){
+    LANG = lang;
+    const told = [q21Translate("about 2.0 days") || "about 2.0 days"];
+    for (const seconds of [172800, 86400, 5400, 720, 40]){
+      instInfo = {target_interval_seconds: seconds};
+      told.push(instSpan(1));
+    }
+    check(told.join("|") === waits[lang], lang + " waits: " + told.join("|"));
+  }
+  // A pattern that ends on a name takes no more than a name can hold.
+  const unknown = "Turn on instant payment with someone you know well, and then read a sentence that no table of this page has ever had.";
+  for (const lang of ["fr", "ja"]){
+    LANG = lang;
+    check(q21Translate(unknown) === null, "half of an unknown sentence is translated: " + q21Translate(unknown));
+  }
+"#,
+        );
     }
 }

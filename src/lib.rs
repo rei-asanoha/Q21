@@ -92,6 +92,10 @@ pub mod siphash;
 pub mod socks;
 pub mod state;
 pub mod store;
+/// Hash-time-locked outputs for atomic swaps with other chains. Its keys are
+/// ML-DSA-87 signing keys, so it compiles only with the signing backend.
+#[cfg(feature = "mldsa")]
+pub mod swap;
 pub mod tor_process;
 pub mod tx;
 pub mod uint;

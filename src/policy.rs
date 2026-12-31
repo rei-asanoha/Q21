@@ -569,6 +569,55 @@ impl Satisfaction {
         w.finish()
     }
 
+    /// Reads a serialized satisfaction back against the policy it satisfies,
+    /// following the branches it names: what a watcher needs to see which
+    /// path a spend took and what it revealed (the preimage of a claim).
+    ///
+    /// Structure only. Nothing here is consensus, and nothing is checked
+    /// beyond the shape: no signature, no key hash, no preimage, no time
+    /// lock. Callers read it from transactions that validation already
+    /// accepted, and check whatever they rely on themselves (a revealed
+    /// preimage against its hash, for one). Trailing bytes are refused, as
+    /// validation refuses them.
+    pub fn decode(policy: &Policy, data: &[u8]) -> Result<Satisfaction, PolicyError> {
+        fn read(p: &Policy, r: &mut Reader<'_>) -> Result<Satisfaction, PolicyError> {
+            Ok(match p {
+                Policy::Key { .. } => Satisfaction::Key {
+                    pubkey: r.var_bytes()?.to_vec(),
+                    signature: r.var_bytes()?.to_vec(),
+                },
+                Policy::Preimage(_) => Satisfaction::Preimage(r.array32()?),
+                Policy::Older(_) => Satisfaction::Older,
+                Policy::After(_) => Satisfaction::After,
+                Policy::All(children) => Satisfaction::All(
+                    children
+                        .iter()
+                        .map(|c| read(c, r))
+                        .collect::<Result<_, _>>()?,
+                ),
+                Policy::Any(children) => {
+                    let index = r.u8()?;
+                    let child = children
+                        .get(usize::from(index))
+                        .ok_or(PolicyError::BadBranch {
+                            index,
+                            arity: children.len(),
+                        })?;
+                    Satisfaction::Any {
+                        index,
+                        branch: Box::new(read(child, r)?),
+                    }
+                }
+            })
+        }
+        let mut r = Reader::new(data);
+        let s = read(policy, &mut r)?;
+        if r.remaining() != 0 {
+            return Err(PolicyError::ExtraWitnessData(r.remaining()));
+        }
+        Ok(s)
+    }
+
     fn write(&self, w: &mut Writer) {
         match self {
             Satisfaction::Key { pubkey, signature } => {
@@ -1089,6 +1138,54 @@ mod tests {
             },
         ]);
         assert_eq!(s.choices(), vec![1, 0]);
+    }
+
+    /// A satisfaction reads back against its policy as it was written, along
+    /// the branch it names; a branch out of range, a truncated preimage or a
+    /// trailing byte is refused.
+    #[test]
+    fn a_satisfaction_reads_back_against_its_policy() {
+        let p = htlc();
+        let claim = Satisfaction::Any {
+            index: 0,
+            branch: Box::new(Satisfaction::All(vec![
+                Satisfaction::Key {
+                    pubkey: vec![1, 2, 3],
+                    signature: vec![4, 5],
+                },
+                Satisfaction::Preimage([7; 32]),
+            ])),
+        };
+        let timeout = Satisfaction::Any {
+            index: 1,
+            branch: Box::new(Satisfaction::All(vec![
+                Satisfaction::Key {
+                    pubkey: vec![9],
+                    signature: vec![],
+                },
+                Satisfaction::Older,
+            ])),
+        };
+        for s in [&claim, &timeout] {
+            assert_eq!(Satisfaction::decode(&p, &s.encode()).as_ref(), Ok(s));
+        }
+        let mut b = claim.encode();
+        b.push(0);
+        assert_eq!(
+            Satisfaction::decode(&p, &b),
+            Err(PolicyError::ExtraWitnessData(1))
+        );
+        let b = claim.encode();
+        assert_eq!(
+            Satisfaction::decode(&p, &b[..b.len() - 1]),
+            Err(PolicyError::Malformed(ReadError::UnexpectedEnd))
+        );
+        let mut b = timeout.encode();
+        b[0] = 2;
+        assert_eq!(
+            Satisfaction::decode(&p, &b),
+            Err(PolicyError::BadBranch { index: 2, arity: 2 })
+        );
     }
 
     #[test]
@@ -3045,7 +3142,7 @@ mod dormant_tests {
             Asked::No,
             &tx
         ));
-        // The reviewer's probe: our tip at H - 1500, syncing, and the peer
+        // The review's probe: our tip at H - 1500, syncing, and the peer
         // already at H - 1 answering our request. Not malformed.
         assert!(!policy_output_is_malformed(
             net,

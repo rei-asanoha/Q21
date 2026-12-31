@@ -40,10 +40,13 @@ const RATE: u64 = 48 * 1024;
 /// that several batches go past their deadline.
 const BEHIND: u64 = 64;
 
-/// Long enough for a ping to come out of the socket buffers a relay keeps
-/// full: the silence rules are not what this test is about.
+/// Far more than a ping takes to come out of the socket buffers a relay
+/// keeps full: the silence rules are not what this test is about. Once every
+/// block is asked for, a serving node hears nothing until its ping gets
+/// through: up to five seconds on a quiet machine, nine and a half on a
+/// loaded one, and ten were allowed. A macOS runner went past them.
 const PING_AFTER: Duration = Duration::from_millis(3000);
-const MAX_SILENCE: Duration = Duration::from_millis(10_000);
+const MAX_SILENCE: Duration = Duration::from_millis(60_000);
 /// About half the time one block takes through a relay: every body is
 /// overdue long before it arrives, and each still arrives within the three
 /// body timeouts that exempt its sender while it is arriving.

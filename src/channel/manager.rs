@@ -710,6 +710,10 @@ pub const PEER_OLDER: &str = "the other side seems to run an older copy of the c
 if this wallet was restored from a backup, closing alone could lose the whole channel. \
 Confirm the close alone to go on";
 
+/// What [`ChannelManager::pay_at`] answers when the channel left the state the
+/// caller named. The wallet page reads its first words.
+const PAY_MOVED: &str = "the channel moved since this payment was prepared: nothing was paid";
+
 const BEHIND: &str =
     "this copy of the channel is older than your contact's (restored from a backup?): \
      it can no longer be operated from here. Ask your contact to close it: your side \
@@ -852,6 +856,13 @@ struct Inner {
 
 impl Inner {
     /// Forgets the opens that waited too long for the peer.
+    fn note_given_up(&mut self, cid: Hash256) {
+        if self.given_up.len() >= GIVEN_UP_MAX {
+            self.given_up.remove(0);
+        }
+        self.given_up.push(cid);
+    }
+
     fn expire_pending(&mut self) {
         let ttl = self.pending_ttl;
         self.pending_funder.retain(|_, p| p.since.elapsed() < ttl);
@@ -2025,6 +2036,23 @@ impl ChannelManager {
 
     /// Makes a payment of `amount` to the peer on `cid`.
     pub fn pay(&self, cid: Hash256, amount: u64) -> Result<Vec<u8>, String> {
+        self.pay_at(cid, amount, None)
+    }
+
+    /// [`ChannelManager::pay`], only if the channel is still at the state
+    /// `expect` names: the one [`ChannelSummary::state_number`] showed when
+    /// the payment was reviewed.
+    ///
+    /// Checked under the lock the proposal is made under. A proposal leaves
+    /// the channel in flight until it settles, and settling raises the state
+    /// number: of any number of calls naming one state, at most one pays. That
+    /// is what lets a caller whose answer was lost ask again.
+    pub fn pay_at(
+        &self,
+        cid: Hash256,
+        amount: u64,
+        expect: Option<u64>,
+    ) -> Result<Vec<u8>, String> {
         let mut g = self.inner.lock().unwrap();
         let chan = g.channels.get_mut(&cid).ok_or("unknown channel")?;
         if chan.refuses() {
@@ -2046,6 +2074,9 @@ impl ChannelManager {
         // journal after a crash still counts until the reestablish settles it.
         if chan.machine.update_in_flight() {
             return Err("a payment is already in flight".into());
+        }
+        if expect.is_some_and(|e| chan.machine.local_commit_number().unwrap_or(0) != e) {
+            return Err(PAY_MOVED.into());
         }
         let us = chan.machine.our_index();
         let mut bal = chan.machine.balances();
@@ -2727,6 +2758,11 @@ impl ChannelManager {
                 }
                 return Ok(Vec::new());
             }
+            // The answer to an opening of ours given up meanwhile: late, and
+            // no misconduct. Nothing is funded nor signed for it any more.
+            if g.given_up.contains(&cid) {
+                return Ok(Vec::new());
+            }
             return Err("unknown channel".into());
         };
         // Authentication. The session proved the sender's node id; a frame is
@@ -2809,10 +2845,7 @@ impl ChannelManager {
                             .is_some_and(|c| c.machine.funding_outpoint().is_none())
                         {
                             let held = self.forget(&mut g, cid);
-                            if g.given_up.len() >= GIVEN_UP_MAX {
-                                g.given_up.remove(0);
-                            }
-                            g.given_up.push(cid);
+                            g.note_given_up(cid);
                             drop(g);
                             if let Some(tx) = held {
                                 (self.hooks.reserve)(&tx, false);
@@ -2849,6 +2882,11 @@ impl ChannelManager {
                     Ok(m) => out.push(write_frame(cid, KIND_ENGINE, &m.encode())),
                     Err(e) => {
                         (self.hooks.reserve)(&tx, false);
+                        // Given up by the holder while the wallet was signing:
+                        // nothing the acceptor did.
+                        if self.inner.lock().unwrap().given_up.contains(&cid) {
+                            return Ok(Vec::new());
+                        }
                         return Err(e);
                     }
                 }
@@ -4728,6 +4766,35 @@ impl ChannelManager {
         g.channels.get(&cid).map(|c| c.peer)
     }
 
+    /// Gives up an opening of ours that the peer never answered to the end,
+    /// at the holder's request rather than after [`UNFUNDED_TTL`]: the
+    /// channel is forgotten, and the coins held for its funding are free.
+    ///
+    /// Only while we hold no commitment: the funding leaves this node once
+    /// the acceptor's signature over the first one is journaled, never before
+    /// ([`crate::channel::machine::Machine::on_funding_signed`]), and the
+    /// acceptor knows its outpoint, not the transaction. Nothing of such an
+    /// opening can be on the chain. Any other channel is left as it is, and
+    /// the answer is `false`.
+    pub fn give_up_opening(&self, cid: Hash256) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let never_funded = g.channels.get(&cid).is_some_and(|c| {
+            c.machine.our_index() == crate::channel::txbuild::FUNDER
+                && c.machine.phase() == Phase::Opening
+                && c.machine.local_commit_number().is_none()
+        });
+        if !never_funded {
+            return false;
+        }
+        let held = self.forget(&mut g, cid);
+        g.note_given_up(cid);
+        drop(g);
+        if let Some(tx) = held {
+            (self.hooks.reserve)(&tx, false);
+        }
+        true
+    }
+
     /// Force-closes a channel by broadcasting our latest commitment. Returns
     /// the transaction broadcast.
     pub fn force_close(&self, cid: Hash256) -> Result<Transaction, String> {
@@ -4805,7 +4872,7 @@ impl ChannelManager {
     }
 
     /// The channel id of the (single) channel with `peer`, if any — used by the
-    /// RPC to let an agent name a peer instead of a channel id when
+    /// RPC to let a caller name a peer instead of a channel id when
     /// unambiguous.
     pub fn channel_with_peer(&self, peer: u64) -> Option<Hash256> {
         let g = self.inner.lock().unwrap();

@@ -1,15 +1,14 @@
-# Thirteenth Q21 campaign — a team of specialists on 0.6.0
+# Thirteenth Q21 campaign — seven areas of 0.6.0
 
-*The 0.6.0 release — the long-maturity soft fork, final after campaign 12 — attacked again by a
-team of seven specialists coordinated by an organizer who verified every finding against the real
-code before any fix: the **consensus** specialist (block and transaction validity, forgery,
-inflation, reorganizations), the **supply** specialist (the cap, the emission schedule, the 0.6.0
-maturity transition across block 7000), the **cryptographer** (the signature schemes, domain
-separation, the keys at rest, the signing key, the release trust path), the **denial-of-service**
-specialist (asymmetric cost, serving budgets, the mempool, reachable panics), the **network**
-specialist (eclipse, partition, address handling, the Tor transport), the **wallet** specialist
-(funds, state, and whether the delivered wallet is the genuine one), and the **human-factor**
-specialist (look-alike names, backup-code handling, the close and verify flows, the guides).*
+*The 0.6.0 release — the long-maturity soft fork, final after campaign 12 — attacked again in an
+internal review of seven passes, one per area, every finding verified against the real code before
+any fix: **consensus** (block and transaction validity, forgery, inflation, reorganizations),
+**supply** (the cap, the emission schedule, the 0.6.0 maturity transition across block 7000),
+**cryptography** (the signature schemes, domain separation, the keys at rest, the signing key, the
+release trust path), **denial of service** (asymmetric cost, serving budgets, the mempool, reachable
+panics), the **network** (eclipse, partition, address handling, the Tor transport), the **wallet**
+(funds, state, and whether the delivered wallet is the genuine one), and the **human factor**
+(look-alike names, backup-code handling, the close and verify flows, the guides).*
 
 *The goal, as in every campaign: to forge or inflate money, or to stop, isolate, slow, or confuse
 the chain or a wallet, or to make a human act against their own interest. Rules, as always: local

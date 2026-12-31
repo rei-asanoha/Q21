@@ -1,7 +1,7 @@
-# Eleventh Q21 campaign — six reviewers and an organizer on 0.5.11 (0.5.11)
+# Eleventh Q21 campaign — six angles on 0.5.11 (0.5.11)
 
-*The 0.5.11 release — final after campaign 10 — attacked again by six reviewers
-with distinct ways of thinking, coordinated by an organizer: the **architect**
+*The 0.5.11 release — final after campaign 10 — attacked again in an internal
+review from six angles, each a distinct way of thinking: the **architect**
 (consensus, reorganizations, the chain, eclipse and partition), the **cunning
 one** (everything trusted without checking: the release and update chain, files
 on disk, the server guides, a second account on the computer), the **ingenious
@@ -10,7 +10,7 @@ reorganizations), the **cartesian one** (every network message and every RPC
 method, boundary by boundary, and resource bounds), the **cryptographer** (the
 signature schemes, the post-quantum channel transport, the key-derivation and
 keys at rest, the backup code) and the **human-factor one** (where the wallet's
-own interface or the guide could let a person be fooled). They worked in two
+own interface or the guide could let a person be fooled). There were two
 rounds of attack and a verification pass, each round against the binary built
 from the previous round's fixes.*
 

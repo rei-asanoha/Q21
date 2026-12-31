@@ -1,10 +1,11 @@
 # Dependency policy, enforced by `cargo deny check` in continuous
 # integration.
 #
-# The project has a single direct dependency (`ml-dsa`) and its sources are
-# vendored. This file locks down what that means: no published vulnerability
-# without our knowing, no unexpected license, no source outside crates.io, no
-# duplicate dependency.
+# The project has few direct dependencies — the signature and key-exchange
+# schemes nobody should write themselves (`ml-dsa`, `ml-kem` with `keccak`),
+# and `libc` — and their sources are vendored. This file locks down what that
+# means: no published vulnerability without our knowing, no unexpected
+# license, no source outside crates.io, no duplicate dependency.
 
 [graph]
 all-features = true

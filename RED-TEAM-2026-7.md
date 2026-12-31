@@ -1,10 +1,10 @@
 # Seventh Q21 campaign — four ways of thinking, one goal: stop the chain (0.5.8)
 
-*The 0.5.8 candidate. Four reviewers, each with its own way of attacking —
-the architect (invariants, trust boundaries, shared resources), the thinker
-(edge cases, time, races, restarts), the bypasser (every defense has a way
-around) and the pragmatist (what a cheap attacker does today against the
-real deployment) — with one goal: slow the chain down, freeze it, split it,
+*The 0.5.8 candidate. An internal review in four passes, each with its own way
+of attacking — the architect's (invariants, trust boundaries, shared
+resources), the thinker's (edge cases, time, races, restarts), the bypasser's
+(every defense has a way around) and the pragmatist's (what a cheap attacker
+does today against the real deployment) — with one goal: slow the chain down, freeze it, split it,
 or give it a visible defect. Every fix was attacked again, three rounds in
 all.*
 

@@ -1313,6 +1313,91 @@ fn pay_as_rpc(mgr: &ChannelManager, peer: u64, cid: Hash256, amount: u64) -> boo
     )
 }
 
+/// `channelpay` with the state its caller reviewed, over the node's own RPC:
+/// a call naming a state the channel left is refused and moves nothing, the
+/// same call twice pays once, and a state that is no whole number is an error
+/// of the request.
+#[test]
+fn channelpay_refuses_a_moved_channel_and_moves_nothing() {
+    use q21_core::json::Json;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let net = setup("expect-rpc", [0xe7u8; 32], [0xe8u8; 32]);
+    let cid = net.open(4_000_000);
+    let mut ctx = q21_core::rpc::RpcContext::read_only(Arc::new(net.a.clone()), NET);
+    ctx.channels = Some(net.fmgr.clone());
+    let call = |method: &str, params: String| -> Json {
+        let raw = ctx.handle(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{params}}}"#
+        ));
+        q21_core::json::parse(&raw).unwrap()
+    };
+    let info = || {
+        let r = call("channelinfo", format!(r#"{{"channel_id":"{cid}"}}"#));
+        r.get("result").expect("a channel").encode()
+    };
+    let pay = |amount: u64, expect: &str| {
+        call(
+            "channelpay",
+            format!(r#"{{"channel_id":"{cid}","amount":{amount},"expect_state":{expect}}}"#),
+        )
+    };
+    let error = |r: &Json| {
+        let e = r.get("error").unwrap_or_else(|| panic!("no error: {r:?}"));
+        (
+            e.get("code").cloned(),
+            e.get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        )
+    };
+    let settled = |r: &Json| {
+        r.get("result")
+            .and_then(|r| r.get("status"))
+            .and_then(|s| s.as_str())
+            == Some("settled")
+    };
+
+    let seen = net.fmgr.info(cid).unwrap().state_number;
+    let before = info();
+    let (_, text) = error(&pay(100_000, &(seen + 7).to_string()));
+    assert!(text.starts_with("the channel moved"), "{text}");
+    for bad in ["\"0\"", "-1", "null", "true", "[]"] {
+        let (code, text) = error(&pay(100_000, bad));
+        assert_eq!(code, Some(Json::Int(-32602)), "{bad}: {text}");
+        assert!(text.contains("expect_state"), "{bad}: {text}");
+    }
+    assert_eq!(info(), before, "a refused payment moved the channel");
+
+    // The reviewed state: paid. The same request, sent again: refused.
+    let r = pay(100_000, &seen.to_string());
+    assert!(settled(&r), "{r:?}");
+    let paid = info();
+    let (_, text) = error(&pay(100_000, &seen.to_string()));
+    assert!(text.starts_with("the channel moved"), "{text}");
+    assert_eq!(
+        info(),
+        paid,
+        "the request sent twice moved the channel twice"
+    );
+    assert!(wait(
+        || net.amgr.info(cid).map(|i| i.local_balance) == Some(100_000),
+        30
+    ));
+    // Without the parameter, as before.
+    let r = call(
+        "channelpay",
+        format!(r#"{{"channel_id":"{cid}","amount":50000}}"#),
+    );
+    assert!(settled(&r), "{r:?}");
+    assert!(wait(
+        || net.amgr.info(cid).map(|i| i.local_balance) == Some(150_000),
+        30
+    ));
+    net.a.shutdown();
+    net.b.shutdown();
+}
+
 /// Both nodes' maintenance, as their main loops run it, until dropped.
 struct Maintenance {
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -1344,6 +1429,61 @@ impl Drop for Maintenance {
             let _ = t.join();
         }
     }
+}
+
+/// `channelclose` with `force` on an opening the peer never answered to the
+/// end gives it up: it has no commitment to put on the chain, and it stayed
+/// in the list for a day. A channel that was funded is closed as before, and
+/// without `force` nothing changes.
+#[test]
+fn channelclose_gives_up_an_opening_that_was_never_funded() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let net = setup("give-up-rpc", [0xe9u8; 32], [0xeau8; 32]);
+    let mut ctx = q21_core::rpc::RpcContext::read_only(Arc::new(net.a.clone()), NET);
+    ctx.channels = Some(net.fmgr.clone());
+    let close = |cid: Hash256, more: &str| {
+        let raw = ctx.handle(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"channelclose","params":{{"channel_id":"{cid}"{more}}}}}"#
+        ));
+        let r = q21_core::json::parse(&raw).unwrap();
+        r.get("result")
+            .and_then(|r| r.get("status"))
+            .and_then(|s| s.as_str())
+            .map(str::to_string)
+            .ok_or(raw)
+    };
+    // The peer answers the Hello; our Open never reaches it.
+    let from = net
+        .amgr
+        .sessions()
+        .iter()
+        .find(|(_, id)| *id == net.fmgr.node_id())
+        .map(|(conn, _)| *conn)
+        .expect("a session");
+    let hello = net.fmgr.open(net.bid, 4_000_000, None, None).unwrap();
+    let back = net.amgr.deliver(from, &hello).frames.remove(0);
+    assert_eq!(net.fmgr.deliver(net.bid, &back).frames.len(), 1);
+    let cid = net.fmgr.list()[0].channel_id;
+    assert!(close(cid, "").is_err());
+    assert!(net.fmgr.info(cid).is_some(), "given up without `force`");
+    assert_eq!(close(cid, r#","force":true"#), Ok("given_up".to_string()));
+    assert!(net.fmgr.list().is_empty());
+    assert!(net.pending.lock().unwrap().is_empty(), "something was sent");
+    // The next one opens, and is closed with its commitment — not by a call
+    // that names openings only, nor by one that is not clear.
+    let cid = net.open(4_000_000);
+    for more in [
+        r#","force":true,"unfunded_only":true"#,
+        r#","force":true,"unfunded_only":"true""#,
+        r#","unfunded_only":true"#,
+    ] {
+        assert!(close(cid, more).is_err(), "{more}");
+        assert!(phase_is_open(&net.fmgr, cid), "{more} closed the channel");
+    }
+    assert_eq!(
+        close(cid, r#","force":true"#),
+        Ok("force_closing".to_string())
+    );
 }
 
 /// Whether both sides of `cid` settled at one state, the acceptor holding

@@ -316,11 +316,10 @@ PUBLIC-EXPLORER.md   Publishing the chain explorer over HTTPS
 PHASE6.md            The anti-ASIC verdict
 PHASE7.md            What lets a chain last
 PROJECTION.md        The chain over a century, computed by consensus code
-AUDIT.md             Adversarial audit: eleven real flaws
+AUDIT.md             Internal adversarial audit: eleven real flaws
 AUDIT-2026.md        The chain against the 2026 state of the art
-AUDIT-EXPLORER.md    Penetration audit of the public explorer
-RED-TEAM-2026*.md    Four red-team campaigns (the fourth: network hardening,
-                     handler fuzzing, ML-DSA library review)
+AUDIT-EXPLORER.md    Internal penetration audit of the public explorer
+RED-TEAM-2026*.md    Red-team campaigns, run by the project on its own code
 HARDENING.md         Hardening the machine that holds coins
 SIGNING.md           Release signing
 SECURITY.md          Reporting a flaw privately

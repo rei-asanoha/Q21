@@ -280,6 +280,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The settings file of 0.6.8, with the keys of a part this version does
+    /// not have: they turn nothing on, disturb nothing, and stay as they were
+    /// when another setting is written.
+    #[test]
+    fn keys_an_earlier_version_wrote_change_nothing() {
+        let d = dir("earlier");
+        let old = "tor=yes\nswaps=yes\nswaps_without_tor=yes\nreachable=onion\n\
+                   a_list_it_kept=https://one.example:51234, https://two.example\n";
+        std::fs::write(d.join(FILE_NAME), old).unwrap();
+        assert!(tor(&d) && reachable(&d) && !reachable_in_clear(&d));
+        assert!(wallet_defaults(&d, true).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(d.join(FILE_NAME)).unwrap(), old);
+        set_tor(&d, false).unwrap();
+        assert!(!tor(&d));
+        let text = std::fs::read_to_string(d.join(FILE_NAME)).unwrap();
+        for line in old.lines().filter(|l| !l.starts_with("tor=")) {
+            assert!(text.lines().any(|l| l == line), "{line} was lost");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// The wallet's defaults (0.5.9): Tor on when a Tor is there, and
     /// reachable through it; what the user chose is kept, `no` included;
     /// never reachable in the clear by default.

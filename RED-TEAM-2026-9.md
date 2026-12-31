@@ -1,14 +1,13 @@
-# Ninth Q21 campaign — eight reviewers on the published 0.5.9 (0.5.10)
+# Ninth Q21 campaign — eight passes on the published 0.5.9 (0.5.10)
 
-*0.5.9 exactly as published, attacked by eight reviewers, two for each way
-of thinking: the architects (invariants, trust boundaries, shared
-resources), the innovators (new paths through the features), the
-persevering (every branch read in full, every restart and kill), and the
-technicians (the release, Tor, the servers, the local machine). They worked
-as a team on one board, each finding reproduced by its finder and verified
-by another reviewer or by compiling the proof against the real code. The
-fixes, in 0.5.10, were then attacked again by four reviewers, one per area,
-in three more rounds.
+*0.5.9 exactly as published, attacked in an internal review of eight passes,
+two for each way of thinking: the architect's (invariants, trust boundaries,
+shared resources), the innovator's (new paths through the features), the
+persevering one (every branch read in full, every restart and kill), and the
+technician's (the release, Tor, the servers, the local machine). The findings
+were kept on one board, each one reproduced, then verified in another pass or
+by compiling the proof against the real code. The fixes, in 0.5.10, were then
+attacked again in four passes, one per area, in three more rounds.
 Rules: nothing that creates money, takes control of anything, or slows the
 real network — every attack ran in a local lab.*
 
@@ -139,7 +138,7 @@ about a day, at most 32 per contact.
 
 ## Round 2
 
-Four reviewers, one per area, attacked the fixes on the release build; a
+Four passes, one per area, attacked the fixes on the release build; a
 third and a fourth round checked the fixes of the round before. What they found, all fixed in 0.5.10:
 
 - **Tor on this computer (HIGH).** With no Tor of its own, a node waited on

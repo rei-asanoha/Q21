@@ -1,15 +1,15 @@
-# Eighth Q21 campaign — eight reviewers, four ways of thinking (0.5.9)
+# Eighth Q21 campaign — eight passes, four ways of thinking (0.5.9)
 
-*The 0.5.9 candidate, attacked by eight reviewers, two for each way of
-thinking: the architects (invariants, trust boundaries, shared resources),
-the innovators (new paths through the features, the page, the channels), the
-persevering (every branch of the code read in full, every restart and kill),
-and the technicians (the release, Tor, the servers, the local machine).
-Every area was covered: the chain, payment channels, the wallet and its page,
-the servers, and the communication between nodes. They worked as a team on
-one board; each fix was then attacked again, by its own finder and by a
-reviewer of another area, and a third round checked the second's fixes on
-the release build. Rules: nothing that creates money, takes control
+*The 0.5.9 candidate, attacked in an internal review of eight passes, two for
+each way of thinking: the architect's (invariants, trust boundaries, shared
+resources), the innovator's (new paths through the features, the page, the
+channels), the persevering one (every branch of the code read in full, every
+restart and kill), and the technician's (the release, Tor, the servers, the
+local machine). Every area was covered: the chain, payment channels, the
+wallet and its page, the servers, and the communication between nodes. The
+findings were kept on one board; each fix was then attacked again, by the
+pass that had found the flaw and by one on another area, and a third round
+checked the second's fixes on the release build. Rules: nothing that creates money, takes control
 of anything, or slows the real network — every attack ran in a local lab.*
 
 *As in the previous campaigns, a finding is CONFIRMED only when it was run

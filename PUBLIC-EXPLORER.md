@@ -36,8 +36,8 @@ Three pieces, and only one that is really new:
 ```
 
 The node has **no wallet**, and the program refuses to start in public mode if
-it finds one. A visitor can therefore only read — this was checked by a
-penetration audit, detailed in [AUDIT-EXPLORER.md](AUDIT-EXPLORER.md).
+it finds one. A visitor can therefore only read — this was checked by the
+project's own penetration audit, detailed in [AUDIT-EXPLORER.md](AUDIT-EXPLORER.md).
 
 ---
 
@@ -126,7 +126,7 @@ The program comes from the **signed release** of the version you install
 never installed:
 
 ```bash
-cd ~ && V=v0.6.7 && for f in q21-linux-x86_64.tar.gz SHA256SUMS SHA256SUMS.minisig; do curl -fsSLO "https://github.com/rei-asanoha/Q21/releases/download/$V/$f"; done
+cd ~ && V=v0.6.9 && for f in q21-linux-x86_64.tar.gz SHA256SUMS SHA256SUMS.minisig; do curl -fsSLO "https://github.com/rei-asanoha/Q21/releases/download/$V/$f"; done
 ```
 
 Check the signature **before** installing (`sudo apt install -y minisign`
@@ -701,7 +701,7 @@ more than my word.
 
 # Step 6 — Check for yourself that the door is closed
 
-Three commands in a **PC WINDOW**. They are excerpts from the penetration
+Three commands in a **PC WINDOW**. They are excerpts from that penetration
 audit: you replay them against your own server.
 
 ```powershell

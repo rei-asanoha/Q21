@@ -1,6 +1,6 @@
 # Intrusion audit: the public explorer
 
-Carried out before anything went online, against a real node in public mode —
+Carried out by the project itself before anything went online, against a real node in public mode —
 a chain of 1,224 blocks, address index enabled, loopback port, declared name
 `explorer.example.org`.
 

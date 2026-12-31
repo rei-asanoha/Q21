@@ -1,18 +1,18 @@
-# Tenth Q21 campaign — six reviewers on the 0.5.11 candidate (0.5.11)
+# Tenth Q21 campaign — six angles on the 0.5.11 candidate (0.5.11)
 
 *The 0.5.11 candidate — 0.5.10 with the two points it left open (C1, a
 finished splice undone by a deep reorganization; C7, a channel whose funding
-can never come back) and the wallet page's block pace — attacked by six
-reviewers, each with one way of thinking: the architect (invariants, trust
+can never come back) and the wallet page's block pace — attacked in an
+internal review from six angles: the architect's (invariants, trust
 boundaries, consensus and the chain), the suspicious one (everything trusted
 without checking: the release and update chain, files on disk, the server
 guides), the pragmatic one (the cheapest attack with the biggest effect on
 the documented deployment), the persevering one (every fix re-attacked,
-every restart, kill and truncated file), the tactician (multi-step attacks
-across channels, names, contacts and reorganizations) and the regulator
-(the money, everywhere, and what the documents promise). They worked alone,
-then as a team on one board, in six rounds and a seventh re-check: each
-round attacked the binary built from the previous round's fixes. Rounds 5
+every restart, kill and truncated file), the tactician's (multi-step attacks
+across channels, names, contacts and reorganizations) and the regulator's
+(the money, everywhere, and what the documents promise). Each angle first ran
+alone, then with the findings of the others on one board, in six rounds and a
+seventh re-check: each round attacked the binary built from the previous round's fixes. Rounds 5
 to 7 closed what the first four had left open and could be fixed without a
 new rule of the chain.
 Rules: nothing that creates money, takes control of anything, or slows the

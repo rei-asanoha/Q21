@@ -1,10 +1,10 @@
 # Fifth Q21 campaign — names, contacts and reach (0.5.0)
 
-*Version 0.5.0, before release. Four independent reviewers attacked the new
-code from four angles — the name registry's consensus, the network and its
+*Version 0.5.0, before release. An internal review in four passes attacked the
+new code from four angles — the name registry's consensus, the network and its
 denial-of-service surface, the wallet page and its RPC, and the whole value
 system with one goal: duplicate money, find a hidden spend path, freeze the
-chain or split it. A fifth reviewer then re-attacked every fix, until nothing
+chain or split it. A fifth pass then re-attacked every fix, until nothing
 gave.*
 
 *As with the previous campaigns, nothing is claimed without an executable

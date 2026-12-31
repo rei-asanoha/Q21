@@ -329,6 +329,7 @@ mod bench {
             set_reachable: None,
             tor: None,
             channels: None,
+            swaps: None,
             backup_checks: BackupChecks::default(),
             held: Default::default(),
             index: Some(index.clone()),
