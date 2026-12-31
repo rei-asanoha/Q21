@@ -8,6 +8,7 @@
 //!
 //! This module holds the seal itself, what a node checks before it believes
 //! one, and what it keeps of it. It opens no connection and sends nothing.
+//! The seals kept are in [`table`].
 //!
 //! # A seal
 //!
@@ -43,6 +44,8 @@ use crate::ser::{ReadError, Reader, Writer};
 use crate::sig::SchemeId;
 use crate::tx::OutPoint;
 use crate::utxo::{UtxoEntry, UtxoSet};
+
+pub mod table;
 
 /// The size of the funding condition of a sealed channel. All have the same.
 pub const CONDITION_LEN: usize = 211;
@@ -502,7 +505,7 @@ mod tests {
     use std::sync::OnceLock;
 
     /// The chains of the two sides: [`LAST`] hashes each, made once.
-    pub(super) fn chains() -> &'static [Chain; 2] {
+    fn chains() -> &'static [Chain; 2] {
         static C: OnceLock<[Chain; 2]> = OnceLock::new();
         C.get_or_init(|| [3u8, 4].map(|n| Chain::new(&[n; 32])))
     }
