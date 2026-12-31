@@ -5158,6 +5158,9 @@ fn a_share_that_cannot_pay_the_close_fee_is_said_so() {
     assert!(p.funder.close(cid).unwrap().is_some());
 }
 
+/// The frames a manager sent by itself, with the connection of each.
+type SentFrames = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
+
 /// Two managers whose sessions proved an identity address to each other, the
 /// acceptor accepting by itself only from those its holder knows. What the
 /// acceptor sends by itself goes to `sent`.
@@ -5165,7 +5168,7 @@ struct Strangers {
     p: Pair,
     capacity: u64,
     known: Arc<Mutex<Vec<Hash256>>>,
-    sent: Arc<Mutex<Vec<(u64, Vec<u8>)>>>,
+    sent: SentFrames,
 }
 
 fn strangers(seed: u8, tag: &str) -> Strangers {

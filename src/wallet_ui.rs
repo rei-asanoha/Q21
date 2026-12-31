@@ -802,6 +802,8 @@ body.mode-simple main{padding-bottom:5.6rem}
    buttons are at least 44 pixels high, and neither is chosen in advance. */
 #verify-panel .ask .card{border:0;padding:0;margin:.4rem 0 0;background:none}
 #verify-panel .ask > .buttons:last-of-type{margin-top:.4rem}
+#verify-panel .ask > .recap{margin-bottom:.7rem}
+#verify-panel .ask > p{margin:0 0 .5rem}
 .hold-veil{position:fixed;inset:0;z-index:60;background:rgba(3,6,5,.8);display:flex;
   align-items:flex-end;justify-content:center;padding:.6rem;
   padding-bottom:calc(.6rem + env(safe-area-inset-bottom, 0px))}
@@ -5942,6 +5944,12 @@ document.getElementById("simple").addEventListener("click", ev => {
   if (f){
     setMode("full");
     show(f.dataset.full);
+    // The reminder of the backup code: straight to its test, unfolded.
+    if (f.closest("#s-backup-banner")){
+      const test = document.getElementById("backup-check");
+      test.open = true;
+      test.scrollIntoView({block: "center"});
+    }
     // Too many small coins for one payment: the full mode's remedy, shown
     // where it works.
     if (f.dataset.gather){
@@ -7813,10 +7821,11 @@ function instSpan(blocks){
   return own === null ? t : own;
 }
 
-function instWatch(delays){
+// `why`: false where there is little room, for the rule alone.
+function instWatch(delays, why){
   const least = delays.map(Number).filter(d => Number.isSafeInteger(d) && d > 0).sort((a, b) => a - b)[0];
   if (!least) return "";
-  return html(`<p class="help">${esc("While this is on, do not leave your wallet closed for more than " + instSpan(Math.floor(least / 2)) + ".")} <span>If the other person ever put an old balance on the chain, your wallet must be open to correct it in time.</span></p>`);
+  return html(`<p class="help">${esc("While this is on, do not leave your wallet closed for more than " + instSpan(Math.floor(least / 2)) + ".")}${html(why === false ? "" : " <span>If the other person ever put an old balance on the chain, your wallet must be open to correct it in time.</span>")}</p>`);
 }
 
 function instPastRow(p, r){
@@ -11969,7 +11978,7 @@ function verifyWith(v){
 // `ask`: the channel this same person asks for, whose card holds this one.
 function verifyCard(v, ask){
   const conn = String(v.connection);
-  const who = `<div class="recap"><div class="l"><span class="k">With</span><span class="v">${html(verifyWith(v))}</span></div></div>`;
+  const who = ask ? "" : `<div class="recap"><div class="l"><span class="k">With</span><span class="v">${html(verifyWith(v))}</span></div></div>`;
   const status = String(v.status);
   if (status === "failed"){
     return `
@@ -12048,7 +12057,7 @@ function askCard(a, v){
       <p>${esc("They would set aside " + instExact(channelUnits(a.sendable) || 0n) + " Q21 to pay you instantly. You have nothing to pay.")}</p>
       <p>${esc(a.in_time === true ? "The first time, you both compare six words. Once you confirm them, the channel opens by itself."
         : "They asked a while ago. Confirm the words, then ask them to try again: it will then open by itself.")}</p>
-      ${html(instWatch([a.delay_blocks]))}
+      ${html(instWatch([a.delay_blocks], false))}
       ${html(words || v !== null ? "" : `<div class="buttons">
         <button type="button" class="flat" data-verify-hide="${esc(askId(a))}">Later</button>
         <button type="button" class="action" data-ask-words="${esc(String(a.owner))}">Show the words</button></div>`)}
@@ -12138,6 +12147,9 @@ document.getElementById("verify-panel").addEventListener("click", async ev => {
       if (out) out.innerHTML = peopleRefusal(draw ? "Verification not started" : "Not refused", e);
       return;
     }
+    // Their words go with the request refused.
+    const theirs = refuse ? b.closest(".ask").querySelector("button[data-verify-hide]") : null;
+    if (theirs) verifyHidden.add(theirs.dataset.verifyHide);
     verifyKey = null;
     verifyPausedUntil = 0;
     pollVerifications();
@@ -15170,6 +15182,9 @@ const said = () => el("backup-result").innerHTML;
         assert!(part.contains(r#"field.addEventListener("drop", pasteBackup);"#));
         assert!(part.contains(r#"for (const name of ["copy", "cut", "dragstart"]){"#));
         assert!(!PAGE.contains("pasting is not accepted"));
+        // The reminder leads to the test itself, unfolded.
+        assert!(PAGE.contains(r##"if (f.closest("#s-backup-banner")){"##));
+        assert!(PAGE.contains("test.open = true;"));
         // Forgotten after two minutes, and wherever the field goes away.
         assert!(part.contains("const BACKUP_IDLE_MS = 120000;"));
         assert!(part.contains("const BACKUP_RESULT_MS = 30000;"));
@@ -18184,7 +18199,10 @@ async function add(attr, value){
     for (const m of tag.matchAll(/data-([a-z-]+)="([^"]*)"/g)) b.dataset[m[1].replace(/-(\w)/g, (x, c) => c.toUpperCase())] = m[2];
     const card = [...markup.matchAll(/data-ask="([^"]*)"/g)].map(m => m[1]);
     b.closest = q => {
-      if (q === ".ask") return card.length ? {dataset: {ask: card[0]}, querySelector: () => el("out")} : null;
+      if (q === ".ask") return card.length ? {dataset: {ask: card[0]}, querySelector: k => {
+        const hide = markup.match(/data-verify-hide="([^"]*)"/);
+        return k.includes("verify-hide") ? hide && {dataset: {verifyHide: hide[1]}} : el("out");
+      }} : null;
       const k = q.match(/^button\[data-([a-z-]+)\]$/)[1];
       return tag.includes("data-" + k + '="') ? b : null;
     };
@@ -18236,13 +18254,14 @@ async function add(attr, value){
   check(markup.split("<ol ").length === 2 && markup.split("data-ask=").length === 2, "the words are not in the card: " + read());
   check(read().includes("moon | cactus | orbit | snow | piano | tiger") && read().includes("You did not start this verification"), read());
   check(!read().includes("Show the words") && read().endsWith("The words match | Refuse this channel"), read());
+  check(!read().includes("| With |"), "who asks is said twice: " + read());
   // Those of someone else, or of another connection, are never shown as theirs.
   for (const other of [{owner: id("f")}, {connection: 8}]){
     list = [Object.assign({}, words, other)];
     await again();
     const card = markup.slice(markup.indexOf("data-ask="), markup.indexOf("data-ask-refuse"));
     check(!card.includes("moon") && card.includes("data-ask-words"), "the words of another as theirs: " + JSON.stringify(other));
-    check(markup.includes("moon"), "a verification disappears");
+    check(markup.includes("moon") && read().includes("| With |"), "a verification disappears, or says nobody");
   }
 
   // Asked from here: the caution and the tick stay, for someone unknown.
@@ -18301,6 +18320,11 @@ async function add(attr, value){
   await tap("ask-refuse");
   check(JSON.stringify(sent("channelrefuse")) === '[["channelrefuse","{\\"connection\\":7}"]]' && box.hidden, JSON.stringify(calls));
   check(sent("contactconfirm").length === 0 && sent("contactverify").length === 0, "more than a refusal");
+  // Its words go with it, though the node still has them.
+  asks = [stranger]; list = [words]; verifyHidden.clear();
+  await again();
+  await tap("ask-refuse");
+  check(sent("channelrefuse").length === 1 && box.hidden, "the words stay after a refusal: " + read());
 
   // Later puts the request and its words away together; the next request shows.
   for (const l of [[], [words]]){
