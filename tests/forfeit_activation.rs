@@ -418,6 +418,36 @@ fn the_pool_drops_what_shows_a_forfeit_when_the_tip_goes_back() {
     connect(&mut c, &b).expect("the template at H - 1");
 }
 
+/// A pool saved with penalties and read back at a start: below the height
+/// they are dropped, as they would be refused; from the block before it on
+/// they come back, the node's own as its own, one for each output, the best.
+#[test]
+fn a_restart_reads_back_the_penalties_the_next_block_can_carry() {
+    let (mut c, made) = at_h_minus_2();
+    let saved = [
+        penalty(made[0], FEE),
+        penalty(made[0], FEE + 1_000),
+        delayed(made[1]),
+        penalty(made[2], FEE),
+    ];
+    let own = |t: &Transaction| t.inputs[0].prev_out == made[0];
+    let restore = |c: &Chain| {
+        let mut m = Mempool::new();
+        let n = m.restore_saved(&saved, &own, &c.utxo, NET, c.height());
+        (m, n)
+    };
+    let (m, n) = restore(&c);
+    assert_eq!((m.len(), n), (0, 0), "the next block is H - 1");
+    let b = mine(&c, &[]);
+    connect(&mut c, &b).unwrap();
+    let (m, n) = restore(&c);
+    assert_eq!((m.len(), n), (3, 4));
+    assert_eq!(m.ordered_local_transactions(), vec![saved[1].clone()]);
+    let b = mine(&c, &m.select_for_block(u64::MAX));
+    assert_eq!(b.transactions.len(), 4);
+    connect(&mut c, &b).expect("the template after the restart");
+}
+
 /// The relay: whom a penalty is offered to, and whose fault an early one is.
 mod relay {
     use super::*;

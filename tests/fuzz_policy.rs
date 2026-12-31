@@ -978,7 +978,7 @@ fn a_penalty_is_accepted_exactly_when_the_rule_says_so() {
                 policy::check_spend(&tx, 0, NET, &entry, BORN, &w),
                 policy::precheck_spend(&tx, NET, &entry, BORN, &w),
                 policy::spends_by_forfeit(&entry.output, &w, Nodes::WithForfeit),
-                policy::check_spend(&tx, 0, Network::Testnet, &entry, u64::MAX - 1, &w),
+                policy::check_spend(&tx, 0, Network::Mainnet, &entry, u64::MAX - 1, &w),
             )
         });
         let Ok((full, pre, claims, closed)) = r else {

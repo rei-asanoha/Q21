@@ -797,6 +797,11 @@ fn attack_3_a_forfeit_stands_directly_under_the_top_any_once() {
             PolicyError::BadArity(1),
         ),
         ("at depth five", deep, PolicyError::TooDeep),
+        (
+            "with eight leaves beside it",
+            any(vec![forfeit(), all(vec![a.clone(); 8])]),
+            PolicyError::TooManyLeaves,
+        ),
         // It excuses no other branch from holding a key.
         (
             "beside a bare secret",
@@ -819,8 +824,12 @@ fn attack_3_a_forfeit_stands_directly_under_the_top_any_once() {
         ),
     ];
     // One transaction makes them all, so that the chain is not longer than
-    // the coins it matures.
-    let outputs: Vec<TxOut> = cases.iter().map(|(_, p, _)| p.output(units(V))).collect();
+    // the coins it matures, and of half as much each, for one coin to do.
+    let each = V / 2;
+    let outputs: Vec<TxOut> = cases
+        .iter()
+        .map(|(_, p, _)| p.output(units(each)))
+        .collect();
     let made = lab.pay(210, outputs);
     lab.mine(from_ref(&made))
         .expect("an output shows only a hash");
@@ -832,7 +841,7 @@ fn attack_3_a_forfeit_stands_directly_under_the_top_any_once() {
         );
         let mut tx = spend(
             out(&made, i as u32),
-            vec![key_out(victim().pubkey_hash(), V - FEE)],
+            vec![key_out(victim().pubkey_hash(), each - FEE)],
         );
         // The witness that would do, were the condition read: the secret,
         // through one choice or none.
@@ -975,6 +984,99 @@ fn attack_1_a_poor_penalty_does_not_keep_the_better_ones_out() {
             .expect("the cheater's own miner, at the delay");
         assert_eq!(lab.holds(&op), None, "the attack works without the rule");
     }
+}
+
+/// The same with blocks as full as a miner makes them, for the whole delay:
+/// 250 signed payments each, which leave no room for a penalty.
+///
+/// A crowd that pays an ordinary rate holds the poor penalty back to the end,
+/// and one raised above it is in the next block. A crowd above the bound
+/// holds back the best penalty there can be: no rule prevents it, and it is
+/// what the bound is for. What each block then costs is what
+/// `attack_1_what_a_pin_costs` and the constant say.
+#[test]
+fn attack_1_blocks_really_full_for_the_whole_delay() {
+    const EACH: u64 = 7_999;
+    let full = TARGET_BLOCK_WEIGHT / EACH;
+    assert_eq!(full, 250);
+    let mut lab = Lab::new();
+    let op = lab.lock(206, &revocable(), V);
+    let born = lab.c.height();
+    let coin = |lab: &mut Lab, n: u64, fee: u64| {
+        let mut id = [0xcc; 32];
+        id[..8].copy_from_slice(&n.to_le_bytes());
+        let at = OutPoint {
+            txid: Hash256(id),
+            index: 0,
+        };
+        let output = key_out(miner().pubkey_hash(), fee + 10_000);
+        lab.c.utxo.insert(
+            at,
+            UtxoEntry {
+                output,
+                height: 1,
+                is_coinbase: false,
+            },
+        );
+        let tx = plain(at, &output, miner(), vec![key_out(Hash256(id), 10_000)]);
+        assert_eq!(tx.weight(WITNESS_DISCOUNT), EACH);
+        tx
+    };
+
+    // 2,500 per thousand: ten times what the pool asks, a hundred over.
+    let mut m = Mempool::new();
+    let pin = penalty(op, V, least_fee());
+    lab.accept(&mut m, &pin).unwrap();
+    let blocks = u64::from(D) - 1;
+    for n in 0..full * blocks {
+        let tx = coin(&mut lab, n, 20_000);
+        lab.accept(&mut m, &tx).expect("a payment of the crowd");
+    }
+    for _ in 0..blocks {
+        let template = m.select_for_block(TARGET_BLOCK_WEIGHT);
+        assert_eq!(template.len() as u64, full);
+        assert!(!template.contains(&pin));
+        // Raised above the crowd, it would be in this very block.
+        let mut raised = Mempool::new();
+        for t in &template {
+            lab.accept(&mut raised, t).unwrap();
+        }
+        lab.accept(&mut raised, &pin).unwrap();
+        let better = penalty(op, V, 5_000);
+        lab.accept(&mut raised, &better).unwrap();
+        assert!(raised
+            .select_for_block(TARGET_BLOCK_WEIGHT)
+            .contains(&better));
+        lab.mine(&template).expect("a full block");
+        m.on_block_connected(lab.blocks.last().unwrap());
+    }
+    assert_eq!(lab.c.height() + 1, born + u64::from(D));
+    assert_eq!(m.txids(), vec![pin.txid()], "still waiting");
+    assert!(
+        check_transaction(
+            &delayed(op, V, FEE),
+            &lab.c.utxo,
+            NET,
+            lab.c.height() + 1,
+            &mut HashSet::new()
+        )
+        .is_ok(),
+        "and the delay is over"
+    );
+
+    // Above the bound: the best penalty there can be stays out.
+    let best = penalty(op, V, FORFEIT_FEE_MOST);
+    lab.accept(&mut m, &best).unwrap();
+    let rate = FORFEIT_FEE_MOST * 1_000 / best.weight(WITNESS_DISCOUNT);
+    let fee = (rate + 1) * EACH / 1_000 + 1;
+    for n in 0..full {
+        let tx = coin(&mut lab, 1_000_000 + n, fee);
+        lab.accept(&mut m, &tx).unwrap();
+    }
+    let template = m.select_for_block(TARGET_BLOCK_WEIGHT);
+    assert!(template.len() as u64 == full && !template.contains(&best));
+    // For more than forty times what the cheater would save, each block.
+    assert!(full * fee > 43 * V);
 }
 
 /// Two people outbid each other to the end, by the least step each time: the

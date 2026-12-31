@@ -444,6 +444,70 @@ pub(crate) mod testing {
         }
     }
 
+    /// The whole of the rule through the validator and the pool, with no
+    /// signature anywhere: it holds in a build without ML-DSA too, where the
+    /// attacks of `tests/forfeit.rs`, which need real coins, are not built.
+    #[test]
+    fn the_rule_holds_in_a_build_that_verifies_no_signature() {
+        use crate::address::Network;
+        use crate::mempool::{Mempool, MempoolError};
+        use crate::policy::PolicyError as P;
+        use crate::validate::{check_transaction, ValidationError as V};
+        let net = Network::Regtest;
+        let (op, e) = output(1);
+        let mut utxo = crate::utxo::UtxoSet::new();
+        utxo.insert(op, e);
+        let judge = |t: &Transaction, height: u64| {
+            let block = check_transaction(t, &utxo, net, height, &mut Default::default());
+            let pool = Mempool::new().accept(t, &utxo, net, height - 1);
+            assert_eq!(
+                pool.err(),
+                block.clone().err().map(MempoolError::Validation),
+                "the pool and a block disagree"
+            );
+            block
+        };
+        let good = penalty(op, 20_000);
+        assert_eq!(judge(&good, 2), Ok(Amount::from_units(20_000)));
+        type Change = fn(&mut Transaction);
+        let wrong: [(Change, P); 6] = [
+            (|t| t.inputs[0].witness.signature[1] ^= 1, P::WrongPreimage),
+            (
+                |t| t.inputs[0].witness.signature.push(0),
+                P::ExtraWitnessData(1),
+            ),
+            (|t| t.lock_time = 1, P::ForfeitField),
+            (
+                |t| t.outputs[0].pubkey_hash = Hash256([4; 32]),
+                P::ForfeitPaysAnother,
+            ),
+            (
+                |t| {
+                    let half = Amount::from_units(400_000);
+                    t.outputs[0].value = half;
+                    let o = t.outputs[0];
+                    t.outputs.push(o);
+                },
+                P::ForfeitShape {
+                    inputs: 1,
+                    outputs: 2,
+                },
+            ),
+            (
+                |t| t.outputs[0].value = Amount::from_units(VALUE - 20_001),
+                P::ForfeitPaysTooLittle {
+                    minimum: VALUE - 20_000,
+                    received: VALUE - 20_001,
+                },
+            ),
+        ];
+        for (change, why) in wrong {
+            let mut t = good.clone();
+            change(&mut t);
+            assert_eq!(judge(&t, 2), Err(V::Policy(why)));
+        }
+    }
+
     /// A full pool still trades a penalty for a better one, and pushes
     /// nothing out for it: the two have the same size, to the byte.
     #[test]
