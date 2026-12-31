@@ -1547,6 +1547,76 @@ pub fn reads_names(version: u32) -> bool {
     version >= crate::wire::NAME_ACTIVATION_VERSION
 }
 
+/// Can a peer that announced protocol `version` read a policy that holds a
+/// `Forfeit` ([`crate::forfeit`])? Always, where the network has no height
+/// for the rule or has it from its first block: there, every version reads as
+/// this node does. An older node takes such a spend for its sender's fault,
+/// and bans it.
+pub fn reads_forfeits(network: Network, version: u32) -> bool {
+    !crate::forfeit::has_transition(network) || version >= crate::wire::FORFEIT_VERSION
+}
+
+/// Is this refusal due to a `Forfeit` our next block cannot read yet, on a
+/// network that has a height for the rule? A peer ahead of us relays those:
+/// the height, not the peer, makes them invalid. Where no height is set, the
+/// tag is what any unknown node is.
+fn forfeit_too_soon(network: Network, height: u64, e: &crate::mempool::MempoolError) -> bool {
+    crate::forfeit::may_appear_on(network)
+        && !crate::forfeit::is_active(network, height + 1)
+        && matches!(
+            e,
+            crate::mempool::MempoolError::Validation(crate::validate::ValidationError::Policy(p))
+                if crate::policy::is_unread_forfeit(p)
+        )
+}
+
+/// Which of the transactions added since the first release a peer can read,
+/// by the protocol version it announced. What it cannot, it takes for a
+/// fault of ours: it is never offered it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Reads {
+    /// Creates or spends a policy output.
+    policies: bool,
+    /// Registers a name.
+    names: bool,
+    /// Shows a policy that holds a `Forfeit`.
+    forfeits: bool,
+}
+
+impl Reads {
+    fn of(network: Network, version: u32) -> Reads {
+        Reads {
+            policies: follows_activation(network, version),
+            names: reads_names(version),
+            forfeits: reads_forfeits(network, version),
+        }
+    }
+
+    fn everything(self) -> bool {
+        self.policies && self.names && self.forfeits
+    }
+
+    /// Can such a peer read the pending transaction `txid`?
+    fn pending(self, pool: &Mempool, txid: &Hash256) -> bool {
+        (self.policies || !pool.touches_policy(txid))
+            && (self.names || !pool.touches_names(txid))
+            && (self.forfeits || !pool.touches_forfeits(txid))
+    }
+
+    /// Can it read `t`, pending or not?
+    fn transaction(self, pool: &Mempool, t: &Transaction) -> bool {
+        let creates = |f: fn(crate::sig::SchemeId) -> bool| t.outputs.iter().any(|o| f(o.scheme));
+        (self.policies || !creates(|s| s == crate::sig::SchemeId::Policy))
+            && (self.names || !creates(crate::sig::SchemeId::is_name))
+            && (self.forfeits
+                || !t
+                    .inputs
+                    .iter()
+                    .any(|i| crate::policy::reveals_forfeit(&i.witness)))
+            && self.pending(pool, &t.txid())
+    }
+}
+
 /// What of a message a peer may receive: see [`for_peer`].
 enum ForPeer {
     /// All of it, as it is: the common case, which copies nothing.
@@ -1561,42 +1631,25 @@ enum ForPeer {
 ///
 /// A peer that does not follow the policy activation reads a policy output
 /// as a malformed message and drops the link: it is never offered, nor
-/// sent, a transaction that creates or spends one.
+/// sent, a transaction that creates or spends one. The same for a name, and
+/// for a policy that holds a `Forfeit`, with the peers that read neither.
 fn for_peer(g: &Shared, peer: u64, m: &Message) -> ForPeer {
-    let (follows, reads_names) = g.peers.get(&peer).map_or((false, false), |p| {
-        (
-            follows_activation(g.network, p.version),
-            reads_names(p.version),
-        )
-    });
-    if follows && reads_names {
+    let reads = g.peers.get(&peer).map_or(
+        Reads {
+            policies: false,
+            names: false,
+            forfeits: false,
+        },
+        |p| Reads::of(g.network, p.version),
+    );
+    if reads.everything() {
         return ForPeer::Unchanged;
     }
-    let withheld = |hash: &Hash256| {
-        (!follows && g.mempool.touches_policy(hash))
-            || (!reads_names && g.mempool.touches_names(hash))
-    };
+    let withheld = |i: &InvItem| i.kind == InvKind::Tx && !reads.pending(&g.mempool, &i.hash);
     match m {
-        Message::Tx(t)
-            if (!follows
-                && t.outputs
-                    .iter()
-                    .any(|o| o.scheme == crate::sig::SchemeId::Policy))
-                || (!reads_names && t.outputs.iter().any(|o| o.scheme.is_name()))
-                || withheld(&t.txid()) =>
-        {
-            ForPeer::Withheld
-        }
-        Message::Inv(items)
-            if items
-                .iter()
-                .any(|i| i.kind == InvKind::Tx && withheld(&i.hash)) =>
-        {
-            let kept: Vec<InvItem> = items
-                .iter()
-                .filter(|i| i.kind != InvKind::Tx || !withheld(&i.hash))
-                .copied()
-                .collect();
+        Message::Tx(t) if !reads.transaction(&g.mempool, t) => ForPeer::Withheld,
+        Message::Inv(items) if items.iter().any(withheld) => {
+            let kept: Vec<InvItem> = items.iter().filter(|i| !withheld(i)).copied().collect();
             if kept.is_empty() {
                 ForPeer::Withheld
             } else {
@@ -1604,7 +1657,7 @@ fn for_peer(g: &Shared, peer: u64, m: &Message) -> ForPeer {
             }
         }
         // Unknown commands to an older node, which would drop the link.
-        Message::Reach(_) | Message::GetReach(_) if !reads_names => ForPeer::Withheld,
+        Message::Reach(_) | Message::GetReach(_) if !reads.names => ForPeer::Withheld,
         _ => ForPeer::Unchanged,
     }
 }
@@ -6764,7 +6817,7 @@ impl Node {
                                     (size, whole)
                                 })
                             }
-                            InvKind::Tx => g.mempool.get(&i.hash).map(|t| {
+                            InvKind::Tx => g.mempool.announced(&i.hash).map(|t| {
                                 let size = t.encode().len();
                                 outgoing.push(Outgoing {
                                     peer: id,
@@ -7278,6 +7331,12 @@ impl Node {
                                     // A conflict or a fee below the floor can be
                                     // cleared by the next block; remembered only
                                     // until the tip moves.
+                                    //
+                                    // Not when it is this copy's witness that
+                                    // kept a penalty from replacing another
+                                    // (`conflict_is_of_this_copy`).
+                                    crate::mempool::MempoolError::SpendConflict(_)
+                                        if g.mempool.conflict_is_of_this_copy(&t) => {}
                                     crate::mempool::MempoolError::SpendConflict(_)
                                     | crate::mempool::MempoolError::FeeRateTooLow { .. }
                                         if rememberable =>
@@ -7299,7 +7358,9 @@ impl Node {
                                 // bad signature, a key that does not match the
                                 // lock, an incorrect form or a value not conserved
                                 // can only come from a peer that fabricated it.
-                                if Self::tx_invalid_in_itself(&e) {
+                                if Self::tx_invalid_in_itself(&e)
+                                    && !forfeit_too_soon(network, height, &e)
+                                {
                                     if let Some(p) = g.peers.get_mut(&id) {
                                         p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BAD_TX);
                                         if p.ban_score >= BAN_THRESHOLD {
@@ -8572,42 +8633,33 @@ impl Node {
     }
 
     pub fn announce_mempool(&self) -> usize {
-        // Peers grouped by what they can read: whether they follow the
-        // policy activation, and whether they read names. Each group gets the
-        // pool without what it cannot read (see `for_peer`).
+        // Peers grouped by what they can read. Each group gets the pool
+        // without what it cannot read (see `for_peer`).
         let (groups, pending) = {
             let g = self.shared.lock().unwrap();
             // The whole pool, not just its top: a peer behind by thousands
             // reconciles the rest here, bounding its own intake. See
             // `Mempool::announcement_window`.
             let pending = g.mempool.announcement_window(MEMPOOL_REOFFER_MAX_TXS);
-            let mut groups: Vec<(Vec<Arc<Outbox>>, Vec<Hash256>)> = Vec::new();
-            for follows in [true, false] {
-                for reads in [true, false] {
-                    let writers: Vec<Arc<Outbox>> = g
-                        .peers
-                        .values()
-                        .filter(|p| {
-                            p.handshaked
-                                && follows_activation(g.network, p.version) == follows
-                                && reads_names(p.version) == reads
-                        })
-                        .map(|p| p.writer.clone())
-                        .collect();
-                    if writers.is_empty() {
-                        continue;
-                    }
-                    let readable: Vec<Hash256> = pending
-                        .iter()
-                        .filter(|h| {
-                            (follows || !g.mempool.touches_policy(h))
-                                && (reads || !g.mempool.touches_names(h))
-                        })
-                        .copied()
-                        .collect();
-                    groups.push((writers, readable));
+            let mut by_reads: Vec<(Reads, Vec<Arc<Outbox>>)> = Vec::new();
+            for p in g.peers.values().filter(|p| p.handshaked) {
+                let reads = Reads::of(g.network, p.version);
+                match by_reads.iter_mut().find(|(r, _)| *r == reads) {
+                    Some((_, writers)) => writers.push(p.writer.clone()),
+                    None => by_reads.push((reads, vec![p.writer.clone()])),
                 }
             }
+            let groups: Vec<(Vec<Arc<Outbox>>, Vec<Hash256>)> = by_reads
+                .into_iter()
+                .map(|(reads, writers)| {
+                    let readable = pending
+                        .iter()
+                        .filter(|h| reads.pending(&g.mempool, h))
+                        .copied()
+                        .collect();
+                    (writers, readable)
+                })
+                .collect();
             (groups, pending)
         };
         if pending.is_empty() {
@@ -8635,14 +8687,10 @@ impl Node {
     pub fn announce_tx(&self, txid: Hash256) {
         let targets: Vec<Arc<Outbox>> = {
             let g = self.shared.lock().unwrap();
-            let policy = g.mempool.touches_policy(&txid);
-            let name = g.mempool.touches_names(&txid);
             g.peers
                 .values()
                 .filter(|p| {
-                    p.handshaked
-                        && (!policy || follows_activation(g.network, p.version))
-                        && (!name || reads_names(p.version))
+                    p.handshaked && Reads::of(g.network, p.version).pending(&g.mempool, &txid)
                 })
                 .map(|p| p.writer.clone())
                 .collect()
@@ -11406,6 +11454,99 @@ mod tests_hardening {
             Node::should_request_tx(&b.shared.lock().unwrap(), &honest.txid()),
             "a padded copy's fee refusal shut the honest transaction out"
         );
+    }
+
+    /// The same for a penalty by `Forfeit` that would take the place of
+    /// another: a copy of it with a spoiled witness, sent first, is refused as
+    /// a double spend, and must not get the good one ignored until the next
+    /// block. Anyone can make such a copy, for nothing. A refusal that holds
+    /// for every copy, for want of a higher fee, is still remembered.
+    #[test]
+    fn a_spoiled_copy_of_a_better_penalty_does_not_shut_out_the_good_one() {
+        use crate::forfeit::testing::{output, penalty};
+        let (_a, b) = node_pair();
+        let _p = established_peer(&b, 7);
+        connect_block(&b);
+        let (op, entry) = output(9);
+        b.with_chain(|c| c.utxo.insert(op, entry));
+        let (held, good) = (penalty(op, 100), penalty(op, 5_000));
+        let mut spoiled = good.clone();
+        spoiled.inputs[0].witness.signature[7] ^= 1;
+        assert_eq!(spoiled.txid(), good.txid());
+
+        let _ = b.handle(7, Message::Tx(Box::new(held.clone())));
+        assert!(b.shared.lock().unwrap().mempool.contains(&held.txid()));
+        let _ = b.handle(7, Message::Tx(Box::new(spoiled)));
+        assert!(
+            Node::should_request_tx(&b.shared.lock().unwrap(), &good.txid()),
+            "a spoiled copy shut the good penalty out"
+        );
+        let _ = b.handle(7, Message::Tx(Box::new(good.clone())));
+        {
+            let g = b.shared.lock().unwrap();
+            assert!(g.mempool.contains(&good.txid()) && !g.mempool.contains(&held.txid()));
+        }
+        let poor = penalty(op, 5_999);
+        let _ = b.handle(7, Message::Tx(Box::new(poor.clone())));
+        assert!(!Node::should_request_tx(
+            &b.shared.lock().unwrap(),
+            &poor.txid()
+        ));
+    }
+
+    /// A transaction no longer in the pool is still judged by what it shows:
+    /// it may be on its way to a peer when the pool lets it go.
+    #[test]
+    fn what_a_peer_reads_of_a_transaction_the_pool_has_let_go() {
+        use crate::forfeit::testing::{output, penalty};
+        let t = penalty(output(9).0, 100);
+        let all = Reads {
+            policies: true,
+            names: true,
+            forfeits: true,
+        };
+        let older = Reads {
+            forfeits: false,
+            ..all
+        };
+        let empty = Mempool::new();
+        assert!(all.everything() && all.transaction(&empty, &t));
+        assert!(!older.everything() && !older.transaction(&empty, &t));
+        let mut plain = t.clone();
+        plain.inputs[0].witness = crate::tx::Witness::default();
+        assert!(older.transaction(&empty, &plain));
+    }
+
+    /// Where no height is set for `Forfeit`, its tag is what any unknown node
+    /// is, and costs its sender what it always did; and no peer is told apart
+    /// for it. The case of a set height is in `tests/forfeit_activation.rs`.
+    #[test]
+    fn without_a_height_a_forfeit_is_an_unknown_node_and_peers_are_alike() {
+        use crate::mempool::MempoolError as M;
+        use crate::policy::PolicyError as P;
+        use crate::validate::ValidationError as V;
+        let unread = M::Validation(V::Policy(P::UnknownNode(7)));
+        assert!(Node::tx_invalid_in_itself(&unread));
+        for net in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+            assert!(!forfeit_too_soon(net, 8_000, &unread), "{net:?}");
+            for version in [MIN_PROTOCOL_VERSION, 5, PROTOCOL_VERSION, 99] {
+                assert!(reads_forfeits(net, version), "{net:?} {version}");
+            }
+        }
+        for p in [
+            P::MisplacedForfeit,
+            P::ForfeitPaysAnother,
+            P::ForfeitShape {
+                inputs: 2,
+                outputs: 1,
+            },
+            P::ForfeitPaysTooLittle {
+                minimum: 2,
+                received: 1,
+            },
+        ] {
+            assert!(Node::tx_invalid_in_itself(&M::Validation(V::Policy(p))));
+        }
     }
 
     /// What finding 9 must not undo: the refusal of a copy of the right sizes

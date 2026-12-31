@@ -50,6 +50,10 @@ use crate::tx::Transaction;
 /// for the chain: a version-6 node simply never offers a version-5 one a
 /// transaction that registers a name, which the older node cannot decode.
 ///
+/// 7 is set aside for the first version whose testnet has a height for
+/// `Forfeit` ([`FORFEIT_VERSION`]): this number is raised in the same change
+/// as [`crate::consensus::FORFEIT_ACTIVATION_TESTNET`].
+///
 /// The payment-channel protocol has versions of its own, carried inside
 /// [`Message::Channel`] and announced in the user agent rather than here:
 /// [`CHANNELS_CAPABILITY`] (`+chanv3`) for its version 3, where every frame
@@ -72,6 +76,12 @@ pub const POLICY_ACTIVATION_VERSION: u32 = 5;
 /// [`crate::sig::SchemeId::NameKey`]).
 pub const NAME_ACTIVATION_VERSION: u32 = 6;
 
+/// First version that reads a policy holding a `Forfeit`
+/// ([`crate::forfeit`]) from the activation height of its network on. An
+/// older node takes the spend of one for its sender's fault: it is never
+/// offered one, where the rule has a height.
+pub const FORFEIT_VERSION: u32 = 7;
+
 // A version-5 node keeps the 0.4.10 nodes (version 4) as peers until the
 // activation, and the versions only grow.
 const _: () = {
@@ -79,6 +89,14 @@ const _: () = {
     assert!(ONION_ADDR_VERSION < POLICY_ACTIVATION_VERSION);
     assert!(POLICY_ACTIVATION_VERSION < NAME_ACTIVATION_VERSION);
     assert!(NAME_ACTIVATION_VERSION <= PROTOCOL_VERSION);
+    // A testnet height for `Forfeit` goes with the number that tells the
+    // peers which follow it: without it, the nodes that have not upgraded
+    // would ban those that have, at the first penalty.
+    assert!(NAME_ACTIVATION_VERSION < FORFEIT_VERSION);
+    assert!(
+        crate::consensus::FORFEIT_ACTIVATION_TESTNET == u64::MAX
+            || PROTOCOL_VERSION >= FORFEIT_VERSION
+    );
 };
 
 /// Length of a Tor v3 onion name, without `.onion`: 56 base32 characters.
