@@ -15,8 +15,9 @@
 //!
 //! 1. has exactly one input and one output;
 //! 2. pays that output to the key hash `to`, under [`SCHEME`];
-//! 3. for at least [`least_output`]: the value spent minus
-//!    [`FORFEIT_FEE_MOST`], and never less than the dust floor;
+//! 3. for at least [`least_output`]: the value spent minus [`most_fee`]
+//!    (20,000 units, or 0.01 % of an output above 2 Q21), and never less
+//!    than the dust floor;
 //! 4. carries the version, sequence and lock time that every payment of this
 //!    program carries: [`VERSION`], [`SEQUENCE`], [`LOCK_TIME`].
 //!
@@ -26,12 +27,12 @@
 //! # What anyone can change in it
 //!
 //! With no signature, anyone who sees the spend can rewrite it: its fee, up
-//! to [`FORFEIT_FEE_MOST`], and nothing else. Not who is paid. For one fee
+//! to [`most_fee`], and nothing else. Not who is paid. For one fee
 //! there is one transaction and one id, whoever builds it. A miner that
 //! rewrites it to keep the whole fee is expected, and is the reward for
 //! publishing it. **Nothing may be built on the id of such a spend before it
 //! is in a block.** The mempool holds one per output, and trades it for one
-//! that pays clearly more ([`crate::mempool::FORFEIT_REPLACE_STEP`]).
+//! that pays clearly more ([`crate::mempool::forfeit_replace_step`]).
 //!
 //! # Why three fields no rule reads are fixed
 //!
@@ -65,7 +66,7 @@
 use crate::address::Network;
 use crate::consensus::{
     FORFEIT_ACTIVATION_MAINNET, FORFEIT_ACTIVATION_REGTEST, FORFEIT_ACTIVATION_TESTNET,
-    FORFEIT_FEE_MOST, MIN_OUTPUT_VALUE,
+    FORFEIT_FEE_MOST, FORFEIT_FEE_PART, MIN_OUTPUT_VALUE,
 };
 use crate::hash::Hash256;
 use crate::policy::PolicyError;
@@ -89,13 +90,25 @@ pub const SEQUENCE: u32 = u32::MAX;
 /// Its lock time: none.
 pub const LOCK_TIME: u64 = 0;
 
+/// The most a `Forfeit` spend of an output of `value` units may leave to the
+/// miner: [`FORFEIT_FEE_MOST`], or one part in [`FORFEIT_FEE_PART`] of the
+/// value when that is more.
+pub const fn most_fee(value: u64) -> u64 {
+    let part = value / FORFEIT_FEE_PART;
+    if part > FORFEIT_FEE_MOST {
+        part
+    } else {
+        FORFEIT_FEE_MOST
+    }
+}
+
 /// The least an output of a `Forfeit` spend may hold, for a spent output of
 /// `value` units.
 ///
 /// The dust floor wins for a small output: one of 25,000 units may leave
 /// 15,000 to the miner, not 20,000.
 pub const fn least_output(value: u64) -> u64 {
-    let least = value.saturating_sub(FORFEIT_FEE_MOST);
+    let least = value.saturating_sub(most_fee(value));
     if least > MIN_OUTPUT_VALUE {
         least
     } else {
@@ -260,7 +273,33 @@ mod tests {
         assert_eq!(least_output(29_999), 10_000);
         assert_eq!(least_output(10_000), 10_000);
         assert_eq!(least_output(0), 10_000);
-        assert_eq!(least_output(u64::MAX), u64::MAX - 20_000);
+        // Two Q21 is where the part takes over from the fixed amount.
+        assert_eq!(most_fee(200_009_999), 20_000);
+        assert_eq!(most_fee(200_010_000), 20_001);
+        assert_eq!(least_output(200_010_000), 200_010_000 - 20_001);
+        // The largest channel, every unit there will ever be, and past it.
+        assert_eq!(most_fee(crate::channel::MAX_CAPACITY), 2_100_000_000);
+        assert_eq!(most_fee(crate::consensus::MAX_SUPPLY), 210_000_010_000);
+        assert_eq!(least_output(u64::MAX), u64::MAX - u64::MAX / 10_000);
+    }
+
+    /// A larger output never has a smaller least: no value where splitting or
+    /// growing an output by a unit takes from the person cheated.
+    #[test]
+    fn the_least_output_grows_with_the_value() {
+        let around = [
+            0u64,
+            10_000,
+            30_000,
+            200_000_000,
+            200_010_000,
+            21_000_000_000_000,
+        ];
+        for a in around {
+            for v in a.saturating_sub(3)..a + 3 {
+                assert!(least_output(v) <= least_output(v + 1), "{v}");
+            }
+        }
     }
 
     #[test]
@@ -449,32 +488,33 @@ pub(crate) mod testing {
     #[test]
     fn a_replaced_penalty_is_kept_for_those_who_ask_and_the_oldest_give_way() {
         use crate::address::Network;
-        use crate::mempool::{Mempool, OUTBID_MAX};
+        use crate::mempool::{forfeit_replace_step, Mempool, OUTBID_MAX};
         let net = Network::Regtest;
         let mut utxo = crate::utxo::UtxoSet::new();
         let mut m = Mempool::new();
         let mut replaced = Vec::new();
-        for n in 0..30u8 {
+        for n in 0..33u8 {
             let (op, e) = output(n);
             utxo.insert(op, e);
-            for fee in (1_000..=20_000).step_by(1_000) {
-                let t = penalty(op, fee);
-                m.accept(&t, &utxo, net, 10).unwrap();
-                if fee < 20_000 {
-                    replaced.push(t);
-                } else {
-                    assert_eq!(m.announced(&t.txid()), Some(&t));
-                }
+            let mut held = penalty(op, 1_000);
+            m.accept(&held, &utxo, net, 10).unwrap();
+            let mut fee = 1_000 + forfeit_replace_step(1_000);
+            while fee <= 20_000 {
+                let next = penalty(op, fee);
+                m.accept(&next, &utxo, net, 10).unwrap();
+                replaced.push(std::mem::replace(&mut held, next));
+                fee += forfeit_replace_step(fee);
             }
+            assert_eq!(m.announced(&held.txid()), Some(&held));
         }
-        assert_eq!((m.len(), replaced.len()), (30, 570));
+        assert_eq!((m.len(), replaced.len()), (33, 528));
         let (old, kept) = replaced.split_at(replaced.len() - OUTBID_MAX);
         assert!(old.iter().all(|t| m.announced(&t.txid()).is_none()));
         for t in kept {
             assert_eq!(m.announced(&t.txid()), Some(t));
             assert!(m.get(&t.txid()).is_none() && !m.contains(&t.txid()));
         }
-        assert_eq!(m.select_for_block(u64::MAX).len(), 30);
+        assert_eq!(m.select_for_block(u64::MAX).len(), 33);
     }
 
     /// One raised by a stranger does not become easier to push out of the

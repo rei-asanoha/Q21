@@ -775,27 +775,55 @@ pub const FORFEIT_ACTIVATION_MAINNET: u64 = u64::MAX;
 pub const FORFEIT_ACTIVATION_TESTNET: u64 = u64::MAX;
 pub const FORFEIT_ACTIVATION_REGTEST: u64 = 1;
 
-/// Most that a `Forfeit` spend may leave to the miner, in units: its one
-/// output holds at least the value spent minus this, and never less than
-/// [`MIN_OUTPUT_VALUE`].
+/// Most that a `Forfeit` spend may leave to the miner, in units, for an
+/// output of up to 2 Q21; above, one part in [`FORFEIT_FEE_PART`] of it. See
+/// [`crate::forfeit::most_fee`].
 ///
-/// # Why a bound, and why this one
+/// # Why a bound
 ///
 /// The spend carries no signature: whoever relays it can rewrite it. The
 /// rule fixes where the money goes, so what is left to take is the fee, and
 /// this is the most of it.
 ///
+/// # Why it is never too little
+///
 /// 20,000 units is what a channel penalty has always paid
-/// ([`crate::channel::txbuild::SWEEP_FEE`]), and it is never too little:
-/// without a key nor a signature the spend weighs 919 units, some twenty
-/// thousand per thousand weight units, twice the highest rate a channel
-/// commitment may pay ([`crate::channel::txbuild::MAX_COMMIT_FEE_RATE`]).
-/// Measured on a real one in `tests/forfeit.rs`.
+/// ([`crate::channel::txbuild::SWEEP_FEE`]). Without a key nor a signature
+/// the spend weighs 919 units: this is over twenty thousand per thousand
+/// weight units, twice the highest rate a channel commitment may pay
+/// ([`crate::channel::txbuild::MAX_COMMIT_FEE_RATE`]). Measured on a real one
+/// in `tests/forfeit.rs`.
 ///
 /// A channel makes no revocable output under
 /// [`crate::channel::txbuild::TO_LOCAL_DUST`], 30,000 units: whatever the
 /// miner takes, the person cheated gets at least a valid output of 10,000.
 pub const FORFEIT_FEE_MOST: u64 = 20_000;
+
+/// The part of a large output that a `Forfeit` spend may leave to the miner:
+/// one in this many, 0.01 %.
+///
+/// # Why the bound grows with the output
+///
+/// The person who cheated can keep the best penalty out of a block only by
+/// filling it with payments of a better rate, for as long as his delay `D`
+/// lasts. What that costs him is the fee of the penalty times the 2,176
+/// penalties a block of [`TARGET_BLOCK_WEIGHT`] would hold: with a fixed
+/// bound it cost the same whatever was at stake, 627 Q21 for a day and a
+/// half, 63 Q21 for five hours, against up to 210,000 Q21 in one channel.
+/// With one part in ten thousand it costs 0.2176 times the output for each
+/// block, 31 times the output at least for 144 blocks:
+///
+/// | Output | Most of the fee | Each block | 1,440 blocks | 144 blocks |
+/// |---|---|---|---|---|
+/// | 2 Q21 or less | 20,000 units | 0.435 Q21 | 627 Q21 | 62.7 Q21 |
+/// | 10 Q21 | 0.001 Q21 | 2.18 Q21 | 3,134 Q21 | 313 Q21 |
+/// | 1,000 Q21 | 0.1 Q21 | 218 Q21 | 313,000 Q21 | 31,300 Q21 |
+/// | 210,000 Q21 | 21 Q21 | 45,700 Q21 | 65.8 million | 6.58 million |
+///
+/// He can lower it by a tenth at most: a penalty of his own that pays just
+/// too much to be outbid ([`crate::mempool::forfeit_replace_step`]) pays more
+/// than ten elevenths of the bound.
+pub const FORFEIT_FEE_PART: u64 = 10_000;
 
 /// What a name costs, in units: 0.5 Q21, destroyed. The output that carries
 /// it can never be spent, so the miner cannot collect it either: a miner who
@@ -888,6 +916,9 @@ const _: () = {
     assert!(FORFEIT_ACTIVATION_MAINNET == u64::MAX);
     assert!(FORFEIT_ACTIVATION_REGTEST == POLICY_ACTIVATION_REGTEST);
     assert!(FORFEIT_ACTIVATION_TESTNET > MATURITY_ACTIVATION_TESTNET);
+    // Beating the best penalty for five hours costs many times what it is
+    // the penalty of: what fits in a block, times the part, times 144.
+    assert!(TARGET_BLOCK_WEIGHT / 919 * 144 / FORFEIT_FEE_PART >= 31);
 
     // Strict block time: from the first block of mainnet, never on regtest,
     // and on testnet past the tip it was scheduled at and after the names.

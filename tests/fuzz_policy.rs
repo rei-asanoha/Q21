@@ -880,11 +880,17 @@ fn a_penalty_is_accepted_exactly_when_the_rule_says_so() {
     let (mut good, mut bad) = (0u64, 0u64);
     for round in 0..total {
         let (at, p) = &policies[rng.below(policies.len() as u64) as usize];
-        let value = match rng.below(4) {
-            0 => 10_000 + rng.below(25_000),
-            1 => 10_000,
+        let value = match rng.below(8) {
+            0 | 1 => 10_000 + rng.below(25_000),
+            2 => 10_000,
+            // Where the bound begins to grow with the value, and the most a
+            // channel holds.
+            3 => 199_990_000 + rng.below(40_000),
+            4 => 21_000_000_000_000 - rng.below(20_000),
             _ => 1_000_000,
         };
+        // Where to aim, not what is right: the judge is `expected`, below.
+        let edge = 20_000.max(value / 10_000);
         let honest = policy::witness(
             p,
             &Satisfaction::Any {
@@ -908,7 +914,7 @@ fn a_penalty_is_accepted_exactly_when_the_rule_says_so() {
                 sequence: u32::MAX,
             }],
             outputs: vec![TxOut {
-                value: Amount::from_units(value.saturating_sub(rng.below(20_001)).max(10_000)),
+                value: Amount::from_units(value.saturating_sub(rng.below(edge + 1)).max(10_000)),
                 scheme: SchemeId::MlDsa87,
                 pubkey_hash: to,
             }],
@@ -923,7 +929,7 @@ fn a_penalty_is_accepted_exactly_when_the_rule_says_so() {
                 2 => tx.inputs[0].sequence = rng.next() as u32,
                 // The value, around the least.
                 3..=5 => {
-                    let v = (value.saturating_sub(20_000) + rng.below(5)).saturating_sub(2);
+                    let v = (value.saturating_sub(edge) + rng.below(5)).saturating_sub(2);
                     if let Some(o) = tx.outputs.first_mut() {
                         o.value = Amount::from_units(v);
                     }
@@ -962,7 +968,10 @@ fn a_penalty_is_accepted_exactly_when_the_rule_says_so() {
             && tx.outputs[0].scheme == SchemeId::MlDsa87
             && tx.outputs[0].pubkey_hash == to
             && tx.outputs[0].value.units() >= 10_000
-            && tx.outputs[0].value.units() + 20_000 >= value
+            && {
+                let fee = value.saturating_sub(tx.outputs[0].value.units());
+                fee <= 20_000 || fee * 10_000 <= value
+            }
             && (tx.version, tx.inputs[0].sequence, tx.lock_time) == (1, 0xffff_ffff, 0);
         let r = std::panic::catch_unwind(|| {
             (

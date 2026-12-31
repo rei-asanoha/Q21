@@ -318,8 +318,11 @@ of the person cheated must be running within the delay. With this rule it
 needs none ([`src/forfeit.rs`](src/forfeit.rs)). A condition may hold, as
 one branch of its own, a `Forfeit`: whoever shows the 32 bytes whose SHA-256
 it names may spend the output, in a transaction of exactly one input and one
-output, which pays the key the condition names, the whole value but
-[`FORFEIT_FEE_MOST`](src/consensus.rs) (20,000 units) at most. Its version
+output, which pays the key the condition names, the whole value but 20,000
+units at most, or 0.01 % of an output above 2 Q21
+([`FORFEIT_FEE_MOST`, `FORFEIT_FEE_PART`](src/consensus.rs): what it costs to
+keep a penalty out of the blocks is there, and grows with the output). Its
+version
 is 1, the sequence of its input the largest, its lock time zero: nobody
 signs them, so the rule fixes them. Anyone may publish it; nobody can point
 it elsewhere.
@@ -328,8 +331,9 @@ Without a signature, anyone can also rewrite it: its fee, within that bound,
 hence its id. Nothing is to be built on such a transaction before it is in a
 block. The memory pools, which replace
 no pending transaction by another, make one exception: a penalty gives way
-to a penalty of the same output that pays at least 1,000 units more
-([`FORFEIT_REPLACE_STEP`](src/mempool.rs)), unless a pending transaction
+to a penalty of the same output that pays at least 1,000 units more, or a
+tenth of its fee more when that is more
+([`forfeit_replace_step`](src/mempool.rs)), unless a pending transaction
 already spends it. Otherwise the person who cheated could hold every pool
 with a penalty at the lowest fee, and wait for his delay behind it.
 

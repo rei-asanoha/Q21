@@ -92,11 +92,14 @@ pub const INCREMENTAL_FEE_RATE: u64 = MIN_FEE_RATE;
 ///
 /// # Why this step
 ///
-/// The fee is bounded by consensus ([`crate::consensus::FORFEIT_FEE_MOST`],
-/// 20,000 units): with a step of 1,000 an output goes through at most
-/// nineteen replacements, whoever makes them, and each pays for the few
-/// hundred bytes it sends through the network a hundred times what any
-/// transaction must.
+/// It is the least of it: the step is a tenth of the fee replaced when that
+/// is more ([`forfeit_replace_step`]). The fee is bounded by consensus
+/// ([`crate::forfeit::most_fee`]), so the bidding ends, whoever takes part:
+/// after 17 replacements for an output of up to 2 Q21, 138 for the largest
+/// channel (210,000 Q21), 186 were every unit there is in one output. A
+/// fixed step would have allowed two million of them for the largest channel.
+/// And each pays for the few hundred bytes it sends through the network a
+/// hundred times what any transaction must.
 ///
 /// # What it does not do
 ///
@@ -108,14 +111,25 @@ pub const INCREMENTAL_FEE_RATE: u64 = MIN_FEE_RATE;
 /// hang one there.
 pub const FORFEIT_REPLACE_STEP: u64 = 1_000;
 
+/// What a penalty must pay above a pending one that pays `fee`, to take its
+/// place: a tenth of it, rounded up, and at least [`FORFEIT_REPLACE_STEP`].
+pub const fn forfeit_replace_step(fee: u64) -> u64 {
+    let tenth = fee.div_ceil(10);
+    if tenth > FORFEIT_REPLACE_STEP {
+        tenth
+    } else {
+        FORFEIT_REPLACE_STEP
+    }
+}
+
 /// Replaced penalties kept to answer the peers they were announced to: as
 /// many as one peer asks at once ([`crate::net::MAX_REQUESTED_TXS`]).
 ///
 /// Whoever sends a penalty may send the next one at once, and the one before
 /// is gone when the neighbors ask for it. Unanswered, each request holds one
-/// of their slots for a minute: thirty outputs, raised nineteen times each in
-/// one breath, would have stopped what this node relays to all of them. A few
-/// hundred bytes each, and the oldest give way.
+/// of their slots for a minute: thirty outputs, raised seventeen times each
+/// in one breath, would have stopped what this node relays to all of them. A
+/// few hundred bytes each, and the oldest give way.
 pub const OUTBID_MAX: usize = 512;
 
 /// The highest rate the wallet pays on its own, per thousand weight units:
@@ -1141,13 +1155,14 @@ impl Mempool {
         e.penalty
             && self.child_count(other) == 0
             && e.tx.outputs.first().is_some_and(|held| {
-                output.value.units().saturating_add(FORFEIT_REPLACE_STEP) <= held.value.units()
+                let step = forfeit_replace_step(e.fee.units());
+                output.value.units().saturating_add(step) <= held.value.units()
             })
     }
 
     /// May `tx` take the place of the pending `other`, which spends the same
     /// output? Only a penalty by `Forfeit`, of another one that nothing in
-    /// the pool spends, for [`FORFEIT_REPLACE_STEP`] more. Whether `tx` is
+    /// the pool spends, for [`forfeit_replace_step`] more. Whether `tx` is
     /// valid is for the full validation that follows.
     fn outbids(&self, tx: &Transaction, other: &Hash256, utxo: &UtxoSet, nodes: Nodes) -> bool {
         self.could_outbid(tx, other)

@@ -18,10 +18,14 @@ use q21_core::chain::{genesis_block, Chain};
 use q21_core::channel::txbuild::{MAX_COMMIT_FEE_RATE, SWEEP_FEE, TO_LOCAL_DUST};
 use q21_core::channel::{ChannelKey, Signer};
 use q21_core::consensus::{
-    COINBASE_MATURITY, FORFEIT_FEE_MOST, MIN_OUTPUT_VALUE, TARGET_BLOCK_SECS, WITNESS_DISCOUNT,
+    COINBASE_MATURITY, FORFEIT_FEE_MOST, MAX_SUPPLY, MIN_OUTPUT_VALUE, TARGET_BLOCK_SECS,
+    TARGET_BLOCK_WEIGHT, UNITS_PER_COIN, WITNESS_DISCOUNT,
 };
+use q21_core::forfeit;
 use q21_core::hash::Hash256;
-use q21_core::mempool::{Mempool, MempoolError, FORFEIT_REPLACE_STEP, MIN_FEE_RATE};
+use q21_core::mempool::{
+    forfeit_replace_step, Mempool, MempoolError, FORFEIT_REPLACE_STEP, MIN_FEE_RATE,
+};
 use q21_core::policy::{self, Nodes, Policy, PolicyError, Satisfaction};
 use q21_core::ser::ReadError;
 use q21_core::sha256::sha256;
@@ -244,6 +248,24 @@ impl Lab {
         let tx = self.pay(h, vec![p.output(units(value))]);
         self.mine(from_ref(&tx)).expect("the output is made");
         out(&tx, 0)
+    }
+
+    /// Puts an output of `value` under `p` straight into the unspent outputs:
+    /// a sum no test chain mines.
+    fn plant(&mut self, n: u8, p: &Policy, value: u64) -> OutPoint {
+        let op = OutPoint {
+            txid: Hash256([n; 32]),
+            index: 0,
+        };
+        self.c.utxo.insert(
+            op,
+            UtxoEntry {
+                output: p.output(units(value)),
+                height: self.c.height(),
+                is_coinbase: false,
+            },
+        );
+        op
     }
 
     fn accept(&self, m: &mut Mempool, tx: &Transaction) -> Result<Hash256, MempoolError> {
@@ -623,6 +645,27 @@ fn attack_2_the_miner_takes_no_more_than_the_bound() {
     );
     lab.accepted(&penalty(op, V, FORFEIT_FEE_MOST), "the least");
 
+    // Above two Q21 the bound is one part in ten thousand, up to the largest
+    // channel.
+    let largest = q21_core::channel::MAX_CAPACITY;
+    for (n, value, most) in [
+        (11, 2 * UNITS_PER_COIN, 20_000),
+        (12, 200_010_000, 20_001),
+        (13, 1_000 * UNITS_PER_COIN, 10_000_000),
+        (14, largest, 2_100_000_000),
+    ] {
+        let op = lab.plant(n, &revocable(), value);
+        lab.refused(
+            &penalty(op, value, most + 1),
+            pol(PolicyError::ForfeitPaysTooLittle {
+                minimum: value - most,
+                received: value - most - 1,
+            }),
+            "one unit under the least of a large output",
+        );
+        lab.accepted(&penalty(op, value, most), "the least of a large output");
+    }
+
     // More than what is spent is refused as for anyone.
     let op = lab.lock(201, &revocable(), V);
     let mut tx = penalty(op, V, 0);
@@ -934,61 +977,113 @@ fn attack_1_a_poor_penalty_does_not_keep_the_better_ones_out() {
     }
 }
 
-/// Two people outbid each other to the end: the fee is bounded, so the game
-/// is too, and every template on the way is a valid block with one penalty.
+/// Two people outbid each other to the end, by the least step each time: the
+/// fee is bounded, so the game is too, and every template on the way is a
+/// valid block with one penalty. For a small output and for the largest
+/// channel, whose fee may go a hundred thousand times higher.
 #[test]
 fn attack_1_the_bidding_ends() {
     let mut lab = Lab::new();
-    let op = lab.lock(200, &revocable(), V);
-    let mut m = Mempool::new();
-    let mut fee = least_fee();
-    let mut last = penalty(op, V, fee);
-    lab.accept(&mut m, &last).expect("the first");
-    let (bytes, mut rounds) = (m.bytes(), 0);
-    loop {
-        // Less than the step is a double spend like any other, at any point.
-        let short = penalty(op, V, fee + FORFEIT_REPLACE_STEP - 1);
-        assert_eq!(
-            lab.accept(&mut m, &short),
-            Err(MempoolError::SpendConflict(op)),
-        );
-        assert!(m.contains(&last.txid()));
-        fee += FORFEIT_REPLACE_STEP;
-        let next = penalty(op, V, fee);
-        if fee > FORFEIT_FEE_MOST {
-            // Past the bound it is no penalty at all, and what it tried to
-            // replace is still there.
-            assert!(matches!(
-                lab.accept(&mut m, &next),
-                Err(MempoolError::Validation(ValidationError::Policy(
-                    PolicyError::ForfeitPaysTooLittle { .. }
-                )))
-            ));
-            break;
+    let largest = q21_core::channel::MAX_CAPACITY;
+    for (n, value, most) in [(1, V, 17), (2, largest, 138)] {
+        let op = lab.plant(n, &revocable(), value);
+        let bound = forfeit::most_fee(value);
+        let mut m = Mempool::new();
+        let mut fee = least_fee();
+        let mut last = penalty(op, value, fee);
+        lab.accept(&mut m, &last).expect("the first");
+        let (bytes, mut rounds) = (m.bytes(), 0);
+        loop {
+            // Less than the step is a double spend like any other, at any
+            // point.
+            let step = forfeit_replace_step(fee);
+            assert!(step >= FORFEIT_REPLACE_STEP && 10 * step >= fee);
+            let short = penalty(op, value, fee + step - 1);
+            assert_eq!(
+                lab.accept(&mut m, &short),
+                Err(MempoolError::SpendConflict(op)),
+            );
+            assert!(m.contains(&last.txid()));
+            fee += step;
+            let next = penalty(op, value, fee);
+            if fee > bound {
+                // Past the bound it is no penalty at all, and what it tried
+                // to replace is still there.
+                assert!(matches!(
+                    lab.accept(&mut m, &next),
+                    Err(MempoolError::Validation(ValidationError::Policy(
+                        PolicyError::ForfeitPaysTooLittle { .. }
+                    )))
+                ));
+                break;
+            }
+            assert_eq!(lab.accept(&mut m, &next), Ok(next.txid()));
+            rounds += 1;
+            assert!(!m.contains(&last.txid()));
+            assert_eq!((m.len(), m.bytes()), (1, bytes));
+            assert_eq!(m.spender(&op), Some(next.txid()));
+            assert_eq!(m.select_for_block(u64::MAX), vec![next.clone()]);
+            assert_eq!(
+                check_transaction(
+                    &next,
+                    &lab.c.utxo,
+                    NET,
+                    lab.c.height() + 1,
+                    &mut HashSet::new()
+                ),
+                Ok(units(fee)),
+                "what the template holds, the next block takes"
+            );
+            last = next;
         }
-        assert_eq!(lab.accept(&mut m, &next), Ok(next.txid()));
-        rounds += 1;
-        assert!(!m.contains(&last.txid()));
-        assert_eq!((m.len(), m.bytes()), (1, bytes));
-        assert_eq!(m.spender(&op), Some(next.txid()));
-        let template = m.select_for_block(u64::MAX);
-        assert_eq!(template, vec![next.clone()]);
-        assert_eq!(
-            check_transaction(
-                &next,
-                &lab.c.utxo,
-                NET,
-                lab.c.height() + 1,
-                &mut HashSet::new()
-            ),
-            Ok(units(fee)),
-            "what the template holds, the next block takes"
-        );
-        last = next;
+        assert_eq!(rounds, most, "an output of {value}");
+        let last_fee = value - last.outputs[0].value.units();
+        assert!(11 * last_fee > 10 * bound, "what cannot be outbid");
+        lab.mine(&m.select_for_block(u64::MAX)).expect("the last");
+        assert!(lab.holds(&out(&last, 0)).is_some());
     }
-    assert_eq!(rounds, 19);
-    assert!(rounds <= FORFEIT_FEE_MOST / FORFEIT_REPLACE_STEP);
-    lab.mine(&m.select_for_block(u64::MAX)).expect("the last");
+}
+
+/// The figures written beside the bound and the step, worked out again from
+/// the constants: what it costs to keep the best penalty out of the blocks,
+/// and how long the bidding can last.
+#[test]
+fn attack_1_what_a_pin_costs() {
+    let op = OutPoint {
+        txid: Hash256::ZERO,
+        index: 0,
+    };
+    let weight = penalty(op, V, 0).weight(WITNESS_DISCOUNT);
+    // Units paid to fill one block above the rate of the best penalty.
+    let block = |value: u64| {
+        u128::from(TARGET_BLOCK_WEIGHT) * u128::from(forfeit::most_fee(value)) / u128::from(weight)
+    };
+    let q21 = u128::from(UNITS_PER_COIN);
+    let whole = |value: u64, blocks: u128| blocks * block(value * UNITS_PER_COIN) / q21;
+    assert_eq!(
+        [1, 10, 1_000, 210_000].map(|v| whole(v, 1_440)),
+        [626, 3_133, 313_384, 65_810_663]
+    );
+    assert_eq!(
+        [1, 10, 1_000, 210_000].map(|v| whole(v, 144)),
+        [62, 313, 31_338, 6_581_066]
+    );
+    // Never less than 31 times what is at stake, for 144 blocks.
+    for v in [1, 2, 3, 10, 1_000, 210_000, 21_000_000] {
+        assert!(whole(v, 144) >= 31 * u128::from(v), "{v} Q21");
+    }
+
+    let rounds = |value: u64| {
+        let (mut fee, mut n) = (least_fee(), 0);
+        while fee + forfeit_replace_step(fee) <= forfeit::most_fee(value) {
+            fee += forfeit_replace_step(fee);
+            n += 1;
+        }
+        n
+    };
+    assert_eq!(rounds(2 * UNITS_PER_COIN), 17);
+    assert_eq!(rounds(q21_core::channel::MAX_CAPACITY), 138);
+    assert_eq!(rounds(MAX_SUPPLY), 186, "were it all in one output");
 }
 
 // ---------------------------------------------------------------------------
