@@ -128,3 +128,5 @@ pub const MAX_CAPACITY: u64 = 21_000_000_000_000;
 mod splice_tests;
 #[cfg(all(test, feature = "mldsa"))]
 mod tests;
+#[cfg(all(test, feature = "mldsa"))]
+mod vectors;

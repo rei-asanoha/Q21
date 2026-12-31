@@ -457,6 +457,24 @@ pub fn sync_verdict(ours: [u64; 4], theirs: [u64; 4]) -> SyncVerdict {
 /// usefully be replayed across, and bounds what a long-lived channel keeps.
 pub const MAX_SEEN_NONCES: usize = 64;
 
+/// The random salt of a new channel's revocation root.
+fn fresh_salt() -> Result<[u8; 32], ChannelError> {
+    #[cfg(all(test, feature = "mldsa"))]
+    if let Some(salt) = FIXED_SALT.with(|s| s.take()) {
+        return Ok(salt);
+    }
+    crate::rng::bytes::<32>().map_err(|_| ChannelError::NoRandomness)
+}
+
+#[cfg(all(test, feature = "mldsa"))]
+thread_local! {
+    /// The salt of the next channel this thread opens, instead of a random
+    /// one: everything else a channel signs or writes is deterministic, so
+    /// that its bytes can be frozen (`vectors.rs`).
+    pub(super) static FIXED_SALT: std::cell::Cell<Option<[u8; 32]>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Records a journal may hold before it is compacted into the few that
 /// rebuild the same state. An update appends five or six, each commitment
 /// record carrying three ML-DSA-87 signatures (about 14 KB).
@@ -606,7 +624,7 @@ impl Machine {
     ) -> Result<Machine, ChannelError> {
         let cid = channel_id(&params.funding);
         // Drawn before the journal is touched: no randomness, no channel.
-        let revocation_salt = crate::rng::bytes::<32>().map_err(|_| ChannelError::NoRandomness)?;
+        let revocation_salt = fresh_salt()?;
         let revocation_seed =
             salted_revocation_root(signer.revocation_root(&cid), Some(&revocation_salt));
         let (mut journal, existing) = Journal::open(journal_path)?;

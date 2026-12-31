@@ -17,18 +17,18 @@ use crate::hash::Hash256;
 use crate::tx::{OutPoint, Transaction, TxIn, TxOut, Witness};
 use std::collections::HashSet;
 
-const ADD: u64 = 10 * UNITS_PER_COIN;
-const COIN: u64 = 12 * UNITS_PER_COIN;
-const SPLICE_FEE: u64 = 50_000;
+pub(super) const ADD: u64 = 10 * UNITS_PER_COIN;
+pub(super) const COIN: u64 = 12 * UNITS_PER_COIN;
+pub(super) const SPLICE_FEE: u64 = 50_000;
 
 /// The wallet coin the adder brings, and the key that spends it.
-struct Coin {
-    key: ChannelKey,
-    outpoint: OutPoint,
-    output: TxOut,
+pub(super) struct Coin {
+    pub(super) key: ChannelKey,
+    pub(super) outpoint: OutPoint,
+    pub(super) output: TxOut,
 }
 
-fn coin(tag: u8) -> Coin {
+pub(super) fn coin(tag: u8) -> Coin {
     let key = ChannelKey::from_seed(&[0x40 ^ tag; 32]);
     let output = key_output(crate::sig::pubkey_hash(CHANNEL_SCHEME, key.pubkey()), COIN);
     Coin {
@@ -43,7 +43,7 @@ fn coin(tag: u8) -> Coin {
 
 /// The splice `m` would send: the coin, then the funding output, paying the
 /// new funding output and the change; the coin signed as a wallet signs it.
-fn splice_tx(m: &Machine, c: &Coin, add: u64) -> Transaction {
+pub(super) fn splice_tx(m: &Machine, c: &Coin, add: u64) -> Transaction {
     let new = ChannelParams {
         capacity: crate::amount::Amount::from_units(m.params().capacity.units() + add),
         ..m.params().clone()
@@ -76,7 +76,7 @@ fn splice_tx(m: &Machine, c: &Coin, add: u64) -> Transaction {
     tx
 }
 
-fn utxo(entries: &[(OutPoint, TxOut)]) -> crate::utxo::UtxoSet {
+pub(super) fn utxo(entries: &[(OutPoint, TxOut)]) -> crate::utxo::UtxoSet {
     let mut u = crate::utxo::UtxoSet::new();
     for (op, out) in entries {
         u.insert(
@@ -91,14 +91,14 @@ fn utxo(entries: &[(OutPoint, TxOut)]) -> crate::utxo::UtxoSet {
     u
 }
 
-fn valid(tx: &Transaction, u: &crate::utxo::UtxoSet) {
+pub(super) fn valid(tx: &Transaction, u: &crate::utxo::UtxoSet) {
     crate::validate::check_transaction(tx, u, NET, 11, &mut HashSet::new())
         .expect("valid on chain");
 }
 
 /// Drives a whole splice from `adder` to `other` up to the signed
 /// transaction, which it returns.
-fn splice(adder: &mut Machine, other: &mut Machine, c: &Coin, add: u64) -> Transaction {
+pub(super) fn splice(adder: &mut Machine, other: &mut Machine, c: &Coin, add: u64) -> Transaction {
     let tx = splice_tx(adder, c, add);
     let msg = adder.propose_splice(add, tx).unwrap();
     let answer = other.on_splice(&msg).unwrap();
@@ -108,7 +108,7 @@ fn splice(adder: &mut Machine, other: &mut Machine, c: &Coin, add: u64) -> Trans
 }
 
 /// Both sides see the splice buried and exchange their revocations.
-fn lock(x: &mut Machine, y: &mut Machine) {
+pub(super) fn lock(x: &mut Machine, y: &mut Machine) {
     x.note_splice_height(Some(20));
     y.note_splice_height(Some(20));
     let lx = x.splice_locked().unwrap();
