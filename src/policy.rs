@@ -195,6 +195,9 @@ pub enum PolicyError {
         inputs: usize,
         outputs: usize,
     },
+    /// A spend by `Forfeit` whose version, sequence or lock time is not the
+    /// one the rule fixes: nobody signs them.
+    ForfeitField,
     /// A spend by `Forfeit` whose output is not a key output to its `to`.
     ForfeitPaysAnother,
     /// A spend by `Forfeit` that leaves too much to the miner.

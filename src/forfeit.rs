@@ -16,7 +16,9 @@
 //! 1. has exactly one input and one output;
 //! 2. pays that output to the key hash `to`, under [`SCHEME`];
 //! 3. for at least [`least_output`]: the value spent minus
-//!    [`FORFEIT_FEE_MOST`], and never less than the dust floor.
+//!    [`FORFEIT_FEE_MOST`], and never less than the dust floor;
+//! 4. carries the version, sequence and lock time that every payment of this
+//!    program carries: [`VERSION`], [`SEQUENCE`], [`LOCK_TIME`].
 //!
 //! No time lock and no age: the spend is valid as soon as the output exists,
 //! in the same block too.
@@ -24,12 +26,23 @@
 //! # What anyone can change in it
 //!
 //! With no signature, anyone who sees the spend can rewrite it: its fee, up
-//! to [`FORFEIT_FEE_MOST`]; and its version, sequence and lock time, which
-//! no rule reads and which change its id. Not who is paid. A miner that
+//! to [`FORFEIT_FEE_MOST`], and nothing else. Not who is paid. For one fee
+//! there is one transaction and one id, whoever builds it. A miner that
 //! rewrites it to keep the whole fee is expected, and is the reward for
 //! publishing it. **Nothing may be built on the id of such a spend before it
 //! is in a block.** The mempool holds one per output, and trades it for one
 //! that pays clearly more ([`crate::mempool::FORFEIT_REPLACE_STEP`]).
+//!
+//! # Why three fields no rule reads are fixed
+//!
+//! Version, sequence and lock time mean nothing today, and a signature
+//! covers them everywhere else: whoever signs answers for them. Here nobody
+//! signs. The day one of them means something, a lock time that is enforced
+//! or a version read another way, whoever relays a penalty would choose that
+//! meaning for the person cheated: one that is valid in a year only, say,
+//! sitting in every pool. Fixed from the first block that reads a `Forfeit`,
+//! they can never be used so, and a later rule can still say otherwise for
+//! the transactions that are signed.
 //!
 //! # Where it may stand
 //!
@@ -64,6 +77,18 @@ use crate::tx::Transaction;
 /// scheme, and under another one the same 32 bytes could be nobody's.
 pub const SCHEME: SchemeId = SchemeId::MlDsa87;
 
+/// The version of a `Forfeit` spend: the one of every transaction this
+/// program makes.
+pub const VERSION: u32 = 1;
+
+/// The sequence of its input: the largest, the one of every payment and of
+/// every transaction of a channel. Read as a relative delay one day, it
+/// would be the value that asks for none.
+pub const SEQUENCE: u32 = u32::MAX;
+
+/// Its lock time: none.
+pub const LOCK_TIME: u64 = 0;
+
 /// The least an output of a `Forfeit` spend may hold, for a spent output of
 /// `value` units.
 ///
@@ -83,12 +108,15 @@ pub const fn least_output(value: u64) -> u64 {
 /// Everything a `Forfeit` demands of the transaction. The secret is checked
 /// where it is read, in the policy.
 pub fn check(tx: &Transaction, value: u64, to: &Hash256) -> Result<(), PolicyError> {
-    let ([_], [output]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else {
+    let ([input], [output]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else {
         return Err(PolicyError::ForfeitShape {
             inputs: tx.inputs.len(),
             outputs: tx.outputs.len(),
         });
     };
+    if (tx.version, input.sequence, tx.lock_time) != (VERSION, SEQUENCE, LOCK_TIME) {
+        return Err(PolicyError::ForfeitField);
+    }
     if output.scheme != SCHEME || output.pubkey_hash != *to {
         return Err(PolicyError::ForfeitPaysAnother);
     }
@@ -271,6 +299,25 @@ mod tests {
                 "{scheme:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_fields_nobody_signs_have_one_value() {
+        let good = tx(1, vec![pays(980_000)]);
+        let changes: [fn(&mut Transaction); 6] = [
+            |t| t.version = 0,
+            |t| t.version = 2,
+            |t| t.inputs[0].sequence = 0,
+            |t| t.inputs[0].sequence = u32::MAX - 1,
+            |t| t.lock_time = 1,
+            |t| t.lock_time = u64::MAX,
+        ];
+        for change in changes {
+            let mut t = good.clone();
+            change(&mut t);
+            assert_eq!(check(&t, 1_000_000, &TO), Err(PolicyError::ForfeitField));
+        }
+        assert_eq!(check(&good, 1_000_000, &TO), Ok(()));
     }
 
     /// Closed on the two public networks, open from block 1 on regtest. The

@@ -917,7 +917,7 @@ fn a_penalty_is_accepted_exactly_when_the_rule_says_so() {
         let mut w = honest.clone();
         for _ in 0..rng.below(3) {
             match rng.below(12) {
-                // What no rule reads.
+                // What no other rule reads.
                 0 => tx.version = rng.next() as u32,
                 1 => tx.lock_time = rng.next(),
                 2 => tx.inputs[0].sequence = rng.next() as u32,
@@ -962,7 +962,8 @@ fn a_penalty_is_accepted_exactly_when_the_rule_says_so() {
             && tx.outputs[0].scheme == SchemeId::MlDsa87
             && tx.outputs[0].pubkey_hash == to
             && tx.outputs[0].value.units() >= 10_000
-            && tx.outputs[0].value.units() + 20_000 >= value;
+            && tx.outputs[0].value.units() + 20_000 >= value
+            && (tx.version, tx.inputs[0].sequence, tx.lock_time) == (1, 0xffff_ffff, 0);
         let r = std::panic::catch_unwind(|| {
             (
                 policy::check_spend(&tx, 0, NET, &entry, BORN, &w),

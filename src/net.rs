@@ -11535,6 +11535,7 @@ mod tests_hardening {
         }
         for p in [
             P::MisplacedForfeit,
+            P::ForfeitField,
             P::ForfeitPaysAnother,
             P::ForfeitShape {
                 inputs: 2,

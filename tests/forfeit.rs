@@ -1155,28 +1155,38 @@ fn a_spoiled_copy_does_not_speak_for_the_id() {
     assert!(!m.conflict_is_of_this_copy(&poor));
 }
 
-/// Anyone can change what no rule reads in a penalty — version, sequence,
-/// lock time — and with it its id. At the same fee such a copy is a double
-/// spend: the first one stays, and the person paid is the same.
+/// Version, sequence and lock time change the id of a transaction, and here
+/// nobody signs them: they have one value. For one fee there is one penalty,
+/// one id, whoever builds it.
 #[test]
-fn a_copy_under_another_id_replaces_nothing() {
+fn attack_2_a_penalty_has_one_form_for_a_given_fee() {
     let mut lab = Lab::new();
     let op = lab.lock(200, &revocable(), V);
-    let held = penalty(op, V, FEE);
+    let good = penalty(op, V, FEE);
     let mut m = Mempool::new();
-    lab.accept(&mut m, &held).unwrap();
-    for change in [
-        |t: &mut Transaction| t.version = 7,
-        |t: &mut Transaction| t.inputs[0].sequence = 0,
-        |t: &mut Transaction| t.lock_time = 1 << 40,
+    lab.accept(&mut m, &good).unwrap();
+    for (what, change) in [
+        (
+            "another version",
+            (|t| t.version = 0xdead_beef) as fn(&mut Transaction),
+        ),
+        ("a sequence", |t| t.inputs[0].sequence = 0),
+        ("a lock time", |t| t.lock_time = u64::MAX),
     ] {
-        let mut copy = held.clone();
+        let mut copy = good.clone();
         change(&mut copy);
-        assert_ne!(copy.txid(), held.txid());
-        stays(&lab, &mut m, &held, &copy);
-        lab.accept(&mut Mempool::new(), &copy)
-            .expect("alone, it is as good a penalty");
+        assert_ne!(copy.txid(), good.txid());
+        lab.refused(&copy, pol(PolicyError::ForfeitField), what);
+        // Nor does one take the place of a good one, at any fee.
+        let mut dearer = penalty(op, V, 2 * FEE);
+        change(&mut dearer);
+        assert_eq!(
+            lab.accept(&mut m, &dearer),
+            Err(MempoolError::Validation(pol(PolicyError::ForfeitField)))
+        );
+        assert_eq!(m.get(&good.txid()), Some(&good));
     }
+    lab.accepted(&good, "the one form");
 }
 
 /// A penalty that a pending transaction spends is not replaced: replacing it
