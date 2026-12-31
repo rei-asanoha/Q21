@@ -22,32 +22,79 @@ use q21_core::wallet::Wallet;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-const NET: Network = Network::Regtest;
-const ATTEMPTS: u64 = 50_000_000;
-const DELAY: u16 = 12;
-const DEPTH: u16 = 2;
-const RATE: u64 = 10;
-const FUND_FEE: u64 = 50_000;
+pub(crate) const NET: Network = Network::Regtest;
+pub(crate) const ATTEMPTS: u64 = 50_000_000;
+pub(crate) const DELAY: u16 = 12;
+pub(crate) const DEPTH: u16 = 2;
+pub(crate) const RATE: u64 = 10;
+pub(crate) const FUND_FEE: u64 = 50_000;
 
 // Peer ids each node uses for the other.
-const A_PEER: u64 = 1; // the funder's id for the acceptor
-const F_PEER: u64 = 0; // the acceptor's id for the funder
+pub(crate) const A_PEER: u64 = 1; // the funder's id for the acceptor
+pub(crate) const F_PEER: u64 = 0; // the acceptor's id for the funder
 
-fn timestamp(height: u64) -> u64 {
+/// Whether the tests of this file are about sealed channels: they are run a
+/// second time so, by `tests/channel_node_sealed.rs`, which takes this file as a module.
+pub(crate) fn sealed() -> bool {
+    module_path!().contains("::again")
+}
+
+/// A manager that opens and accepts the kind of channel under test, when its
+/// peer does too.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn new_manager(
+    network: Network,
+    rate: u64,
+    seed: [u8; 32],
+    dir: std::path::PathBuf,
+    delay: u16,
+    depth: u16,
+    hooks: Hooks,
+) -> ChannelManager {
+    let m = ChannelManager::new(network, rate, seed, dir, delay, depth, hooks);
+    m.set_offers_seals(sealed());
+    m
+}
+
+/// A session, with what the peer announced at the handshake.
+pub(crate) trait SessionWith {
+    fn session_with(
+        &self,
+        peer: u64,
+        identity: &str,
+        legacy: &str,
+        binding: [u8; 32],
+    ) -> Vec<Vec<u8>>;
+}
+
+impl SessionWith for ChannelManager {
+    fn session_with(
+        &self,
+        peer: u64,
+        identity: &str,
+        legacy: &str,
+        binding: [u8; 32],
+    ) -> Vec<Vec<u8>> {
+        self.note_peer_seals(peer, sealed());
+        self.on_session(peer, identity, legacy, binding)
+    }
+}
+
+pub(crate) fn timestamp(height: u64) -> u64 {
     GENESIS_TIME + height * TARGET_BLOCK_SECS
 }
 
 /// A shared regtest chain, mined on demand.
-struct SharedChain {
-    chain: Chain,
-    miner: Hash256,
+pub(crate) struct SharedChain {
+    pub(crate) chain: Chain,
+    pub(crate) miner: Hash256,
     /// The transactions of the most recently connected block, as the node's
     /// block hook would see them.
-    last_txs: Vec<Transaction>,
+    pub(crate) last_txs: Vec<Transaction>,
 }
 
 impl SharedChain {
-    fn mine(&mut self, txs: &[Transaction]) {
+    pub(crate) fn mine(&mut self, txs: &[Transaction]) {
         let h = self.chain.height() + 1;
         let t = timestamp(h);
         let b = self
@@ -57,12 +104,12 @@ impl SharedChain {
         self.chain.connect(&b, t + 1).expect("connect");
         self.last_txs = b.transactions.clone();
     }
-    fn height(&self) -> u64 {
+    pub(crate) fn height(&self) -> u64 {
         self.chain.height()
     }
     /// The confirmation depth of an unspent outpoint (`1` in the tip), as the
     /// node's depth oracle computes it.
-    fn depth_of(&self, op: &OutPoint) -> Option<(u64, TxOut)> {
+    pub(crate) fn depth_of(&self, op: &OutPoint) -> Option<(u64, TxOut)> {
         let h = self.chain.height();
         self.chain
             .utxo
@@ -72,7 +119,7 @@ impl SharedChain {
 }
 
 /// Builds the funder wallet with mature funds and the shared chain.
-fn setup(funder_seed: [u8; 32]) -> (Arc<Mutex<Wallet>>, Arc<Mutex<SharedChain>>) {
+pub(crate) fn setup(funder_seed: [u8; 32]) -> (Arc<Mutex<Wallet>>, Arc<Mutex<SharedChain>>) {
     let mut w = Wallet::from_seed_scheme(funder_seed, NET, SchemeId::MlDsa87).unwrap();
     let miner = w.new_address().hash;
     let mut chain = Chain::new(NET, genesis_block(NET));
@@ -99,7 +146,7 @@ fn setup(funder_seed: [u8; 32]) -> (Arc<Mutex<Wallet>>, Arc<Mutex<SharedChain>>)
 /// returns the frames (peer, bytes) it wants sent. It settles the tip fully,
 /// looping while the manager's own broadcasts (a sweep, a penalty) grow the
 /// chain, so a transaction broadcast now is reacted to on the next pass.
-fn drive(mgr: &ChannelManager, chain: &Arc<Mutex<SharedChain>>) -> Vec<(u64, Vec<u8>)> {
+pub(crate) fn drive(mgr: &ChannelManager, chain: &Arc<Mutex<SharedChain>>) -> Vec<(u64, Vec<u8>)> {
     let mut all = Vec::new();
     loop {
         let (txs, height) = {
@@ -123,7 +170,7 @@ fn drive(mgr: &ChannelManager, chain: &Arc<Mutex<SharedChain>>) -> Vec<(u64, Vec
 
 /// Buries the tip to the funding depth, driving each manager at every block:
 /// a channel's last transaction settles it only once that deep.
-fn bury(mgrs: &[&ChannelManager], chain: &Arc<Mutex<SharedChain>>) {
+pub(crate) fn bury(mgrs: &[&ChannelManager], chain: &Arc<Mutex<SharedChain>>) {
     for _ in 1..DEPTH {
         chain.lock().unwrap().mine(&[]);
         for m in mgrs {
@@ -132,19 +179,19 @@ fn bury(mgrs: &[&ChannelManager], chain: &Arc<Mutex<SharedChain>>) {
     }
 }
 
-fn chain_depth(chain: &Arc<Mutex<SharedChain>>, op: &OutPoint) -> Option<(u64, TxOut)> {
+pub(crate) fn chain_depth(chain: &Arc<Mutex<SharedChain>>, op: &OutPoint) -> Option<(u64, TxOut)> {
     chain.lock().unwrap().depth_of(op)
 }
 
 /// Builds one manager (a funder's hooks) on `dir`, as a node would at startup.
-fn one_manager(
+pub(crate) fn one_manager(
     seed: [u8; 32],
     wallet: Arc<Mutex<Wallet>>,
     chain: Arc<Mutex<SharedChain>>,
     dir: &std::path::Path,
 ) -> ChannelManager {
     std::fs::create_dir_all(dir).unwrap();
-    ChannelManager::new(
+    new_manager(
         NET,
         RATE,
         seed,
@@ -157,7 +204,7 @@ fn one_manager(
 
 /// The funder's hooks: build/sign/broadcast funding from its wallet and chain,
 /// and broadcast closes/penalties by mining them.
-fn funder_hooks(wallet: Arc<Mutex<Wallet>>, chain: Arc<Mutex<SharedChain>>) -> Hooks {
+pub(crate) fn funder_hooks(wallet: Arc<Mutex<Wallet>>, chain: Arc<Mutex<SharedChain>>) -> Hooks {
     let w1 = wallet.clone();
     let c1 = chain.clone();
     let fund = Box::new(
@@ -192,7 +239,7 @@ fn funder_hooks(wallet: Arc<Mutex<Wallet>>, chain: Arc<Mutex<SharedChain>>) -> H
 /// A broadcast hook that mines the transaction at once when it is valid
 /// against the chain, and refuses it otherwise, as a mempool would: one
 /// announced again after it confirmed spends what is already spent.
-fn mining_broadcast(
+pub(crate) fn mining_broadcast(
     chain: Arc<Mutex<SharedChain>>,
 ) -> Box<q21_core::channel::manager::BroadcastFn> {
     Box::new(move |tx: &Transaction| {
@@ -211,7 +258,7 @@ fn mining_broadcast(
 
 /// Feeds a manager every block from `from` to the tip, as the node's block
 /// hook does, and returns the frames it wants sent.
-fn catch_up(mgr: &ChannelManager, chain: &Arc<Mutex<SharedChain>>, from: u64) {
+pub(crate) fn catch_up(mgr: &ChannelManager, chain: &Arc<Mutex<SharedChain>>, from: u64) {
     let mut h = from;
     loop {
         let (txs, tip) = {
@@ -235,7 +282,7 @@ fn catch_up(mgr: &ChannelManager, chain: &Arc<Mutex<SharedChain>>, from: u64) {
 /// penalty's output (the cheater's to_local) and the claim of its own
 /// to_remote, both paying `sweep`. Asserts the claim recovered the victim's
 /// own balance less the claim fee.
-fn assert_victim_made_whole(
+pub(crate) fn assert_victim_made_whole(
     chain: &Arc<Mutex<SharedChain>>,
     revoked: &Transaction,
     sweep: Hash256,
@@ -259,17 +306,36 @@ fn assert_victim_made_whole(
     assert_eq!(claim.pubkey_hash, sweep, "claimed to the wallet");
     assert_eq!(claim.value.units(), own_value - CLOSE_FEE);
     let penalty = spender_of(chain, &to_local_of(revoked), back).expect("the penalty confirmed");
-    assert_eq!(penalty.pubkey_hash, sweep);
+    assert_eq!(penalty.pubkey_hash, punished_to(revoked, sweep));
+    // In a sealed channel the penalty is still at the victim's channel key,
+    // for the node to claim as any output paying one.
+    let at_once = if sealed() { 0 } else { penalty.value.units() };
     assert_eq!(
         paid_to(chain, sweep),
-        claim.value.units() + penalty.value.units(),
+        claim.value.units() + at_once,
         "the victim's wallet holds both"
     );
 }
 
+/// What the penalty of `revoked` pays: the victim's wallet at `sweep`, or, in a
+/// sealed channel, the key the condition names: the victim's channel key,
+/// which its own balance in `revoked` pays too.
+pub(crate) fn punished_to(revoked: &Transaction, sweep: Hash256) -> Hash256 {
+    if !sealed() {
+        return sweep;
+    }
+    let own = revoked
+        .outputs
+        .iter()
+        .find(|o| o.scheme != SchemeId::Policy);
+    own.expect("the victim's to_remote").pubkey_hash
+}
+
 /// The reserve hook a node installs: the funding's coins locked in the
 /// wallet, or released.
-fn wallet_reserve(wallet: Arc<Mutex<Wallet>>) -> Box<q21_core::channel::manager::ReserveFn> {
+pub(crate) fn wallet_reserve(
+    wallet: Arc<Mutex<Wallet>>,
+) -> Box<q21_core::channel::manager::ReserveFn> {
     Box::new(move |tx: &Transaction, hold: bool| {
         let coins: Vec<OutPoint> = tx.inputs.iter().map(|i| i.prev_out).collect();
         let mut w = wallet.lock().unwrap();
@@ -282,12 +348,12 @@ fn wallet_reserve(wallet: Arc<Mutex<Wallet>>) -> Box<q21_core::channel::manager:
 }
 
 /// The funder's cooperative-close / sweep payout address in these tests.
-const FUNDER_PAYOUT: Hash256 = Hash256([0xf0; 32]);
+pub(crate) const FUNDER_PAYOUT: Hash256 = Hash256([0xf0; 32]);
 /// The acceptor's cooperative-close payout address in these tests.
-const ACCEPTOR_PAYOUT: Hash256 = Hash256([0xa0; 32]);
+pub(crate) const ACCEPTOR_PAYOUT: Hash256 = Hash256([0xa0; 32]);
 
 /// The acceptor's hooks: it never funds; it broadcasts penalties/claims.
-fn acceptor_hooks(chain: Arc<Mutex<SharedChain>>, sweep: Hash256) -> Hooks {
+pub(crate) fn acceptor_hooks(chain: Arc<Mutex<SharedChain>>, sweep: Hash256) -> Hooks {
     Hooks {
         splice: Box::new(|_, _, _, _, _| Err("no splices here".into())),
         fund: Box::new(|_, _| Err("acceptor does not fund".into())),
@@ -298,15 +364,15 @@ fn acceptor_hooks(chain: Arc<Mutex<SharedChain>>, sweep: Hash256) -> Hooks {
     }
 }
 
-struct Pair {
-    funder: ChannelManager,
-    acceptor: ChannelManager,
-    queue: VecDeque<(u64, Vec<u8>)>, // (destination node: 0 funder / 1 acceptor, frame)
+pub(crate) struct Pair {
+    pub(crate) funder: ChannelManager,
+    pub(crate) acceptor: ChannelManager,
+    pub(crate) queue: VecDeque<(u64, Vec<u8>)>, // (destination node: 0 funder / 1 acceptor, frame)
 }
 
 /// A fresh session binding value, as the transport derives one per session:
 /// never the same twice.
-fn next_binding() -> [u8; 32] {
+pub(crate) fn next_binding() -> [u8; 32] {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     q21_core::hash::tagged_hash_parts(
@@ -317,47 +383,47 @@ fn next_binding() -> [u8; 32] {
 }
 
 /// A node id for test peer number `n`.
-fn id_of(n: u64) -> String {
+pub(crate) fn id_of(n: u64) -> String {
     format!("{n:064x}")
 }
 
 /// Registers a session on connection `peer` of `mgr`, authenticated as
 /// `identity`, as the transport does once a handshake completes. Returns the
 /// reestablish frames the manager wants sent on it.
-fn session(mgr: &ChannelManager, peer: u64, identity: &str) -> Vec<Vec<u8>> {
-    mgr.on_session(peer, identity, "", next_binding())
+pub(crate) fn session(mgr: &ChannelManager, peer: u64, identity: &str) -> Vec<Vec<u8>> {
+    mgr.session_with(peer, identity, "", next_binding())
 }
 
 impl Pair {
     /// A new session between the two, as the transport establishes one after
     /// a (re)connection: each learns the other's node id and the session's
     /// binding, and the reestablish frames both produce are queued.
-    fn reconnect(&mut self) {
+    pub(crate) fn reconnect(&mut self) {
         let binding = next_binding();
         let (fid, aid) = (self.funder.node_id(), self.acceptor.node_id());
-        for f in self.funder.on_session(A_PEER, &aid, "", binding) {
+        for f in self.funder.session_with(A_PEER, &aid, "", binding) {
             self.queue.push_back((1, f));
         }
-        for f in self.acceptor.on_session(F_PEER, &fid, "", binding) {
+        for f in self.acceptor.session_with(F_PEER, &fid, "", binding) {
             self.queue.push_back((0, f));
         }
     }
 
     /// The funding output of `cid` as the funder's channel defines it.
-    fn funder_funding_output(&self, cid: Hash256) -> TxOut {
+    pub(crate) fn funder_funding_output(&self, cid: Hash256) -> TxOut {
         self.funder.funding_output_of(cid).expect("a channel")
     }
 
     /// Rebuilds the funder's manager from its journal directory, as a crash and
     /// restart would — the reloaded manager replays its channels from disk.
-    fn reload_funder(
+    pub(crate) fn reload_funder(
         &mut self,
         seed: [u8; 32],
         wallet: Arc<Mutex<Wallet>>,
         chain: Arc<Mutex<SharedChain>>,
         dir: &std::path::Path,
     ) {
-        self.funder = ChannelManager::new(
+        self.funder = new_manager(
             NET,
             RATE,
             seed,
@@ -369,7 +435,7 @@ impl Pair {
     }
 
     /// Drives every queued frame to quiescence, asserting no misconduct.
-    fn pump(&mut self) {
+    pub(crate) fn pump(&mut self) {
         let mut steps = 0;
         while let Some((to, frame)) = self.queue.pop_front() {
             steps += 1;
@@ -388,7 +454,7 @@ impl Pair {
     }
 }
 
-fn managers(
+pub(crate) fn managers(
     funder_seed: [u8; 32],
     acceptor_seed: [u8; 32],
     wallet: Arc<Mutex<Wallet>>,
@@ -396,7 +462,7 @@ fn managers(
     sweep: Hash256,
     dir: &std::path::Path,
 ) -> Pair {
-    let funder = ChannelManager::new(
+    let funder = new_manager(
         NET,
         RATE,
         funder_seed,
@@ -405,7 +471,7 @@ fn managers(
         DEPTH,
         funder_hooks(wallet, chain.clone()),
     );
-    let acceptor = ChannelManager::new(
+    let acceptor = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -426,7 +492,7 @@ fn managers(
     p
 }
 
-fn tmpdir(tag: &str) -> std::path::PathBuf {
+pub(crate) fn tmpdir(tag: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("q21chan-node-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -690,7 +756,7 @@ fn a_revoked_broadcast_is_punished_before_the_delay() {
         swept >= MIN_OUTPUT_VALUE,
         "the acceptor recovered the to_local"
     );
-    assert_eq!(penalty.outputs[0].pubkey_hash, sweep);
+    assert_eq!(penalty.outputs[0].pubkey_hash, punished_to(&revoked, sweep));
     // And its own balance in that state, from its channel key to its wallet.
     assert_victim_made_whole(&chain, &revoked, sweep);
 }
@@ -742,7 +808,7 @@ fn reestablish_after_a_clean_reconnect_resends_nothing() {
 }
 
 /// Sums the value of every ML-DSA-87 output paying `hash` in the UTXO set.
-fn paid_to(chain: &Arc<Mutex<SharedChain>>, hash: Hash256) -> u64 {
+pub(crate) fn paid_to(chain: &Arc<Mutex<SharedChain>>, hash: Hash256) -> u64 {
     let c = chain.lock().unwrap();
     c.chain
         .utxo
@@ -1091,7 +1157,7 @@ fn a_reloaded_channel_reconciles_an_incomplete_update() {
 
 /// An open channel: the pair, the funder's wallet, the chain, the journal
 /// directory, the channel id and its capacity.
-type Opened = (
+pub(crate) type Opened = (
     Pair,
     Arc<Mutex<Wallet>>,
     Arc<Mutex<SharedChain>>,
@@ -1103,7 +1169,7 @@ type Opened = (
 /// Opens a channel between two fresh managers and buries its funding, so it is
 /// `open` on both sides. Returns the pair, the chain, the channel id and its
 /// capacity.
-fn open_channel(funder_seed: [u8; 32], acceptor_seed: [u8; 32], tag: &str) -> Opened {
+pub(crate) fn open_channel(funder_seed: [u8; 32], acceptor_seed: [u8; 32], tag: &str) -> Opened {
     let (wallet, chain) = setup(funder_seed);
     let dir = tmpdir(tag);
     let mut p = managers(
@@ -1136,13 +1202,13 @@ fn open_channel(funder_seed: [u8; 32], acceptor_seed: [u8; 32], tag: &str) -> Op
 
 /// Both sides exchange reestablish over a fresh connection, as the node's
 /// handshake hook does, and the pump settles what each owes.
-fn reconnect(p: &mut Pair) {
+pub(crate) fn reconnect(p: &mut Pair) {
     p.reconnect();
     p.pump();
 }
 
 /// What a payout address holds on chain.
-fn held(chain: &Arc<Mutex<SharedChain>>, hash: Hash256) -> u64 {
+pub(crate) fn held(chain: &Arc<Mutex<SharedChain>>, hash: Hash256) -> u64 {
     let c = chain.lock().unwrap();
     c.chain
         .utxo
@@ -1263,9 +1329,9 @@ fn a_reestablish_for_a_forgotten_channel_is_not_misconduct() {
     let binding = next_binding();
     let frames = p
         .funder
-        .on_session(A_PEER, &p.acceptor.node_id(), "", binding);
+        .session_with(A_PEER, &p.acceptor.node_id(), "", binding);
     assert!(!frames.is_empty());
-    stranger.on_session(F_PEER, &p.funder.node_id(), "", binding);
+    stranger.session_with(F_PEER, &p.funder.node_id(), "", binding);
     for f in frames {
         let r = stranger.deliver(F_PEER, &f);
         assert_eq!(r.penalize, 0, "a reestablish for an unknown channel");
@@ -1296,12 +1362,12 @@ fn only_the_counterpartys_session_moves_a_channel_to_another_connection() {
     let binding = next_binding();
     let mut queue: VecDeque<(u64, Vec<u8>)> = p
         .acceptor
-        .on_session(OTHER, &p.funder.node_id(), "", binding)
+        .session_with(OTHER, &p.funder.node_id(), "", binding)
         .into_iter()
         .map(|f| (0, f))
         .chain(
             p.funder
-                .on_session(A_PEER, &p.acceptor.node_id(), "", binding)
+                .session_with(A_PEER, &p.acceptor.node_id(), "", binding)
                 .into_iter()
                 .map(|f| (1, f)),
         )
@@ -1327,18 +1393,18 @@ fn only_the_counterpartys_session_moves_a_channel_to_another_connection() {
 }
 
 /// What a [`relaying_manager`] broadcast, in order.
-type Sent = Arc<Mutex<Vec<Transaction>>>;
+pub(crate) type Sent = Arc<Mutex<Vec<Transaction>>>;
 
 /// A manager reloaded from `dir` whose hooks relay without mining, so what it
 /// broadcasts stays unconfirmed until the test confirms it.
-fn relaying_manager(
+pub(crate) fn relaying_manager(
     seed: [u8; 32],
     dir: &std::path::Path,
     sweep: Hash256,
 ) -> (ChannelManager, Sent) {
     let sent: Sent = Arc::new(Mutex::new(Vec::new()));
     let s1 = sent.clone();
-    let mgr = ChannelManager::new(
+    let mgr = new_manager(
         NET,
         RATE,
         seed,
@@ -1369,6 +1435,11 @@ fn relaying_manager(
 #[test]
 #[cfg(feature = "audit")]
 fn an_unconfirmed_penalty_pays_the_top_fee_at_once_and_is_announced_again() {
+    if sealed() {
+        // Its fee can rise, for it is no double spend: see
+        // `the_penalty_rises_with_the_blocks_and_bids_the_best_when_refused`.
+        return;
+    }
     use q21_core::channel::txbuild::{penalty_fee, MAX_COMMIT_FEE_RATE, SWEEP_FEE};
     use q21_core::consensus::WITNESS_DISCOUNT;
     let funder_seed = [0xf1u8; 32];
@@ -1414,7 +1485,7 @@ fn an_unconfirmed_penalty_pays_the_top_fee_at_once_and_is_announced_again() {
         MAX_COMMIT_FEE_RATE,
         "the highest rate any commitment may pay"
     );
-    assert_eq!(penalty.outputs[0].pubkey_hash, sweep);
+    assert_eq!(penalty.outputs[0].pubkey_hash, punished_to(&revoked, sweep));
 
     // Unconfirmed: the same transaction is announced again at every block,
     // past the cheater's delay too, never a conflicting version.
@@ -1578,7 +1649,7 @@ fn a_revoked_commitment_that_replaces_a_reorged_spend_is_punished() {
             .find(|t| spends(t, own))
             .expect("the claim of the victim's own to_remote")
             .clone();
-        assert_eq!(penalty.outputs[0].pubkey_hash, sweep);
+        assert_eq!(penalty.outputs[0].pubkey_hash, punished_to(&revoked, sweep));
         assert_eq!(claim.outputs[0].pubkey_hash, sweep);
         // Seen again in a later block (another reorganization), the same spend
         // is not punished twice.
@@ -1791,13 +1862,13 @@ fn a_wallet_off_the_channel_scheme_neither_opens_nor_accepts() {
 
 /// Restarts a manager from `dir` with `hooks` and runs its startup rescan
 /// against the shared chain, as the node does before it connects to anyone.
-fn restart_and_rescan(
+pub(crate) fn restart_and_rescan(
     seed: [u8; 32],
     dir: &std::path::Path,
     hooks: Hooks,
     chain: &Arc<Mutex<SharedChain>>,
 ) -> ChannelManager {
-    let mgr = ChannelManager::new(NET, RATE, seed, dir.to_path_buf(), DELAY, DEPTH, hooks);
+    let mgr = new_manager(NET, RATE, seed, dir.to_path_buf(), DELAY, DEPTH, hooks);
     let tip = chain.lock().unwrap().height();
     let c1 = chain.clone();
     let txs_at = move |h: u64| c1.lock().unwrap().chain.block_at(h).map(|b| b.transactions);
@@ -1808,7 +1879,7 @@ fn restart_and_rescan(
 }
 
 /// The policy (to_local) output of a commitment.
-fn to_local_of(tx: &Transaction) -> OutPoint {
+pub(crate) fn to_local_of(tx: &Transaction) -> OutPoint {
     let i = tx
         .outputs
         .iter()
@@ -1822,7 +1893,11 @@ fn to_local_of(tx: &Transaction) -> OutPoint {
 
 /// Whether some transaction in the chain's last `back` blocks spends `op`,
 /// and the output it pays first.
-fn spender_of(chain: &Arc<Mutex<SharedChain>>, op: &OutPoint, back: u64) -> Option<TxOut> {
+pub(crate) fn spender_of(
+    chain: &Arc<Mutex<SharedChain>>,
+    op: &OutPoint,
+    back: u64,
+) -> Option<TxOut> {
     let c = chain.lock().unwrap();
     let tip = c.chain.height();
     (tip.saturating_sub(back)..=tip).find_map(|h| {
@@ -2153,7 +2228,7 @@ fn funding_is_broadcast_only_after_funding_signed_and_only_once() {
     let real = funder_hooks(wallet, chain.clone());
     let (b1, s1) = (built.clone(), sent.clone());
     let fund = real.fund;
-    let funder = ChannelManager::new(
+    let funder = new_manager(
         NET,
         RATE,
         funder_seed,
@@ -2175,7 +2250,7 @@ fn funding_is_broadcast_only_after_funding_signed_and_only_once() {
             reserve: real.reserve,
         },
     );
-    let acceptor = ChannelManager::new(
+    let acceptor = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -2332,7 +2407,7 @@ fn only_the_counterpartys_session_is_heard_and_a_reestablish_is_good_for_one_ses
     let legacy = "00".repeat(16);
     assert!(p
         .funder
-        .on_session(IMPOSTOR, &impostor, &legacy, next_binding())
+        .session_with(IMPOSTOR, &impostor, &legacy, next_binding())
         .is_empty());
     let close = [
         cid.as_bytes().as_slice(),
@@ -2358,12 +2433,12 @@ fn only_the_counterpartys_session_is_heard_and_a_reestablish_is_good_for_one_ses
     let (fid, aid) = (p.funder.node_id(), p.acceptor.node_id());
     let mut queue: VecDeque<(u64, Vec<u8>)> = p
         .funder
-        .on_session(A_PEER, &aid, "", binding)
+        .session_with(A_PEER, &aid, "", binding)
         .into_iter()
         .map(|f| (1, f))
         .chain(
             p.acceptor
-                .on_session(F_PEER, &fid, "", binding)
+                .session_with(F_PEER, &fid, "", binding)
                 .into_iter()
                 .map(|f| (0, f)),
         )
@@ -2419,7 +2494,7 @@ fn hello_spam_spends_nothing_and_a_real_channel_still_reloads() {
         });
         h
     };
-    let acceptor = ChannelManager::new(
+    let acceptor = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -2466,7 +2541,7 @@ fn hello_spam_spends_nothing_and_a_real_channel_still_reloads() {
     assert!(p.acceptor.info(cid).is_some());
     let Pair { acceptor, .. } = p;
     drop(acceptor);
-    let back = ChannelManager::new(
+    let back = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -2655,7 +2730,7 @@ fn a_broadcast_funding_is_never_forgotten() {
     let dir = tmpdir("unfunded-kept");
     std::fs::create_dir_all(dir.join("funder")).unwrap();
     std::fs::create_dir_all(dir.join("acceptor")).unwrap();
-    let acceptor = ChannelManager::new(
+    let acceptor = new_manager(
         NET,
         RATE,
         [0xdeu8; 32],
@@ -2665,7 +2740,7 @@ fn a_broadcast_funding_is_never_forgotten() {
         acceptor_hooks(chain.clone(), Hash256([0x5e; 32])),
     );
     // Broadcasts go nowhere: the funding never confirms.
-    let funder = ChannelManager::new(
+    let funder = new_manager(
         NET,
         RATE,
         funder_seed,
@@ -2948,7 +3023,12 @@ fn a_reorganized_penalty_is_announced_again() {
         victim.on_connected_block(&[], h + 1, &no_depth);
         let sent_now = sent.lock().unwrap().clone();
         assert_eq!(sent_now.len(), before + 1, "announced again");
-        assert_eq!(sent_now[before].txid(), gone.txid());
+        if sealed() && gone.txid() == penalty.txid() {
+            // The same penalty, at the fee of the block it is in now.
+            assert_eq!(sent_now[before].inputs[0].prev_out, to_local_of(&revoked));
+        } else {
+            assert_eq!(sent_now[before].txid(), gone.txid());
+        }
         // Confirmed again: settling once more.
         victim.on_connected_block(std::slice::from_ref(gone), h + 2, &no_depth);
         assert_eq!(victim.info(cid).unwrap().phase, Phase::Penalised);
@@ -2985,7 +3065,7 @@ fn a_journal_without_a_key_index_record_still_reloads() {
             .collect();
         j.rewrite(&kept).unwrap();
     }
-    let acceptor = ChannelManager::new(
+    let acceptor = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -3017,7 +3097,7 @@ fn a_close_settles_past_the_deepest_reorganization_off_regtest() {
 
 /// [`unconfirmed_funding_pair`]: the pair, the funder's wallet, the chain,
 /// the journal directory and what the funder broadcast.
-type UnconfirmedPair = (
+pub(crate) type UnconfirmedPair = (
     Pair,
     Arc<Mutex<Wallet>>,
     Arc<Mutex<SharedChain>>,
@@ -3027,7 +3107,7 @@ type UnconfirmedPair = (
 
 /// A funder whose broadcasts go nowhere, so its funding stays unconfirmed
 /// until the test mines it, and an acceptor; both driven by hand.
-fn unconfirmed_funding_pair(
+pub(crate) fn unconfirmed_funding_pair(
     funder_seed: [u8; 32],
     acceptor_seed: [u8; 32],
     tag: &str,
@@ -3038,7 +3118,7 @@ fn unconfirmed_funding_pair(
     std::fs::create_dir_all(dir.join("acceptor")).unwrap();
     let sent: Arc<Mutex<Vec<Transaction>>> = Arc::new(Mutex::new(Vec::new()));
     let s1 = sent.clone();
-    let funder = ChannelManager::new(
+    let funder = new_manager(
         NET,
         RATE,
         funder_seed,
@@ -3054,7 +3134,7 @@ fn unconfirmed_funding_pair(
             ..funder_hooks(wallet.clone(), chain.clone())
         },
     );
-    let acceptor = ChannelManager::new(
+    let acceptor = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -3200,7 +3280,7 @@ fn a_funding_whose_coin_is_spent_elsewhere_is_given_up() {
 
 /// An engine frame as the manager writes it: the channel id, the kind, the
 /// message.
-fn engine_frame(cid: Hash256, msg: &q21_core::channel::messages::Message) -> Vec<u8> {
+pub(crate) fn engine_frame(cid: Hash256, msg: &q21_core::channel::messages::Message) -> Vec<u8> {
     let mut f = cid.0.to_vec();
     f.push(0);
     f.extend(msg.encode());
@@ -3469,7 +3549,7 @@ fn a_channel_journaled_by_0_4_10_rebinds_through_the_legacy_ids() {
     std::fs::write(sidecar("funder"), &al).unwrap();
     std::fs::write(sidecar("acceptor"), &fl).unwrap();
     p.reload_funder(funder_seed, wallet, chain.clone(), &dir);
-    p.acceptor = ChannelManager::new(
+    p.acceptor = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -3479,10 +3559,10 @@ fn a_channel_journaled_by_0_4_10_rebinds_through_the_legacy_ids() {
         acceptor_hooks(chain, Hash256([0x5e; 32])),
     );
     let binding = next_binding();
-    for f in p.funder.on_session(A_PEER, &aid, &al, binding) {
+    for f in p.funder.session_with(A_PEER, &aid, &al, binding) {
         p.queue.push_back((1, f));
     }
-    for f in p.acceptor.on_session(F_PEER, &fid, &fl, binding) {
+    for f in p.acceptor.session_with(F_PEER, &fid, &fl, binding) {
         p.queue.push_back((0, f));
     }
     p.pump();
@@ -3692,7 +3772,7 @@ fn an_acceptor_refuses_a_delay_shorter_than_its_own() {
 
 /// Copies every file of `from` into `to`, replacing what is there: a data
 /// folder restored from a backup.
-fn restore_dir(from: &std::path::Path, to: &std::path::Path) {
+pub(crate) fn restore_dir(from: &std::path::Path, to: &std::path::Path) {
     let _ = std::fs::remove_dir_all(to);
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {
@@ -3710,8 +3790,12 @@ fn a_reestablish_held_up_on_a_second_session_closes_nothing() {
     const A2: u64 = 91;
     const F2: u64 = 92;
     let binding = next_binding();
-    let to_acceptor = p.funder.on_session(A2, &p.acceptor.node_id(), "", binding);
-    let to_funder = p.acceptor.on_session(F2, &p.funder.node_id(), "", binding);
+    let to_acceptor = p
+        .funder
+        .session_with(A2, &p.acceptor.node_id(), "", binding);
+    let to_funder = p
+        .acceptor
+        .session_with(F2, &p.funder.node_id(), "", binding);
     assert!(!to_acceptor.is_empty() && !to_funder.is_empty());
     // Payments go on over the first session meanwhile.
     for amount in [300_000u64, 200_000] {
@@ -3773,12 +3857,12 @@ fn two_sessions_opened_together_are_one_sighting() {
     const F2: u64 = 93;
     const F3: u64 = 94;
     let (b2, b3) = (next_binding(), next_binding());
-    let _ = p.acceptor.on_session(F2, &p.funder.node_id(), "", b2);
-    let _ = p.acceptor.on_session(F3, &p.funder.node_id(), "", b3);
-    let r2 = p.funder.on_session(A_PEER, &p.acceptor.node_id(), "", b2);
+    let _ = p.acceptor.session_with(F2, &p.funder.node_id(), "", b2);
+    let _ = p.acceptor.session_with(F3, &p.funder.node_id(), "", b3);
+    let r2 = p.funder.session_with(A_PEER, &p.acceptor.node_id(), "", b2);
     let r3 = p
         .funder
-        .on_session(A_PEER + 100, &p.acceptor.node_id(), "", b3);
+        .session_with(A_PEER + 100, &p.acceptor.node_id(), "", b3);
     for f in r2 {
         assert_eq!(p.acceptor.deliver(F2, &f).penalize, 0);
     }
@@ -3794,10 +3878,10 @@ fn two_sessions_opened_together_are_one_sighting() {
     // A session opened afterwards shows the same: now it is closed.
     const F4: u64 = 95;
     let b4 = next_binding();
-    let _ = p.acceptor.on_session(F4, &p.funder.node_id(), "", b4);
+    let _ = p.acceptor.session_with(F4, &p.funder.node_id(), "", b4);
     for f in p
         .funder
-        .on_session(A_PEER + 200, &p.acceptor.node_id(), "", b4)
+        .session_with(A_PEER + 200, &p.acceptor.node_id(), "", b4)
     {
         assert_eq!(p.acceptor.deliver(F4, &f).penalize, 0);
     }
@@ -4003,10 +4087,10 @@ fn an_unproven_claim_of_an_older_copy_never_freezes_the_channel() {
     let (fid, aid) = (p.funder.node_id(), p.acceptor.node_id());
     p.funder.note_peer_splices(A_PEER, true);
     p.acceptor.note_peer_splices(F_PEER, true);
-    for f in p.funder.on_session(A_PEER, &aid, "", binding) {
+    for f in p.funder.session_with(A_PEER, &aid, "", binding) {
         p.queue.push_back((1, f));
     }
-    for f in p.acceptor.on_session(F_PEER, &fid, "", binding) {
+    for f in p.acceptor.session_with(F_PEER, &fid, "", binding) {
         p.queue.push_back((0, f));
     }
     p.pump();
@@ -4070,7 +4154,10 @@ fn the_sync_verdict_suspects_no_honest_pair_of_counters() {
 }
 
 /// The unspent outputs paying `hash`, as the node's block hook looks them up.
-fn outputs_paying(chain: &Arc<Mutex<SharedChain>>, hash: &Hash256) -> Vec<(OutPoint, TxOut)> {
+pub(crate) fn outputs_paying(
+    chain: &Arc<Mutex<SharedChain>>,
+    hash: &Hash256,
+) -> Vec<(OutPoint, TxOut)> {
     let c = chain.lock().unwrap();
     let h = c.chain.height();
     c.chain
@@ -4102,7 +4189,7 @@ fn a_wallet_restored_from_its_seed_recovers_what_a_peer_close_paid_it() {
     let restored_sweep = Hash256([0x77; 32]);
     let fresh = dir.join("acceptor-restored");
     std::fs::create_dir_all(&fresh).unwrap();
-    let restored = ChannelManager::new(
+    let restored = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -4136,7 +4223,7 @@ fn a_wallet_restored_from_its_seed_recovers_what_a_peer_close_paid_it() {
     // acceptor closes alone this time; the funder's folder is lost.
     drop(restored);
     let mut p2 = {
-        let funder = ChannelManager::new(
+        let funder = new_manager(
             NET,
             RATE,
             funder_seed,
@@ -4145,7 +4232,7 @@ fn a_wallet_restored_from_its_seed_recovers_what_a_peer_close_paid_it() {
             DEPTH,
             funder_hooks(wallet.clone(), chain.clone()),
         );
-        let acceptor = ChannelManager::new(
+        let acceptor = new_manager(
             NET,
             RATE,
             acceptor_seed,
@@ -4193,7 +4280,7 @@ fn a_wallet_restored_from_its_seed_recovers_what_a_peer_close_paid_it() {
     let funder_sweep = Hash256([0x78; 32]);
     let mut hooks = funder_hooks(wallet, chain.clone());
     hooks.sweep_address = Box::new(move || funder_sweep);
-    let restored_funder = ChannelManager::new(NET, RATE, funder_seed, gone, DELAY, DEPTH, hooks);
+    let restored_funder = new_manager(NET, RATE, funder_seed, gone, DELAY, DEPTH, hooks);
     p2.acceptor.force_close(cid2).unwrap();
     let h = chain.lock().unwrap().height();
     assert_eq!(restored_funder.recover_key_outputs(h, &find), 1);
@@ -4231,7 +4318,7 @@ fn an_unproven_claim_cannot_be_rearmed_by_an_in_step_reestablish() {
     // at S.
     restore_dir(&dir.join("funder-S"), &dir.join("funder"));
     p.reload_funder(funder_seed, wallet.clone(), chain.clone(), &dir);
-    let in_step = ChannelManager::new(
+    let in_step = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -4249,8 +4336,8 @@ fn an_unproven_claim_cannot_be_rearmed_by_an_in_step_reestablish() {
     let session_from = |victim: &ChannelManager, copy: &ChannelManager| {
         victim.on_session_closed(A_PEER);
         let binding = next_binding();
-        let _ = victim.on_session(A_PEER, &aid, "", binding);
-        for f in copy.on_session(F_PEER, &fid, "", binding) {
+        let _ = victim.session_with(A_PEER, &aid, "", binding);
+        for f in copy.session_with(F_PEER, &fid, "", binding) {
             let r = victim.deliver(A_PEER, &f);
             assert_eq!(r.penalize, 0);
         }
@@ -4320,7 +4407,7 @@ fn an_older_twin_of_the_peer_cannot_make_a_restored_wallet_close_with_a_revoked_
     p.reload_funder(funder_seed, wallet.clone(), chain.clone(), &dir);
     // The cheater comes back running its OLD copy, under the same seed.
     restore_dir(&acc_old, &dir.join("acceptor"));
-    p.acceptor = ChannelManager::new(
+    p.acceptor = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -4427,7 +4514,7 @@ fn a_funding_gone_while_down_holds_the_channel_from_the_restart() {
         open_channel([0xa9u8; 32], acceptor_seed, "funding-gone-restart");
     let Pair { acceptor, .. } = p;
     drop(acceptor);
-    let back = ChannelManager::new(
+    let back = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -4811,7 +4898,7 @@ fn a_deep_funding_depth_does_not_widen_the_age_check() {
     funding_already_on_chain_is_refused([0x1du8; 32], [0x2eu8; 32], Some(500), "b5-1");
 }
 
-fn funding_already_on_chain_is_refused(
+pub(crate) fn funding_already_on_chain_is_refused(
     funder_seed: [u8; 32],
     acceptor_seed: [u8; 32],
     depth: Option<u16>,
@@ -4867,7 +4954,7 @@ fn funding_already_on_chain_is_refused(
     let mut evil = funder_hooks(wallet.clone(), chain.clone());
     let replay = old_funding.clone();
     evil.fund = Box::new(move |_, _| Ok(replay.clone()));
-    let funder = ChannelManager::new(
+    let funder = new_manager(
         NET,
         RATE,
         funder_seed,
@@ -4876,7 +4963,7 @@ fn funding_already_on_chain_is_refused(
         DEPTH,
         evil,
     );
-    let acceptor = ChannelManager::new(
+    let acceptor = new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -4897,6 +4984,19 @@ fn funding_already_on_chain_is_refused(
     // A running node knows its tip: the block hook has run.
     drive(&p2.acceptor, &chain);
     let hello = p2.funder.open(A_PEER, capacity, None, depth).unwrap();
+    if sealed() {
+        // The new chains are in the condition of the funding: the old output
+        // is not that of the new channel, whose id is yet the same. The
+        // program of the peer itself finds nothing to name.
+        let back = p2.acceptor.deliver(F_PEER, &hello);
+        let open = p2.funder.deliver(A_PEER, &back.frames[0]);
+        let answer = p2.acceptor.deliver(F_PEER, &open.frames[0]);
+        assert_ne!(p2.funder_funding_output(cid), funding_output);
+        let named = p2.funder.deliver(A_PEER, &answer.frames[0]);
+        assert!(named.frames.is_empty() && named.penalize > 0);
+        assert_eq!(p2.acceptor.info(cid).unwrap().funding, None);
+        return;
+    }
     p2.queue.push_back((1, hello));
     p2.pump();
     assert_eq!(
@@ -5023,7 +5123,7 @@ fn a_channel_reestablished_after_a_restore_is_named_to_the_holder() {
 /// Ends the session between the pair, as a lost record does: whatever was
 /// still on its way is lost with it. Then a new session comes up, both sides
 /// exchange their reestablish, and the pump settles what each owes.
-fn kill_session(p: &mut Pair) {
+pub(crate) fn kill_session(p: &mut Pair) {
     p.queue.clear();
     p.funder.on_session_closed(A_PEER);
     p.acceptor.on_session_closed(F_PEER);
@@ -5032,7 +5132,7 @@ fn kill_session(p: &mut Pair) {
 
 /// Delivers at most `n` of the queued frames, each reply joining the queue,
 /// as a session does until it ends.
-fn deliver_at_most(p: &mut Pair, n: usize) {
+pub(crate) fn deliver_at_most(p: &mut Pair, n: usize) {
     for _ in 0..n {
         let Some((to, frame)) = p.queue.pop_front() else {
             return;
@@ -5053,12 +5153,12 @@ fn deliver_at_most(p: &mut Pair, n: usize) {
 /// (its next commitment number, the peer's, the next revocation it sends and
 /// the next it expects), read from the reestablish it sends; the pump then
 /// settles the session, which owes nothing.
-fn announced_counters(p: &mut Pair, cid: Hash256) -> [[u64; 4]; 2] {
+pub(crate) fn announced_counters(p: &mut Pair, cid: Hash256) -> [[u64; 4]; 2] {
     use q21_core::channel::messages::Message;
     let binding = next_binding();
     let (fid, aid) = (p.funder.node_id(), p.acceptor.node_id());
-    let from_f = p.funder.on_session(A_PEER, &aid, "", binding);
-    let from_a = p.acceptor.on_session(F_PEER, &fid, "", binding);
+    let from_f = p.funder.session_with(A_PEER, &aid, "", binding);
+    let from_a = p.acceptor.session_with(F_PEER, &fid, "", binding);
     let read = |frames: &[Vec<u8>]| -> [u64; 4] {
         let f = frames
             .iter()
@@ -5091,7 +5191,13 @@ fn announced_counters(p: &mut Pair, cid: Hash256) -> [[u64; 4]; 2] {
 /// on the acceptor's side of a channel of `capacity`: every payment counted
 /// once. Each holds its commitment at that state, the latest, unrevoked, and
 /// has revoked every one below it, and so has the peer.
-fn assert_converged(p: &mut Pair, cid: Hash256, capacity: u64, to_acceptor: u64, what: &str) {
+pub(crate) fn assert_converged(
+    p: &mut Pair,
+    cid: Hash256,
+    capacity: u64,
+    to_acceptor: u64,
+    what: &str,
+) {
     let (f, a) = (p.funder.info(cid).unwrap(), p.acceptor.info(cid).unwrap());
     assert!(
         !f.in_flight && !a.in_flight && f.synced && a.synced,
@@ -5208,12 +5314,12 @@ fn a_share_that_cannot_pay_the_close_fee_is_said_so() {
 }
 
 /// The frames a manager sent by itself, with the connection of each.
-type SentFrames = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
+pub(crate) type SentFrames = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
 
 /// Two managers whose sessions proved an identity address to each other, the
 /// acceptor accepting by itself only from those its holder knows. What the
 /// acceptor sends by itself goes to `sent`.
-struct Strangers {
+pub(crate) struct Strangers {
     p: Pair,
     capacity: u64,
     known: Arc<Mutex<Vec<Hash256>>>,
@@ -5222,7 +5328,7 @@ struct Strangers {
     asked: SentFrames,
 }
 
-fn strangers(seed: u8, tag: &str) -> Strangers {
+pub(crate) fn strangers(seed: u8, tag: &str) -> Strangers {
     let (wallet, chain) = setup([seed; 32]);
     let p = managers(
         [seed; 32],

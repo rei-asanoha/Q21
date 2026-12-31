@@ -28,6 +28,29 @@ const DEPTH: u16 = 2;
 const RATE: u64 = 10;
 const FUND_FEE: u64 = 50_000;
 
+/// Whether the tests of this file are about sealed channels: they are run a
+/// second time so, by `tests/channel_net_sealed.rs`, which takes this file as a module.
+fn sealed() -> bool {
+    module_path!().contains("::again")
+}
+
+/// A manager that opens and accepts the kind of channel under test, when its
+/// peer does too.
+#[allow(clippy::too_many_arguments)]
+fn new_manager(
+    network: Network,
+    rate: u64,
+    seed: [u8; 32],
+    dir: std::path::PathBuf,
+    delay: u16,
+    depth: u16,
+    hooks: Hooks,
+) -> ChannelManager {
+    let m = ChannelManager::new(network, rate, seed, dir, delay, depth, hooks);
+    m.set_offers_seals(sealed());
+    m
+}
+
 /// Transactions a manager hook wants on chain, mined by the next `sync_mine`.
 type Pending = Arc<Mutex<Vec<Transaction>>>;
 
@@ -186,7 +209,7 @@ fn setup_in(
     let b = Node::new(NET, Chain::new(NET, genesis_block(NET)));
     let pending: Pending = Arc::new(Mutex::new(Vec::new()));
 
-    let fmgr = Arc::new(ChannelManager::new(
+    let fmgr = Arc::new(new_manager(
         NET,
         RATE,
         funder_seed,
@@ -195,7 +218,7 @@ fn setup_in(
         DEPTH,
         hooks(fwallet.clone(), a.clone(), pending.clone(), true),
     ));
-    let amgr = Arc::new(ChannelManager::new(
+    let amgr = Arc::new(new_manager(
         NET,
         RATE,
         acceptor_seed,
@@ -386,7 +409,7 @@ impl Net {
     /// acceptor's stable address. The handshake re-binds the reloaded channel to
     /// the new connection and sends reestablish. Returns the new connection id.
     fn restart_funder(&mut self) -> u64 {
-        let fmgr2 = Arc::new(ChannelManager::new(
+        let fmgr2 = Arc::new(new_manager(
             NET,
             RATE,
             self.fseed,
@@ -1177,7 +1200,7 @@ fn an_offline_victim_node_punishes_on_restart() {
         .expect("the victim's own to_remote");
 
     // The victim's process stops: its blocks arrive, nobody watches them.
-    net.amgr = Arc::new(ChannelManager::new(
+    net.amgr = Arc::new(new_manager(
         NET,
         RATE,
         [0u8; 32],
@@ -1201,7 +1224,7 @@ fn an_offline_victim_node_punishes_on_restart() {
 
     // Restart: the reloaded manager is installed and the node rescans.
     let b_before = net.b_balance();
-    let victim = Arc::new(ChannelManager::new(
+    let victim = Arc::new(new_manager(
         NET,
         RATE,
         net.aseed,
@@ -1220,6 +1243,10 @@ fn an_offline_victim_node_punishes_on_restart() {
     net.b.rescan_channels();
     assert!(net.pending_len() >= 1, "no penalty after the rescan");
     net.mine();
+    if sealed() {
+        // It pays the victim's channel key, and one block more the wallet.
+        net.mine();
+    }
     assert!(
         net.height() < cheat_h + u64::from(DELAY),
         "before the delay"
@@ -1645,7 +1672,7 @@ fn a_held_up_maintenance_round_never_unlinks_the_next_session() {
                 Wallet::from_seed_scheme(seed, NET, SchemeId::MlDsa87).unwrap(),
             ));
             let c = Node::new(NET, Chain::new(NET, genesis_block(NET)));
-            let cmgr = Arc::new(ChannelManager::new(
+            let cmgr = Arc::new(new_manager(
                 NET,
                 RATE,
                 seed,
@@ -1815,7 +1842,7 @@ fn a_record_cut_short_by_a_full_disk_never_costs_the_channel() {
     let (to_local, own) = (value(true), value(false));
 
     // The victim's process stops; the peer broadcasts its revoked state 1.
-    net.amgr = Arc::new(ChannelManager::new(
+    net.amgr = Arc::new(new_manager(
         NET,
         RATE,
         [0u8; 32],
@@ -1837,7 +1864,7 @@ fn a_record_cut_short_by_a_full_disk_never_costs_the_channel() {
 
     // The victim starts again on its channel folder.
     let b_before = net.b_balance();
-    let victim = Arc::new(ChannelManager::new(
+    let victim = Arc::new(new_manager(
         NET,
         RATE,
         net.aseed,
