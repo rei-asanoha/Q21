@@ -5103,6 +5103,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // accepted on a wallet-less node.
     let mut rpc_public: Option<String> = None;
     let mut rpc_wallet = false;
+    #[cfg(feature = "mldsa")]
     let mut accept_anyone = false;
     let mut threads: usize = 0;
     let mut target_peers: usize = 8;
@@ -5185,9 +5186,18 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                 rpc_token = Some(read_rpc_token(Path::new(&args[i + 1]))?);
                 i += 2;
             }
+            #[cfg(feature = "mldsa")]
             "--accept-channels-from-anyone" => {
                 accept_anyone = true;
                 i += 1;
+            }
+            #[cfg(not(feature = "mldsa"))]
+            "--accept-channels-from-anyone" => {
+                return Err(
+                    "--accept-channels-from-anyone: this program was built without private \
+                     channels, so nobody can open one to it"
+                        .to_string(),
+                )
             }
             "--rpc-wallet" => {
                 rpc_wallet = true;
@@ -9183,6 +9193,20 @@ mod tests {
         std::fs::remove_file(&cache).unwrap();
         assert_eq!(read_wallet(&d).unwrap().known_hashes(), w.known_hashes());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A program built without private channels says so of their option,
+    /// before it starts anything.
+    #[test]
+    #[cfg(not(feature = "mldsa"))]
+    fn the_option_of_the_channels_is_refused_without_them() {
+        let d = std::env::temp_dir().join(format!("q21_test_no_channels_{}", std::process::id()));
+        let refused = cmd_node(&d, &["--accept-channels-from-anyone".to_string()]).unwrap_err();
+        assert!(
+            refused.contains("built without private channels"),
+            "{refused}"
+        );
+        assert!(!d.exists());
     }
 
     /// The check of the backup code is remembered in the wallet file: it is
