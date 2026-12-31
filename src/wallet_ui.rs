@@ -12121,6 +12121,9 @@ async function pollVerifications(){
     const [list, asks] = await Promise.all([call("verifications", '{"lang":' + JSON.stringify(lang) + '}'), call("channelasks")]);
     paintVerifications(Array.isArray(list) ? list : [], Array.isArray(asks) ? asks : []);
   }catch(e){
+    // Busy for a moment: what is shown stays, and it is asked again at the
+    // next round. A request waits a minute and a half, not longer.
+    if (instNoAnswer(e) && !pageEnded) return;
     verifyPausedUntil = Date.now() + 60000;
     paintVerifications([], []);
   }finally{
@@ -18320,6 +18323,18 @@ async function add(attr, value){
   await tap("ask-refuse");
   check(JSON.stringify(sent("channelrefuse")) === '[["channelrefuse","{\\"connection\\":7}"]]' && box.hidden, JSON.stringify(calls));
   check(sent("contactconfirm").length === 0 && sent("contactverify").length === 0, "more than a refusal");
+  // A node busy for a moment: the request stays, and is asked about again at
+  // the next round. One that cannot verify is left alone for a minute.
+  asks = [stranger]; list = [words]; verifyHidden.clear();
+  await again();
+  const well = answers.channelasks;
+  answers.channelasks = () => { throw new Error("the wallet does not answer"); };
+  await again();
+  check(!box.hidden && read().includes("moon") && verifyPausedUntil === 0, "a request hidden by one answer missed");
+  answers.channelasks = () => { throw new Error("no channels on this network"); };
+  await again();
+  check(box.hidden && verifyPausedUntil > Date.now() + 50000, "asked again at every round");
+  answers.channelasks = well; verifyPausedUntil = 0;
   // Its words go with it, though the node still has them.
   asks = [stranger]; list = [words]; verifyHidden.clear();
   await again();
