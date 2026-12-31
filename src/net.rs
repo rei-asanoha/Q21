@@ -1556,13 +1556,21 @@ pub fn reads_forfeits(network: Network, version: u32) -> bool {
     !crate::forfeit::has_transition(network) || version >= crate::wire::FORFEIT_VERSION
 }
 
+/// Is `next`, the height of our next block, below the height `activation` of
+/// a rule and no more than [`crate::consensus::POLICY_ACTIVATION_NOTICE`]
+/// blocks from it? `u64::MAX` is no height at all.
+fn a_little_before(next: u64, activation: u64) -> bool {
+    activation != u64::MAX
+        && next < activation
+        && next.saturating_add(crate::consensus::POLICY_ACTIVATION_NOTICE) >= activation
+}
+
 /// Is this refusal due to a `Forfeit` our next block cannot read yet, on a
-/// network that has a height for the rule? A peer ahead of us relays those:
-/// the height, not the peer, makes them invalid. Where no height is set, the
-/// tag is what any unknown node is.
+/// network where it soon will? A peer ahead of us relays those: the height,
+/// not the peer, makes them invalid. Where no height is set, or long before
+/// it, the tag is what any unknown node is, and costs its sender the same.
 fn forfeit_too_soon(network: Network, height: u64, e: &crate::mempool::MempoolError) -> bool {
-    crate::forfeit::may_appear_on(network)
-        && !crate::forfeit::is_active(network, height + 1)
+    a_little_before(height + 1, crate::forfeit::activation_height(network))
         && matches!(
             e,
             crate::mempool::MempoolError::Validation(crate::validate::ValidationError::Policy(p))
@@ -11492,6 +11500,25 @@ mod tests_hardening {
             &b.shared.lock().unwrap(),
             &poor.txid()
         ));
+    }
+
+    /// A peer ahead of us is excused of an early `Forfeit` for two days before
+    /// the height, not before: from the release on it would cost its sender
+    /// nothing, and neither is it remembered.
+    #[test]
+    fn an_early_forfeit_is_excused_for_the_last_two_days_only() {
+        let notice = crate::consensus::POLICY_ACTIVATION_NOTICE;
+        for h in [10_000, 20_000] {
+            assert!(!a_little_before(h - notice - 1, h));
+            assert!(a_little_before(h - notice, h));
+            assert!(a_little_before(h - 1, h));
+            assert!(!a_little_before(h, h), "the rule is there");
+            assert!(!a_little_before(h + 1, h));
+        }
+        assert!(a_little_before(1, 10), "a height closer than the notice");
+        for next in [0, 1, 20_000, u64::MAX - 1, u64::MAX] {
+            assert!(!a_little_before(next, u64::MAX), "no height at all");
+        }
     }
 
     /// A transaction no longer in the pool is still judged by what it shows:
