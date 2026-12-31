@@ -67,6 +67,74 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.10 to 0.6.11
+
+0.6.11 schedules one new rule of the chain on the testnet. From **block
+20,000**, an output can be spent in one more way: by showing a secret, without
+any signature, to pay one person chosen in advance. It prepares private
+channels that anyone can protect while their holder is away; nothing uses it
+yet, and **private channels do not change** in this release.
+
+It is a looser rule (a hard fork). **Every node must run 0.6.11 before block
+20,000**: an older one stops following the chain at the first block that
+spends an output under the new rule. Nothing else is asked of anyone, and
+until that block a 0.6.10 node and a 0.6.11 node agree on everything.
+
+The rest of the testnet schedule is unchanged: payment channels open since
+block 4,980, names since block 5,200, block timestamps strictly after their
+parent's from block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.10 | 0.6.11 |
+|---|---|---|
+| Spending an output of a condition (NETWORK.md, "A penalty that needs no signature") | By a signature, always | From block 20,000, also by a secret alone, if the condition says so: the whole output, less a bounded fee, goes to the one person it names |
+| Protocol | 6 | 7: a spend under the new rule is offered to protocol 7 peers only. A 0.6.10 peer keeps its link and everything else |
+| `getinfo` | — | `forfeit_rule`: the activation height, whether the next block is under the rule, how many blocks remain, and how many of the peers connected now do not know it |
+| The log of a node | — | From block 18,560, two days before, one line names the connected peers that must still upgrade |
+| The wallet page | — | Nothing changes |
+
+## Who should upgrade, and when
+
+**Everyone, before block 20,000**: wallets, miners, entry points, explorers.
+Miners first: blocks mined by an older version after that height may undo, for
+a while, the ones that use the rule.
+
+A node left on 0.6.10 loses nothing, but it is told nothing either:
+
+- it stops at the last block before the first one that uses the rule, and its
+  wallet may go on saying "Up to date with the known peers";
+- if it mines, it goes on alone, on blocks that nobody else has: what it earns
+  there is lost, and a payment that only its own blocks confirm is not one;
+- upgraded over the same folder, it joins the others again by itself, with its
+  coins, its channels, and the payments it had sent, which wait for a block
+  again. Not so if it mined more than 720 blocks alone, about a day of the
+  whole network: then see NETWORK.md, "If the network splits for more than a
+  day". `wallet.dat` and the `channels` folder are kept in every case.
+
+## How to check a node
+
+```bash
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getinfo","params":{}}' \
+  http://127.0.0.1:21080/rpc | grep -o '"forfeit_rule":{[^}]*}'
+```
+
+A 0.6.11 node answers with `"activation_height":20000`; a 0.6.10 node prints
+nothing.
+
+## The data folder
+
+Nothing changes in it: no conversion, and 0.6.10 opens it again as it was, as
+long as block 20,000 is ahead.
+
+## The servers
+
+Same steps as for 0.6.10, before block 20,000. Nothing changes in the
+services, their ceilings or Caddy.
+
+---
+
 # Upgrading from 0.6.9 to 0.6.10
 
 0.6.10 changes no rule of the chain and no peer-to-peer or channel message: a
