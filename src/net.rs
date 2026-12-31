@@ -1566,11 +1566,34 @@ fn a_little_before(next: u64, activation: u64) -> bool {
 }
 
 /// Is this refusal due to a `Forfeit` our next block cannot read yet, on a
-/// network where it soon will? A peer ahead of us relays those: the height,
-/// not the peer, makes them invalid. Where no height is set, or long before
-/// it, the tag is what any unknown node is, and costs its sender the same.
-fn forfeit_too_soon(network: Network, height: u64, e: &crate::mempool::MempoolError) -> bool {
-    a_little_before(height + 1, crate::forfeit::activation_height(network))
+/// network with a height for it? A peer ahead of us relays those: the height,
+/// not the peer, makes them invalid.
+///
+/// As for a policy output ([`policy_output_is_malformed`]), it depends on
+/// whether we asked for the transaction:
+///
+/// - asked for, it is excused however far below the height we are: every new
+///   node syncs from its first block, for as long as the network lives, and
+///   asks for what its peers announce meanwhile. An honest node sends only
+///   what it was asked for;
+/// - pushed unasked, it is excused in the last two days only
+///   ([`a_little_before`]): before, no peer could honestly hold it.
+///
+/// Where no height is set, the tag is what any unknown node is, and costs its
+/// sender the same.
+fn forfeit_too_soon(
+    network: Network,
+    height: u64,
+    asked: bool,
+    e: &crate::mempool::MempoolError,
+) -> bool {
+    let (next, activation) = (height + 1, crate::forfeit::activation_height(network));
+    let excused = if asked {
+        activation != u64::MAX && next < activation
+    } else {
+        a_little_before(next, activation)
+    };
+    excused
         && matches!(
             e,
             crate::mempool::MempoolError::Validation(crate::validate::ValidationError::Policy(p))
@@ -7185,9 +7208,10 @@ impl Node {
                     // this peer next. An answer is served once: sent again, it
                     // is unsolicited. Recognizing it costs one hash, and only
                     // while a request is outstanding.
+                    let mut asked = false;
                     if !allowed {
                         let now = Instant::now();
-                        let solicited = g
+                        asked = g
                             .peers
                             .get_mut(&id)
                             .map(|p| {
@@ -7200,7 +7224,7 @@ impl Node {
                                 asked
                             })
                             .unwrap_or(false);
-                        if solicited {
+                        if asked {
                             self.stats
                                 .solicited_over_budget
                                 .fetch_add(1, Ordering::Relaxed);
@@ -7234,6 +7258,7 @@ impl Node {
                         let txid = t.txid();
                         if let Some(p) = g.peers.get_mut(&id) {
                             if p.requested_txs.remove(&txid).is_some() {
+                                asked = true;
                                 // It answered something we asked for: it is
                                 // not a withholder, however slow a block body
                                 // of its may be. See `Peer::last_delivered`.
@@ -7376,7 +7401,7 @@ impl Node {
                                 // lock, an incorrect form or a value not conserved
                                 // can only come from a peer that fabricated it.
                                 if Self::tx_invalid_in_itself(&e)
-                                    && !forfeit_too_soon(network, height, &e)
+                                    && !forfeit_too_soon(network, height, asked, &e)
                                 {
                                     if let Some(p) = g.peers.get_mut(&id) {
                                         p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BAD_TX);
@@ -11511,11 +11536,12 @@ mod tests_hardening {
         ));
     }
 
-    /// A peer ahead of us is excused of an early `Forfeit` for two days before
+    /// Pushed at us unasked, an early `Forfeit` is excused for two days before
     /// the height, not before: from the release on it would cost its sender
-    /// nothing, and neither is it remembered.
+    /// nothing, and neither is it remembered. What we asked for is excused at
+    /// any distance: `tests/forfeit_far_below.rs`.
     #[test]
-    fn an_early_forfeit_is_excused_for_the_last_two_days_only() {
+    fn an_early_forfeit_pushed_at_us_is_excused_for_the_last_two_days_only() {
         let notice = crate::consensus::POLICY_ACTIVATION_NOTICE;
         for h in [10_000, 20_000] {
             assert!(!a_little_before(h - notice - 1, h));
@@ -11607,7 +11633,9 @@ mod tests_hardening {
         let unread = M::Validation(V::Policy(P::UnknownNode(7)));
         assert!(Node::tx_invalid_in_itself(&unread));
         for net in [Network::Mainnet, Network::Testnet, Network::Regtest] {
-            assert!(!forfeit_too_soon(net, 8_000, &unread), "{net:?}");
+            for asked in [false, true] {
+                assert!(!forfeit_too_soon(net, 8_000, asked, &unread), "{net:?}");
+            }
             for version in [MIN_PROTOCOL_VERSION, 5, PROTOCOL_VERSION, 99] {
                 assert!(reads_forfeits(net, version), "{net:?} {version}");
             }
