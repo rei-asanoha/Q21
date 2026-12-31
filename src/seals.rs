@@ -8,7 +8,7 @@
 //!
 //! This module holds the seal itself, what a node checks before it believes
 //! one, and what it keeps of it. It opens no connection and sends nothing.
-//! The seals kept are in [`table`].
+//! The seals kept are in [`table`], and their file in [`log`].
 //!
 //! # A seal
 //!
@@ -45,6 +45,7 @@ use crate::sig::SchemeId;
 use crate::tx::OutPoint;
 use crate::utxo::{UtxoEntry, UtxoSet};
 
+pub mod log;
 pub mod table;
 
 /// The size of the funding condition of a sealed channel. All have the same.
@@ -205,6 +206,10 @@ pub struct Entry {
     latest: [Option<(u32, [u8; 32])>; 2],
 }
 
+/// The size of an entry in the file: 238 bytes with the output it is of, and
+/// the value.
+const ENTRY_LEN: usize = 2 * 32 + 2 * 32 + 2 + 8 + 2 * (4 + 32);
+
 impl Entry {
     /// Reads the condition of a sealed channel, of an output of `value`
     /// units: exactly
@@ -288,6 +293,44 @@ impl Entry {
     pub fn seal(&self, funding: OutPoint, side: Side, whole: bool) -> Option<Seal> {
         let (k, x) = self.latest(side)?;
         Seal::new(funding, side, k, x, whole.then(|| self.condition())).ok()
+    }
+
+    fn write(&self, w: &mut Writer) {
+        for h in self.keys.iter().chain(&self.starts) {
+            w.bytes(h.as_bytes());
+        }
+        w.bytes(&self.delay.to_le_bytes()).u64(self.value);
+        for latest in &self.latest {
+            let (k, x) = latest.unwrap_or_default();
+            w.u32(k).bytes(&x);
+        }
+    }
+
+    /// Reads back what [`Entry::write`] wrote. The secrets are not hashed
+    /// again: whoever calls has a checksum over them.
+    fn read(r: &mut Reader<'_>) -> Result<Entry, ReadError> {
+        let mut hashes = || Ok([Hash256(r.array32()?), Hash256(r.array32()?)]);
+        let (keys, starts) = (hashes()?, hashes()?);
+        let delay = u16::from_le_bytes([r.u8()?, r.u8()?]);
+        let value = r.u64()?;
+        let mut latest = [None; 2];
+        for of_side in &mut latest {
+            let (k, x) = (r.u32()?, r.array32()?);
+            if u64::from(k) > LAST {
+                return Err(ReadError::InvalidValue);
+            }
+            *of_side = (k > 0).then_some((k, x));
+        }
+        if delay == 0 {
+            return Err(ReadError::InvalidValue);
+        }
+        Ok(Entry {
+            keys,
+            starts,
+            delay,
+            value,
+            latest,
+        })
     }
 }
 
@@ -1031,6 +1074,71 @@ mod tests {
             free(&read, &NOTHING, &funded()).0,
             Verdict::Accepted(e.clone())
         );
+    }
+
+    /// The whole way: a node hears of a channel, keeps it, writes it down,
+    /// starts again, tells another one, and both check what comes next from
+    /// the secret they hold.
+    #[test]
+    fn a_seal_goes_from_node_to_node() {
+        use super::log::{Log, FILE};
+        use super::table::{Table, LIMIT};
+        use std::sync::Mutex;
+        use std::time::Instant;
+        let hear = |t: &mut Table, bytes: &[u8]| {
+            let seal = Seal::decode(bytes).unwrap();
+            let chain = funded();
+            let (verdict, cost) = free(&seal, &t.held(&seal.funding()), &chain);
+            let Verdict::Accepted(entry) = verdict else {
+                panic!("{verdict:?}");
+            };
+            assert!(t.keep(seal.funding(), entry, &chain));
+            cost.steps
+        };
+        let dir = std::env::temp_dir().join(format!("q21-seals-way-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut log, mut first) = Log::open(&dir.join(FILE), LIMIT);
+        assert_eq!(hear(&mut first, &whole(Side::Funder, 300).encode()), 300);
+        assert_eq!(hear(&mut first, &short(Side::Acceptor, 20).encode()), 20);
+        assert_eq!(hear(&mut first, &short(Side::Funder, 302).encode()), 2);
+        log.tend(&Mutex::new(first), Instant::now());
+
+        let (_, mut again) = Log::open(&dir.join(FILE), LIMIT);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(again.get(&FUNDING), Some(&*entry(302, 20)));
+        let mut other = Table::default();
+        for side in Side::BOTH {
+            let known = other.get(&FUNDING).is_some();
+            let told = again.get(&FUNDING).unwrap().seal(FUNDING, side, !known);
+            hear(&mut other, &told.unwrap().encode());
+        }
+        assert_eq!(other.get(&FUNDING), again.get(&FUNDING));
+        for t in [&mut again, &mut other] {
+            assert_eq!(hear(t, &short(Side::Acceptor, 23).encode()), 3);
+        }
+    }
+
+    /// An entry written and read back is the same, in the size announced.
+    #[test]
+    fn an_entry_reads_back() {
+        for e in [entry(0, 0), entry(4, 0), entry(0, 9), entry(1, LAST as u32)] {
+            let mut w = Writer::new();
+            e.write(&mut w);
+            let bytes = w.finish();
+            assert_eq!(bytes.len(), ENTRY_LEN);
+            assert_eq!(36 + ENTRY_LEN, 238 + 8, "238 bytes, and the value");
+            let read = |bytes: &[u8]| Entry::read(&mut Reader::new(bytes));
+            assert_eq!(read(&bytes).as_ref(), Ok(&*e));
+            let changed = |at: usize, with: &[u8]| {
+                let mut b = bytes.clone();
+                b[at..][..with.len()].copy_from_slice(with);
+                read(&b)
+            };
+            let past = (LAST as u32 + 1).to_le_bytes();
+            assert_eq!(changed(128, &[0, 0]), Err(ReadError::InvalidValue));
+            assert_eq!(changed(138, &past), Err(ReadError::InvalidValue));
+            assert_eq!(changed(174, &past), Err(ReadError::InvalidValue));
+        }
     }
 
     // ── Random seals ──

@@ -468,7 +468,7 @@ impl OwnSends {
 
     /// A file not read whole is renamed, not lost, before another takes its
     /// place. Answers its new name, to be said by [`Self::say_kept`].
-    fn give_way(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    pub(crate) fn give_way(path: &Path) -> std::io::Result<Option<PathBuf>> {
         if !path.exists() {
             return Ok(None);
         }
@@ -493,7 +493,7 @@ impl OwnSends {
         Ok(Some(to))
     }
 
-    fn say_kept(path: &Path, kept: Option<PathBuf>) {
+    pub(crate) fn say_kept(path: &Path, kept: Option<PathBuf>) {
         if let Some(to) = kept {
             eprintln!(
                 "warning: {} could not be read whole; it is kept as {}",

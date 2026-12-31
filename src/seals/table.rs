@@ -26,12 +26,14 @@
 //! [`Table::disconnect`]), and once, at a start, the state of the chain
 //! ([`Table::settle`]), which repairs whatever was missed.
 
-use super::{standing, Entry, Held, Outputs, Side};
+use super::log::Record;
+use super::{standing, Entry, Held, Outputs, Seal, Side};
 use crate::block::Block;
 use crate::channel::MAX_DELAY;
 use crate::consensus::MAX_REORG_DEPTH;
 use crate::tx::OutPoint;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 /// The most entries a node keeps.
 pub const LIMIT: usize = 1_000_000;
@@ -53,6 +55,34 @@ impl Kept {
     }
 }
 
+/// The most changes held for the file: a few minutes of a busy network. A
+/// file that far behind is written again whole.
+const MOST_CHANGES: usize = 50_000;
+
+/// What the file does not say yet.
+#[derive(Default)]
+pub(super) struct Changes {
+    records: Vec<Record>,
+    /// There were too many: `records` is not all.
+    lost: bool,
+    /// The table is being read from the file.
+    reading: bool,
+}
+
+impl Changes {
+    fn add(&mut self, record: impl FnOnce() -> Record) {
+        if self.lost || self.reading {
+            return;
+        }
+        if self.records.len() >= MOST_CHANGES {
+            self.records = Vec::new();
+            self.lost = true;
+            return;
+        }
+        self.records.push(record());
+    }
+}
+
 /// The entries, by funding output.
 pub struct Table {
     kept: BTreeMap<OutPoint, Box<Kept>>,
@@ -61,6 +91,7 @@ pub struct Table {
     /// Those whose output is gone, by the height at which they leave.
     leaving: BTreeSet<(u64, OutPoint)>,
     limit: usize,
+    changes: Changes,
 }
 
 impl Default for Table {
@@ -77,7 +108,62 @@ impl Table {
             by_value: BTreeSet::new(),
             leaving: BTreeSet::new(),
             limit,
+            changes: Changes::default(),
         }
+    }
+
+    /// A table that says again what `records` say, whatever it held before
+    /// each: a record that tells of an entry no more there, or of a state
+    /// before the one held, changes nothing.
+    pub(super) fn read(limit: usize, records: impl Iterator<Item = Record>) -> Table {
+        let mut table = Table::new(limit);
+        table.changes.reading = true;
+        for record in records {
+            match record {
+                Record::Entry(o, entry) => {
+                    table.remove(&o);
+                    table.insert(o, *entry);
+                }
+                Record::Later(seal) => {
+                    table.learn(&seal);
+                }
+                Record::Gone(o, since) => table.mark(&o, Some(since)),
+                Record::Back(o) => table.mark(&o, None),
+                Record::Left(o) => table.remove(&o),
+            }
+        }
+        // Only now: a file written while the table was full and changing can
+        // say one entry before it says which one had to go for it.
+        while table.kept.len() > limit {
+            let Some((_, least)) = table.by_value.pop_first() else {
+                break;
+            };
+            table.remove(&least);
+        }
+        table.changes.reading = false;
+        table
+    }
+
+    /// The changes since the last call, and whether that is all of them.
+    pub(super) fn changes(&mut self) -> (Vec<Record>, bool) {
+        let all = std::mem::take(&mut self.changes);
+        (all.records, !all.lost)
+    }
+
+    /// The next `most` entries after `after`, as the file tells them.
+    pub(super) fn page(&self, after: Option<OutPoint>, most: usize) -> Vec<Record> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let mut out = Vec::new();
+        for (o, kept) in self.kept.range((from, Bound::Unbounded)).take(most) {
+            out.push(Record::Entry(*o, Box::new(kept.entry.clone())));
+            out.extend(kept.gone.map(|since| Record::Gone(*o, since)));
+        }
+        out
+    }
+
+    /// The size of the whole table in the file.
+    pub(super) fn size(&self) -> u64 {
+        super::log::size(self.kept.len(), self.leaving.len())
     }
 
     pub fn len(&self) -> usize {
@@ -123,27 +209,41 @@ impl Table {
     /// may have been spent: `chain` is asked again, and must be the chain as
     /// of the last block told to the table, or a later one.
     pub fn keep(&mut self, funding: OutPoint, entry: Box<Entry>, chain: &impl Outputs) -> bool {
-        if let Some(kept) = self.kept.get_mut(&funding) {
+        if self.kept.contains_key(&funding) {
+            let seals = Side::BOTH.map(|side| entry.seal(funding, side, false));
             let mut later = false;
-            for side in Side::BOTH {
-                if entry.number(side) > kept.entry.number(side) {
-                    kept.entry.latest[side.at()] = entry.latest(side);
-                    later = true;
-                }
+            for seal in seals.iter().flatten() {
+                later |= self.learn(seal);
             }
             return later;
         }
         standing(chain, &funding).is_ok() && self.insert(funding, *entry)
     }
 
+    /// A state given up in a channel that has an entry. Tells whether it is
+    /// later than the one held.
+    fn learn(&mut self, seal: &Seal) -> bool {
+        let Some(kept) = self.kept.get_mut(&seal.funding) else {
+            return false;
+        };
+        if seal.k <= kept.entry.number(seal.side) {
+            return false;
+        }
+        kept.entry.latest[seal.side.at()] = Some((seal.k, seal.x));
+        self.changes.add(|| Record::Later(seal.clone()));
+        true
+    }
+
     /// Adds an entry of an output that has none, if there is room for it.
     fn insert(&mut self, funding: OutPoint, entry: Entry) -> bool {
-        if self.kept.len() >= self.limit {
+        if self.kept.len() >= self.limit && !self.changes.reading {
             match self.by_value.first() {
                 Some(&(least, out)) if least < entry.value => self.remove(&out),
                 _ => return false,
             }
         }
+        self.changes
+            .add(|| Record::Entry(funding, Box::new(entry.clone())));
         self.by_value.insert((entry.value, funding));
         self.kept
             .insert(funding, Box::new(Kept { entry, gone: None }));
@@ -151,10 +251,14 @@ impl Table {
     }
 
     fn remove(&mut self, funding: &OutPoint) {
-        self.mark(funding, None);
-        if let Some(kept) = self.kept.remove(funding) {
-            self.by_value.remove(&(kept.entry.value, *funding));
+        let Some(kept) = self.kept.remove(funding) else {
+            return;
+        };
+        self.by_value.remove(&(kept.entry.value, *funding));
+        if let Some(since) = kept.gone {
+            self.leaving.remove(&(kept.leaves(since), *funding));
         }
+        self.changes.add(|| Record::Left(*funding));
     }
 
     /// The output of an entry, if there is one, is gone since that height;
@@ -163,6 +267,9 @@ impl Table {
         let Some(kept) = self.kept.get_mut(funding) else {
             return;
         };
+        if kept.gone == gone {
+            return;
+        }
         if let Some(before) = kept.gone {
             self.leaving.remove(&(kept.leaves(before), *funding));
         }
@@ -170,6 +277,10 @@ impl Table {
         if let Some(since) = gone {
             self.leaving.insert((kept.leaves(since), *funding));
         }
+        self.changes.add(|| match gone {
+            Some(since) => Record::Gone(*funding, since),
+            None => Record::Back(*funding),
+        });
     }
 
     /// A block enters the chain, at its end.
@@ -230,11 +341,10 @@ impl Table {
 
     /// Lets go of the entries whose time has come, the tip being at `tip`.
     fn leave(&mut self, tip: u64) {
-        while let Some((at, o)) = self.leaving.first().copied() {
-            if at > tip {
-                return;
+        while self.leaving.first().is_some_and(|(at, _)| *at <= tip) {
+            if let Some((_, o)) = self.leaving.pop_first() {
+                self.remove(&o);
             }
-            self.remove(&o);
         }
     }
 }
@@ -254,7 +364,7 @@ fn made(block: &Block) -> impl Iterator<Item = OutPoint> + '_ {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::Rng;
     use super::*;
     use crate::block::BlockHeader;
@@ -307,7 +417,7 @@ mod tests {
         }
     }
 
-    const THERE: All = All(true, 100);
+    pub const THERE: All = All(true, 100);
 
     fn coin() -> TxOut {
         TxOut {
@@ -317,7 +427,7 @@ mod tests {
         }
     }
 
-    fn spending(o: OutPoint) -> Transaction {
+    pub fn spending(o: OutPoint) -> Transaction {
         Transaction {
             version: 1,
             inputs: vec![TxIn {
@@ -359,6 +469,19 @@ mod tests {
             .filter_map(|(o, k)| Some((k.leaves(k.gone?), *o)))
             .collect();
         assert_eq!(leaving, t.leaving);
+    }
+
+    /// Everything a table holds.
+    pub fn state(t: &Table) -> Vec<(OutPoint, Entry, Option<u64>)> {
+        sound(t);
+        let all = t.kept.iter();
+        all.map(|(o, k)| (*o, k.entry.clone(), k.gone)).collect()
+    }
+
+    /// What the file does not say yet.
+    pub fn pending(t: &Table) -> Vec<Record> {
+        assert!(!t.changes.lost);
+        t.changes.records.clone()
     }
 
     fn outputs(t: &Table) -> Vec<OutPoint> {
@@ -449,6 +572,7 @@ mod tests {
             while t.get(&out(1)).is_some() {
                 sound(&t);
                 height += 1;
+                assert!(height < 10_000, "it never leaves");
                 t.connect(&block(height, Vec::new()));
             }
             assert_eq!(outputs(&t), [out(2)], "the other stays");
@@ -570,6 +694,54 @@ mod tests {
         assert_eq!(outputs(&t), [out(1), out(3), out(4), out(5)]);
         t.settle(&(&set, 1_000 + 720 + 1_440));
         assert_eq!(outputs(&t), [out(1), out(3)]);
+    }
+
+    /// What changes nothing is not told to the file.
+    #[test]
+    fn what_did_not_change_is_not_written() {
+        let mut t = Table::default();
+        t.keep(out(1), entry(9, 1, 0), &THERE);
+        let spend = block(1_000, vec![spending(out(1))]);
+        t.connect(&spend);
+        let gone = Record::Gone(out(1), 1_000);
+        assert_eq!(pending(&t)[1..], [gone]);
+        t.changes();
+        t.connect(&spend);
+        t.connect(&block(1_001, vec![spending(out(7))]));
+        t.disconnect(&block(1_001, vec![spending(out(7))]));
+        t.keep(out(1), entry(9, 1, 0), &THERE);
+        t.settle(&All(false, 1_001));
+        assert_eq!(pending(&t), []);
+    }
+
+    /// A file can say a thing twice, and stop anywhere: each record leaves
+    /// the table whole, and says again what is.
+    #[test]
+    fn a_record_read_twice_says_it_once() {
+        let first = Record::Entry(out(1), entry(9, 3, 1));
+        let gone = Record::Gone(out(1), 100);
+        let later = Record::Later(entry(9, 7, 0).seal(out(1), Side::Funder, false).unwrap());
+        let told = [
+            (first.clone(), (3, None)),
+            (gone.clone(), (3, Some(100))),
+            (first.clone(), (3, None)),
+            (later.clone(), (7, None)),
+            (later, (7, None)),
+            (gone.clone(), (7, Some(100))),
+            (gone, (7, Some(100))),
+            (Record::Back(out(1)), (7, None)),
+            (Record::Back(out(1)), (7, None)),
+            (first, (3, None)),
+        ];
+        for n in 1..=told.len() {
+            let t = Table::read(5, told[..n].iter().map(|(r, _)| r.clone()));
+            sound(&t);
+            let number = t.get(&out(1)).unwrap().number(Side::Funder);
+            assert_eq!((number, t.gone(&out(1))), told[n - 1].1, "{n}");
+        }
+        let left = [Record::Left(out(1)), Record::Left(out(1))];
+        let all = told.into_iter().map(|(r, _)| r).chain(left);
+        assert_eq!(state(&Table::read(5, all)), []);
     }
 
     /// A chain that grows and is rewritten at random, up to the deepest a
