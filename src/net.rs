@@ -1417,12 +1417,15 @@ fn shown_agent(agent: &str) -> String {
     }
 }
 
-/// The warning about `peers` (address, protocol version, user agent), which
-/// predate the policy activation at height `h`, our tip being at `tip`. One
-/// line: each user agent is what the peer chose to send, so it is escaped — a
-/// newline or a terminal escape in it reaches the log as text, never as a
-/// line of its own or a command to the terminal.
-pub fn activation_warning(h: u64, tip: u64, peers: &[(SocketAddr, u32, String)]) -> String {
+/// A peer as such a warning names it: address, protocol version, user agent.
+pub type OlderPeer = (SocketAddr, u32, String);
+
+/// The warning about `peers`, which predate the policy activation at height
+/// `h`, our tip being at `tip`. One line: each user agent is what the peer
+/// chose to send, so it is escaped — a newline or a terminal escape in it
+/// reaches the log as text, never as a line of its own or a command to the
+/// terminal.
+pub fn activation_warning(h: u64, tip: u64, peers: &[OlderPeer]) -> String {
     format!(
         "warning: {} peer(s) predate the activation of policy outputs {}, and stop \
          at the first block carrying one; their operators must upgrade them to 0.4.11 or \
@@ -1435,7 +1438,7 @@ pub fn activation_warning(h: u64, tip: u64, peers: &[(SocketAddr, u32, String)])
 
 /// The same about peers that predate the height of `Forfeit`
 /// ([`crate::forfeit`]).
-pub fn forfeit_warning(h: u64, tip: u64, peers: &[(SocketAddr, u32, String)]) -> String {
+pub fn forfeit_warning(h: u64, tip: u64, peers: &[OlderPeer]) -> String {
     format!(
         "warning: {} peer(s) do not know the penalty rule that holds {}, and stop \
          following the chain at the first block that spends an output under it; their \
@@ -1455,7 +1458,7 @@ fn when_activated(h: u64, tip: u64) -> String {
 }
 
 /// The first [`ACTIVATION_WARNING_NAMES`] of `peers`, and how many more.
-fn named_peers(peers: &[(SocketAddr, u32, String)]) -> String {
+fn named_peers(peers: &[OlderPeer]) -> String {
     let mut named: Vec<String> = peers
         .iter()
         .take(ACTIVATION_WARNING_NAMES)
@@ -5358,7 +5361,7 @@ impl Node {
         warned: &Mutex<Warned>,
         follows: fn(Network, u32) -> bool,
         activation_height: fn(Network) -> u64,
-        line: fn(u64, u64, &[(SocketAddr, u32, String)]) -> String,
+        line: fn(u64, u64, &[OlderPeer]) -> String,
     ) -> usize {
         let (network, tip, peers, older) = {
             let g = self.shared.lock().unwrap();
@@ -5397,7 +5400,7 @@ impl Node {
             return 0;
         }
         warned.at = Some(Instant::now());
-        let named: Vec<(SocketAddr, u32, String)> = fresh
+        let named: Vec<OlderPeer> = fresh
             .into_iter()
             .map(|(id, addr, version, agent)| {
                 warned.links.insert(id);
