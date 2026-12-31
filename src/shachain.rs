@@ -11,7 +11,14 @@
 //! The derivation is BOLT 3's (`generate_from_seed`), with the same 48-bit
 //! indices counting *down* from [`MAX_INDEX`], so its published vectors hold.
 //! State `n` uses index `MAX_INDEX - n`.
+//!
+//! In a sealed channel the secrets of a side are one chain, of which the
+//! latest says all the others ([`crate::seal`]). A [`Store`] holds either
+//! kind behind the same calls and the same indices: only its opening
+//! ([`Store::chained`]) tells them apart.
 
+use crate::hash::Hash256;
+use crate::seal::Revealed;
 use crate::sha256::sha256;
 
 /// The first index; the following states count down from it.
@@ -65,6 +72,14 @@ pub enum ShachainError {
 pub struct Store {
     known: Vec<Option<([u8; 32], u64)>>,
     next: Option<u64>,
+    /// The other side's chain in a sealed channel, instead of all the above.
+    chain: Option<Revealed>,
+}
+
+/// The number that the state of `index` has in a chain: state `n` is number
+/// `n + 1`, for no state is numbered 0 there.
+fn number(index: u64) -> u64 {
+    MAX_INDEX - index + 1
 }
 
 /// The revealed secrets are wiped when the store is dropped: they are what a
@@ -80,6 +95,16 @@ impl Store {
         Store {
             known: vec![None; MAX_ENTRIES],
             next: Some(MAX_INDEX),
+            chain: None,
+        }
+    }
+
+    /// The store of a sealed channel, for the chain that starts at `start`.
+    pub fn chained(start: Hash256) -> Store {
+        Store {
+            known: Vec::new(),
+            next: None,
+            chain: Some(Revealed::new(start)),
         }
     }
 
@@ -88,6 +113,20 @@ impl Store {
     pub fn insert(&mut self, secret: [u8; 32], index: u64) -> Result<(), ShachainError> {
         if index > MAX_INDEX {
             return Err(ShachainError::IndexOutOfRange(index));
+        }
+        if let Some(chain) = &mut self.chain {
+            let expected = MAX_INDEX.saturating_sub(chain.number());
+            if index != expected {
+                return Err(ShachainError::OutOfOrder {
+                    expected,
+                    received: index,
+                });
+            }
+            return if chain.take(number(index), secret) {
+                Ok(())
+            } else {
+                Err(ShachainError::Inconsistent { index })
+            };
         }
         if self.known.is_empty() {
             *self = Store::new();
@@ -112,6 +151,9 @@ impl Store {
 
     /// The secret of `index`, if it was revealed.
     pub fn get(&self, index: u64) -> Option<[u8; 32]> {
+        if let Some(chain) = &self.chain {
+            return (index <= MAX_INDEX).then(|| chain.get(number(index)))?;
+        }
         for (b, entry) in self.known.iter().enumerate() {
             if let Some((secret, at)) = entry {
                 // An entry derives the indices that share its bits from `b`
@@ -126,7 +168,7 @@ impl Store {
 
     /// Secrets currently held.
     pub fn len(&self) -> usize {
-        self.known.iter().flatten().count()
+        self.entries().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -148,7 +190,13 @@ impl Store {
     /// The entries held, `(secret, index)`, highest index first: everything
     /// needed to rebuild the store with [`Store::restore`], so a journal can
     /// keep these few entries instead of every secret ever revealed.
+    ///
+    /// A single one in a sealed channel, the latest; none before the first.
     pub fn entries(&self) -> Vec<([u8; 32], u64)> {
+        if let Some(chain) = &self.chain {
+            let index = MAX_INDEX.wrapping_sub(chain.number()).wrapping_add(1);
+            return self.get(index).map(|x| (x, index)).into_iter().collect();
+        }
         let mut v: Vec<([u8; 32], u64)> = self.known.iter().flatten().copied().collect();
         v.sort_by_key(|e| std::cmp::Reverse(e.1));
         v
@@ -186,6 +234,27 @@ impl Store {
             Some(l) => l.checked_sub(1),
             None => Some(MAX_INDEX),
         };
+        Ok(store)
+    }
+
+    /// The same for the store of a sealed channel: the one entry must belong
+    /// to the chain that starts at `start`.
+    pub fn restore_chained(
+        start: Hash256,
+        entries: &[([u8; 32], u64)],
+    ) -> Result<Store, ShachainError> {
+        let mut chain = Revealed::new(start);
+        match entries {
+            [] => {}
+            [(secret, index)] if *index <= MAX_INDEX => {
+                if !chain.take(number(*index), *secret) {
+                    return Err(ShachainError::Inconsistent { index: *index });
+                }
+            }
+            [first, ..] => return Err(ShachainError::IndexOutOfRange(first.1)),
+        }
+        let mut store = Store::chained(start);
+        store.chain = Some(chain);
         Ok(store)
     }
 }
@@ -320,5 +389,67 @@ mod tests {
         // The honest one still goes in.
         s.insert(derive(&seed, MAX_INDEX - 1), MAX_INDEX - 1)
             .unwrap();
+    }
+
+    /// The store of a sealed channel answers as the other does, for the same
+    /// indices: in order only, every secret so far, nothing after; and one
+    /// entry is enough to rebuild it.
+    #[test]
+    fn a_chained_store_keeps_one_secret_and_answers_the_same() {
+        let chain = crate::seal::Chain::new(&[3; 32]);
+        let of = |n: u64| chain.secret(n + 1);
+        let mut s = Store::chained(chain.start());
+        assert!(s.is_empty() && s.entries().is_empty());
+        assert_eq!(s.get(MAX_INDEX), None);
+        for n in 0..40u64 {
+            assert_eq!(
+                s.insert(of(n + 1), MAX_INDEX - n - 1),
+                Err(ShachainError::OutOfOrder {
+                    expected: MAX_INDEX - n,
+                    received: MAX_INDEX - n - 1
+                })
+            );
+            assert_eq!(
+                s.insert(of(n + 1), MAX_INDEX - n),
+                Err(ShachainError::Inconsistent {
+                    index: MAX_INDEX - n
+                })
+            );
+            s.insert(of(n), MAX_INDEX - n).unwrap();
+            assert_eq!((s.len(), s.bytes()), (1, 40));
+            for m in 0..=n {
+                assert_eq!(s.get(MAX_INDEX - m), Some(of(m)), "{m} after {n}");
+            }
+            assert_eq!(s.get(MAX_INDEX - n - 1), None);
+            assert_eq!(s.entries(), vec![(of(n), MAX_INDEX - n)]);
+            let back = Store::restore_chained(chain.start(), &s.entries()).unwrap();
+            assert_eq!(back.entries(), s.entries());
+            assert_eq!(back.get(MAX_INDEX), Some(of(0)));
+        }
+        assert_eq!(s.get(MAX_INDEX + 1), None);
+        let mut back = Store::restore_chained(chain.start(), &s.entries()).unwrap();
+        back.insert(of(40), MAX_INDEX - 40).unwrap();
+        assert!(Store::restore_chained(chain.start(), &[])
+            .unwrap()
+            .is_empty());
+    }
+
+    /// What the journal gives back is checked against the start.
+    #[test]
+    fn a_chained_store_is_not_rebuilt_from_anything() {
+        let chain = crate::seal::Chain::new(&[3; 32]);
+        let entry = (chain.secret(5), MAX_INDEX - 4);
+        assert!(Store::restore_chained(chain.start(), &[entry]).is_ok());
+        for bad in [
+            vec![(chain.secret(5), MAX_INDEX - 5)],
+            vec![(chain.secret(5), MAX_INDEX + 1)],
+            vec![entry, entry],
+        ] {
+            assert!(
+                Store::restore_chained(chain.start(), &bad).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(Store::restore_chained(Hash256([1; 32]), &[entry]).is_err());
     }
 }
