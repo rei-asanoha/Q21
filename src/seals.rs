@@ -8,7 +8,8 @@
 //!
 //! This module holds the seal itself, what a node checks before it believes
 //! one, and what it keeps of it. It opens no connection and sends nothing.
-//! The seals kept are in [`table`], and their file in [`log`].
+//! The seals kept are in [`table`], their file in [`log`], and those that came
+//! a block too early in [`waiting`].
 //!
 //! # A seal
 //!
@@ -47,6 +48,7 @@ use crate::utxo::{UtxoEntry, UtxoSet};
 
 pub mod log;
 pub mod table;
+pub mod waiting;
 
 /// The size of the funding condition of a sealed channel. All have the same.
 pub const CONDITION_LEN: usize = 211;
