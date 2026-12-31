@@ -119,7 +119,7 @@ pub(super) fn lock(x: &mut Machine, y: &mut Machine) {
 }
 
 #[test]
-fn a_splice_adds_to_the_same_channel_and_every_close_stays_valid() {
+pub(super) fn a_splice_adds_to_the_same_channel_and_every_close_stays_valid() {
     for adder_index in [FUNDER, ACCEPTOR] {
         let dir = tmpdir();
         let (mut f, mut a) = open_pair(&dir);
@@ -197,7 +197,7 @@ fn a_splice_adds_to_the_same_channel_and_every_close_stays_valid() {
 }
 
 #[test]
-fn a_cooperative_close_after_a_splice_spends_the_new_funding() {
+pub(super) fn a_cooperative_close_after_a_splice_spends_the_new_funding() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     let c = coin(7);
@@ -216,7 +216,7 @@ fn a_cooperative_close_after_a_splice_spends_the_new_funding() {
 }
 
 #[test]
-fn a_payment_crossing_a_splice_wins_and_the_splice_can_come_again() {
+pub(super) fn a_payment_crossing_a_splice_wins_and_the_splice_can_come_again() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]); // state 1
@@ -253,7 +253,7 @@ fn a_payment_crossing_a_splice_wins_and_the_splice_can_come_again() {
 }
 
 #[test]
-fn a_splice_busy_from_the_peer_drops_ours() {
+pub(super) fn a_splice_busy_from_the_peer_drops_ours() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     let c = coin(2);
@@ -270,7 +270,7 @@ fn a_splice_busy_from_the_peer_drops_ours() {
 }
 
 #[test]
-fn a_malformed_splice_is_refused_and_leaves_nothing() {
+pub(super) fn a_malformed_splice_is_refused_and_leaves_nothing() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     let c = coin(3);
@@ -367,7 +367,7 @@ fn a_malformed_splice_is_refused_and_leaves_nothing() {
 }
 
 #[test]
-fn no_update_and_no_old_secret_while_a_splice_waits_for_the_chain() {
+pub(super) fn no_update_and_no_old_secret_while_a_splice_waits_for_the_chain() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]); // state 1
@@ -407,7 +407,7 @@ fn no_update_and_no_old_secret_while_a_splice_waits_for_the_chain() {
 }
 
 #[test]
-fn a_revoked_old_state_broadcast_during_a_splice_is_punished() {
+pub(super) fn a_revoked_old_state_broadcast_during_a_splice_is_punished() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]); // state 1
@@ -477,7 +477,7 @@ fn deliver_all(f: &mut Machine, a: &mut Machine, to_f: Vec<Message>, to_a: Vec<M
 }
 
 #[test]
-fn a_funding_signature_ahead_of_the_commitment_is_kept() {
+pub(super) fn a_funding_signature_ahead_of_the_commitment_is_kept() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     let c = coin(9);
@@ -492,7 +492,7 @@ fn a_funding_signature_ahead_of_the_commitment_is_kept() {
 }
 
 #[test]
-fn a_crash_at_every_splice_write_point_reconnects_without_loss() {
+pub(super) fn a_crash_at_every_splice_write_point_reconnects_without_loss() {
     // Steps: 0 nothing; 1 Splice sent; 2 answer received by the adder
     // (Ack only); 3 Sig too; 4 both locked.
     for crash_adder in [true, false] {
@@ -564,7 +564,7 @@ fn a_crash_at_every_splice_write_point_reconnects_without_loss() {
 }
 
 #[test]
-fn a_splice_reopens_to_the_same_machine_at_every_record() {
+pub(super) fn a_splice_reopens_to_the_same_machine_at_every_record() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]);
@@ -606,7 +606,7 @@ fn a_splice_reopens_to_the_same_machine_at_every_record() {
 // --- Proof of an older copy -------------------------------------------------
 
 #[test]
-fn an_older_copy_is_proven_older_and_a_bare_claim_proves_nothing() {
+pub(super) fn an_older_copy_is_proven_older_and_a_bare_claim_proves_nothing() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]); // state 1
@@ -652,7 +652,7 @@ fn an_older_copy_is_proven_older_and_a_bare_claim_proves_nothing() {
 }
 
 #[test]
-fn every_prefix_of_a_splice_journal_reopens_and_never_reveals_the_old_state_early() {
+pub(super) fn every_prefix_of_a_splice_journal_reopens_and_never_reveals_the_old_state_early() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]); // state 1
@@ -743,7 +743,7 @@ fn reconnect(f: &mut Machine, a: &mut Machine) {
 }
 
 #[test]
-fn a_lost_splice_locked_comes_back_whichever_side_finished() {
+pub(super) fn a_lost_splice_locked_comes_back_whichever_side_finished() {
     for first in [FUNDER, ACCEPTOR] {
         let dir = tmpdir();
         let (mut f, mut a) = open_pair(&dir);
@@ -777,7 +777,7 @@ fn a_lost_splice_locked_comes_back_whichever_side_finished() {
 }
 
 #[test]
-fn a_close_crossing_a_splice_closes() {
+pub(super) fn a_close_crossing_a_splice_closes() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]);
@@ -795,7 +795,7 @@ fn a_close_crossing_a_splice_closes() {
 }
 
 #[test]
-fn after_its_secret_is_out_the_last_old_state_is_never_broadcast() {
+pub(super) fn after_its_secret_is_out_the_last_old_state_is_never_broadcast() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]);
@@ -823,7 +823,7 @@ fn after_its_secret_is_out_the_last_old_state_is_never_broadcast() {
 }
 
 #[test]
-fn two_splices_at_once_both_drop_and_can_come_again() {
+pub(super) fn two_splices_at_once_both_drop_and_can_come_again() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]);
@@ -839,7 +839,7 @@ fn two_splices_at_once_both_drop_and_can_come_again() {
 }
 
 #[test]
-fn a_forged_update_does_not_drop_our_splice() {
+pub(super) fn a_forged_update_does_not_drop_our_splice() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]);
@@ -859,7 +859,7 @@ fn a_forged_update_does_not_drop_our_splice() {
 }
 
 #[test]
-fn a_splice_dropped_never_shares_its_transaction_with_a_later_one() {
+pub(super) fn a_splice_dropped_never_shares_its_transaction_with_a_later_one() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]);
@@ -882,7 +882,7 @@ fn a_splice_dropped_never_shares_its_transaction_with_a_later_one() {
 }
 
 #[test]
-fn a_crash_between_locking_and_revealing_still_journals_the_reveal() {
+pub(super) fn a_crash_between_locking_and_revealing_still_journals_the_reveal() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]);
@@ -925,7 +925,7 @@ fn a_crash_between_locking_and_revealing_still_journals_the_reveal() {
 /// stays watched, a revoked state there is recognized — after a reopen of
 /// the journal too — and a second splice waits until it is forgotten.
 #[test]
-fn a_finished_splice_keeps_its_old_funding_watched_until_forgotten() {
+pub(super) fn a_finished_splice_keeps_its_old_funding_watched_until_forgotten() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]); // state 1
@@ -988,7 +988,7 @@ fn a_finished_splice_keeps_its_old_funding_watched_until_forgotten() {
 /// journal through a restart and a compaction: the archive reads it so even
 /// when its own record was lost in a crash.
 #[test]
-fn a_given_up_channel_stays_given_up_through_a_compaction() {
+pub(super) fn a_given_up_channel_stays_given_up_through_a_compaction() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -1010,7 +1010,7 @@ fn a_given_up_channel_stays_given_up_through_a_compaction() {
 /// and signature, replayed after the channel moved on, are refused once the
 /// copy knows it is older.
 #[test]
-fn an_older_copy_completes_no_pending_addition_of_its_own() {
+pub(super) fn an_older_copy_completes_no_pending_addition_of_its_own() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]); // state 1

@@ -67,7 +67,14 @@ pub enum Record {
         /// again (campaign 14, T3-1). `None` in journals written before it
         /// was: those keep the unsalted root they announced their points from.
         revocation_salt: Option<[u8; 32]>,
+        /// Of a sealed channel, the start of our own chain of secrets
+        /// ([`crate::seal`]): it derives from the salted root, by many hashes
+        /// a start of the node need not make again. `None`, a classic one.
+        seal: Option<Hash256>,
     },
+    /// Of a sealed channel, the start of the other side's chain. Written
+    /// before the points that come with it, and never followed by another.
+    Start { start: Hash256 },
     /// The funding outpoint is known (funding transaction built).
     Funded {
         funding_txid: Hash256,
@@ -197,6 +204,11 @@ const R_SPLICE_LOCKED: u8 = 27;
 /// [`Record::Opened`] with its revocation salt (and its key index, if any).
 /// A version that cannot read it refuses the journal and leaves it untouched.
 const R_OPENED_SALTED: u8 = 28;
+/// [`Record::Opened`] of a sealed channel: the same, salt compulsory, then the
+/// start of our chain. An earlier version cannot read it either, and leaves
+/// the journal of a sealed channel untouched, its channel not loaded.
+const R_OPENED_SEALED: u8 = 29;
+const R_START: u8 = 30;
 
 /// Most shachain entries a [`Record::Revocations`] may carry.
 const MAX_STORE_ENTRIES: usize = crate::shachain::MAX_ENTRIES;
@@ -217,8 +229,11 @@ impl Record {
                 payout,
                 key_index,
                 revocation_salt,
+                seal,
             } => {
-                let tag = if revocation_salt.is_some() {
+                let tag = if seal.is_some() {
+                    R_OPENED_SEALED
+                } else if revocation_salt.is_some() {
                     R_OPENED_SALTED
                 } else if key_index.is_some() {
                     R_OPENED_INDEXED
@@ -232,7 +247,9 @@ impl Record {
                     .bytes(&funding_depth.to_le_bytes());
                 w.var_bytes(our_pubkey).var_bytes(their_pubkey);
                 w.bytes(payout[0].as_bytes()).bytes(payout[1].as_bytes());
-                if let Some(salt) = revocation_salt {
+                // A sealed channel always has its salt: see `Machine::bootstrap`.
+                let salt = revocation_salt.or(seal.map(|_| [0; 32]));
+                if let Some(salt) = &salt {
                     match key_index {
                         Some(index) => {
                             w.u8(1).u32(*index);
@@ -245,6 +262,12 @@ impl Record {
                 } else if let Some(index) = key_index {
                     w.u32(*index);
                 }
+                if let Some(start) = seal {
+                    w.bytes(start.as_bytes());
+                }
+            }
+            Record::Start { start } => {
+                w.u8(R_START).bytes(start.as_bytes());
             }
             Record::Funded {
                 funding_txid,
@@ -362,7 +385,7 @@ impl Record {
         let mut r = Reader::new(data);
         let tag = r.u8()?;
         let rec = match tag {
-            R_OPENED | R_OPENED_INDEXED | R_OPENED_SALTED => {
+            R_OPENED | R_OPENED_INDEXED | R_OPENED_SALTED | R_OPENED_SEALED => {
                 let channel_id = Hash256(r.array32()?);
                 let our_index = r.u8()?;
                 let funding = [Hash256(r.array32()?), Hash256(r.array32()?)];
@@ -374,7 +397,7 @@ impl Record {
                 let payout = [Hash256(r.array32()?), Hash256(r.array32()?)];
                 let (key_index, revocation_salt) = match tag {
                     R_OPENED_INDEXED => (Some(r.u32()?), None),
-                    R_OPENED_SALTED => {
+                    R_OPENED_SALTED | R_OPENED_SEALED => {
                         let key_index = match r.u8()? {
                             0 => None,
                             1 => Some(r.u32()?),
@@ -383,6 +406,10 @@ impl Record {
                         (key_index, Some(r.array32()?))
                     }
                     _ => (None, None),
+                };
+                let seal = match tag {
+                    R_OPENED_SEALED => Some(Hash256(r.array32()?)),
+                    _ => None,
                 };
                 Record::Opened {
                     channel_id,
@@ -396,8 +423,12 @@ impl Record {
                     payout,
                     key_index,
                     revocation_salt,
+                    seal,
                 }
             }
+            R_START => Record::Start {
+                start: Hash256(r.array32()?),
+            },
             R_FUNDED => Record::Funded {
                 funding_txid: Hash256(r.array32()?),
                 funding_index: r.u32()?,
@@ -486,13 +517,15 @@ impl Record {
     }
 }
 
-/// Reconstructs the channel parameters from the opening record.
+/// Reconstructs the parameters of a classic channel from the opening record.
+/// That of a sealed one lacks the start of the other side.
 impl Record {
     pub fn params(&self) -> Option<ChannelParams> {
         if let Record::Opened {
             funding,
             capacity,
             delay,
+            seal: None,
             ..
         } = self
         {
@@ -1101,6 +1134,7 @@ mod tests {
             payout: [Hash256([6; 32]), Hash256([7; 32])],
             key_index,
             revocation_salt,
+            seal: None,
         };
         for (r, tag) in [
             (base(None, None), R_OPENED),

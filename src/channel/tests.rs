@@ -40,6 +40,90 @@ pub(super) fn akey() -> Box<dyn Signer> {
     Box::new(ChannelKey::from_seed(&[2u8; 32]))
 }
 
+/// The kind of the channels this thread opens (`sealed_tests.rs` runs the
+/// tests of this file a second time, on sealed channels).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Classic,
+    /// The salts are fixed: a chain of secrets is long to make, and the same
+    /// two serve every test.
+    Sealed,
+    /// Each channel has salts of its own, as outside the tests.
+    SealedAtRandom,
+}
+
+thread_local! {
+    static KIND: std::cell::Cell<Kind> = const { std::cell::Cell::new(Kind::Classic) };
+}
+
+/// Runs `test` on channels of `kind`.
+pub(super) fn on_channels(kind: Kind, test: fn()) {
+    KIND.with(|k| k.set(kind));
+    test();
+    KIND.with(|k| k.set(Kind::Classic));
+}
+
+fn fix_salt(salt: u8) {
+    if KIND.with(|k| k.get()) == Kind::Sealed {
+        super::machine::FIXED_SALT.with(|s| s.set(Some([salt; 32])));
+    }
+}
+
+/// [`Machine::new_funder`], for a channel of the kind under test.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn new_funder(
+    journal: PathBuf,
+    network: Network,
+    signer: Box<dyn Signer>,
+    their_pubkey: Vec<u8>,
+    capacity: u64,
+    delay: u16,
+    depth: u16,
+    rate: u64,
+    our_payout: Hash256,
+    their_payout: Hash256,
+) -> Result<(Machine, Message), ChannelError> {
+    fix_salt(0x51);
+    let open = match KIND.with(|k| k.get()) {
+        Kind::Classic => Machine::new_funder,
+        Kind::Sealed | Kind::SealedAtRandom => Machine::new_sealed_funder,
+    };
+    open(
+        journal,
+        network,
+        signer,
+        their_pubkey,
+        capacity,
+        delay,
+        depth,
+        rate,
+        our_payout,
+        their_payout,
+    )
+}
+
+/// [`Machine::accept`], of whatever kind the opening is.
+pub(super) fn accept(
+    journal: PathBuf,
+    network: Network,
+    signer: Box<dyn Signer>,
+    rate: u64,
+    open: &Message,
+    our_payout: Hash256,
+    their_payout: Hash256,
+) -> Result<(Machine, Message), ChannelError> {
+    fix_salt(0x52);
+    Machine::accept(
+        journal,
+        network,
+        signer,
+        rate,
+        open,
+        our_payout,
+        their_payout,
+    )
+}
+
 /// A funded, open channel pair, with a fixed funding outpoint. Returns
 /// `(funder, acceptor)`.
 pub(super) fn open_pair(dir: &std::path::Path) -> (Machine, Machine) {
@@ -48,7 +132,7 @@ pub(super) fn open_pair(dir: &std::path::Path) -> (Machine, Machine) {
     let a_pub = a_signer.pubkey().to_vec();
     let f_payout = Hash256([0xf0u8; 32]);
     let a_payout = Hash256([0xa0u8; 32]);
-    let (mut f, open) = Machine::new_funder(
+    let (mut f, open) = new_funder(
         dir.join("f.jrnl"),
         NET,
         f_signer,
@@ -61,7 +145,7 @@ pub(super) fn open_pair(dir: &std::path::Path) -> (Machine, Machine) {
         a_payout,
     )
     .unwrap();
-    let (mut a, accept) = Machine::accept(
+    let (mut a, accept) = accept(
         dir.join("a.jrnl"),
         NET,
         a_signer,
@@ -106,7 +190,7 @@ fn sample_pk() -> Vec<u8> {
 }
 
 #[test]
-fn every_message_round_trips() {
+pub(super) fn every_message_round_trips() {
     let tiers = [sample_sig(), sample_sig(), sample_sig()];
     let rev = Revocation {
         secret: [7u8; 32],
@@ -187,7 +271,7 @@ fn every_message_round_trips() {
 }
 
 #[test]
-fn a_bad_version_and_type_are_refused() {
+pub(super) fn a_bad_version_and_type_are_refused() {
     let m = Message::Error { reason: "x".into() }.encode();
     let mut wrong_ver = m.clone();
     wrong_ver[0] = 9;
@@ -204,7 +288,7 @@ fn a_bad_version_and_type_are_refused() {
 }
 
 #[test]
-fn an_oversized_crypto_field_is_refused() {
+pub(super) fn an_oversized_crypto_field_is_refused() {
     // A signature one byte too long must not decode as a valid tier sig.
     let mut w = crate::ser::Writer::new();
     w.u8(super::messages::WIRE_VERSION);
@@ -217,7 +301,7 @@ fn an_oversized_crypto_field_is_refused() {
 }
 
 #[test]
-fn tie_break_picks_the_smaller_funding_hash() {
+pub(super) fn tie_break_picks_the_smaller_funding_hash() {
     let small = Hash256([0u8; 32]);
     let big = Hash256([0xffu8; 32]);
     assert_eq!(initiative(&[small, big]), 0);
@@ -229,7 +313,7 @@ fn tie_break_picks_the_smaller_funding_hash() {
 // --- Transaction builders and weights ---------------------------------------
 
 #[test]
-fn channel_transaction_weights() {
+pub(super) fn channel_transaction_weights() {
     let fk = ChannelKey::from_seed(&[1u8; 32]);
     let ak = ChannelKey::from_seed(&[2u8; 32]);
     let params = ChannelParams {
@@ -360,7 +444,7 @@ fn channel_transaction_weights() {
 }
 
 #[test]
-fn dust_trimming_is_exact() {
+pub(super) fn dust_trimming_is_exact() {
     let params = ChannelParams {
         funding: [Hash256([1u8; 32]), Hash256([2u8; 32])],
         capacity: crate::amount::Amount::from_units(CAP),
@@ -385,7 +469,7 @@ fn dust_trimming_is_exact() {
 }
 
 #[test]
-fn fee_tiers_climb_then_cap() {
+pub(super) fn fee_tiers_climb_then_cap() {
     assert_eq!(FeeTier::Low.multiplier(), 1);
     assert_eq!(FeeTier::Medium.multiplier(), 4);
     assert_eq!(FeeTier::High.multiplier(), 16);
@@ -405,7 +489,7 @@ fn fee_tiers_climb_then_cap() {
 // --- State machine: opening and payments ------------------------------------
 
 #[test]
-fn a_channel_opens_and_both_agree() {
+pub(super) fn a_channel_opens_and_both_agree() {
     let dir = tmpdir();
     let (f, a) = open_pair(&dir);
     assert_eq!(f.balances(), [CAP, 0]);
@@ -418,7 +502,7 @@ fn a_channel_opens_and_both_agree() {
 }
 
 #[test]
-fn payments_both_directions_settle() {
+pub(super) fn payments_both_directions_settle() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     // Funder pays the acceptor three times.
@@ -436,7 +520,7 @@ fn payments_both_directions_settle() {
 }
 
 #[test]
-fn an_unbalanced_update_is_refused() {
+pub(super) fn an_unbalanced_update_is_refused() {
     let dir = tmpdir();
     let (mut f, _a) = open_pair(&dir);
     // Does not conserve capacity.
@@ -473,7 +557,7 @@ fn inv1_holds(records: &[Record]) -> bool {
 }
 
 #[test]
-fn a_truncated_journal_replays_to_a_clean_prefix() {
+pub(super) fn a_truncated_journal_replays_to_a_clean_prefix() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     // A handful of payments both ways: a rich journal.
@@ -501,7 +585,7 @@ fn a_truncated_journal_replays_to_a_clean_prefix() {
 }
 
 #[test]
-fn a_corrupt_record_stops_replay_without_touching_earlier_ones() {
+pub(super) fn a_corrupt_record_stops_replay_without_touching_earlier_ones() {
     let dir = tmpdir();
     let (f, _a) = open_pair(&dir);
     drop(f);
@@ -518,7 +602,7 @@ fn a_corrupt_record_stops_replay_without_touching_earlier_ones() {
 }
 
 #[test]
-fn a_machine_reopens_from_its_journal_at_every_record_boundary() {
+pub(super) fn a_machine_reopens_from_its_journal_at_every_record_boundary() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -550,7 +634,7 @@ fn a_machine_reopens_from_its_journal_at_every_record_boundary() {
 // --- Revocation correctness -------------------------------------------------
 
 #[test]
-fn an_old_state_is_punished_and_the_latest_is_not() {
+pub(super) fn an_old_state_is_punished_and_the_latest_is_not() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]); // state 1
@@ -603,7 +687,7 @@ pub(super) fn exchange_reestablish(
 }
 
 #[test]
-fn reestablish_between_complete_states_resends_nothing() {
+pub(super) fn reestablish_between_complete_states_resends_nothing() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -621,7 +705,7 @@ fn reestablish_between_complete_states_resends_nothing() {
 }
 
 #[test]
-fn reestablish_rejects_a_forged_proof_and_a_replayed_nonce() {
+pub(super) fn reestablish_rejects_a_forged_proof_and_a_replayed_nonce() {
     let dir = tmpdir();
     let (f, mut a) = open_pair(&dir);
     let rf = f.reestablish().unwrap();
@@ -644,7 +728,7 @@ fn reestablish_rejects_a_forged_proof_and_a_replayed_nonce() {
 }
 
 #[test]
-fn reestablish_recovers_from_a_crash_mid_update() {
+pub(super) fn reestablish_recovers_from_a_crash_mid_update() {
     // The funder proposes state 1, the acceptor processes it fully (Ack), but
     // the funder crashes before persisting its LocalCommit(1). On reopen and
     // reestablish, the acceptor resends its Ack and the update completes.
@@ -688,7 +772,7 @@ fn reestablish_recovers_from_a_crash_mid_update() {
 /// the two proposals would cross, and the channel deadlock with both in
 /// flight.
 #[test]
-fn reestablish_holds_our_proposal_until_the_peers_lost_one_lands() {
+pub(super) fn reestablish_holds_our_proposal_until_the_peers_lost_one_lands() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -718,7 +802,7 @@ fn reestablish_holds_our_proposal_until_the_peers_lost_one_lands() {
 // --- Cooperative close ------------------------------------------------------
 
 #[test]
-fn a_cooperative_close_is_signed_by_both() {
+pub(super) fn a_cooperative_close_is_signed_by_both() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 5_000_000, 5_000_000]);
@@ -739,7 +823,7 @@ fn a_cooperative_close_is_signed_by_both() {
 // --- Watcher: our own commitment --------------------------------------------
 
 #[test]
-fn our_own_commitment_is_swept_only_after_the_delay() {
+pub(super) fn our_own_commitment_is_swept_only_after_the_delay() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -806,7 +890,7 @@ fn our_own_commitment_is_swept_only_after_the_delay() {
 }
 
 #[test]
-fn a_spend_of_another_outpoint_is_not_our_channel() {
+pub(super) fn a_spend_of_another_outpoint_is_not_our_channel() {
     let dir = tmpdir();
     let (_f, a) = open_pair(&dir);
     let unrelated = crate::tx::Transaction {
@@ -856,7 +940,7 @@ impl XorShift {
 /// and a penalty against a revoked state validates before the delay while the
 /// cheater's own sweep does not.
 #[test]
-fn honest_party_never_loses_against_a_random_broadcast() {
+pub(super) fn honest_party_never_loses_against_a_random_broadcast() {
     use std::collections::HashSet;
     for seed in 0..12u64 {
         let dir = tmpdir();
@@ -1025,7 +1109,7 @@ fn honest_party_never_loses_against_a_random_broadcast() {
 // --- Fee-tier selection, validated on chain ---------------------------------
 
 #[test]
-fn fee_tiers_are_signed_and_each_validates_on_chain() {
+pub(super) fn fee_tiers_are_signed_and_each_validates_on_chain() {
     use std::collections::HashSet;
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
@@ -1068,7 +1152,7 @@ fn fee_tiers_are_signed_and_each_validates_on_chain() {
 // --- Simultaneous-update tie-break ------------------------------------------
 
 #[test]
-fn simultaneous_updates_resolve_by_initiative() {
+pub(super) fn simultaneous_updates_resolve_by_initiative() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     // Exactly one side holds the initiative.
@@ -1095,7 +1179,7 @@ fn simultaneous_updates_resolve_by_initiative() {
 // --- Reestablish after each handshake/update message ------------------------
 
 #[test]
-fn reestablish_after_each_message_keeps_both_consistent() {
+pub(super) fn reestablish_after_each_message_keeps_both_consistent() {
     // Reconnect at the boundary after every message of the opening handshake
     // and a couple of updates; the channel always resynchronizes.
     let dir = tmpdir();
@@ -1164,7 +1248,7 @@ fn settle(f: &mut Machine, a: &mut Machine, mut to_f: Vec<Message>, mut to_a: Ve
 }
 
 #[test]
-fn a_crash_at_every_update_write_point_reestablishes_without_loss() {
+pub(super) fn a_crash_at_every_update_write_point_reestablishes_without_loss() {
     // For each number of messages exchanged in an update to state 3, crash the
     // funder (reopen from its journal — which reflects exactly the writes made
     // before the messages it had sent), reconnect, and drive to completion.
@@ -1242,7 +1326,7 @@ fn a_crash_at_every_update_write_point_reestablishes_without_loss() {
 // --- Wallet-derived channel keys & revocation-root secrecy ------------------
 
 #[test]
-fn wallet_derives_a_reproducible_channel_key() {
+pub(super) fn wallet_derives_a_reproducible_channel_key() {
     use crate::sig::SchemeId;
     let w = crate::wallet::Wallet::from_seed_scheme([0x33u8; 32], NET, SchemeId::MlDsa87).unwrap();
     let k0 = w.channel_key(0);
@@ -1261,7 +1345,7 @@ fn wallet_derives_a_reproducible_channel_key() {
 }
 
 #[test]
-fn the_revocation_root_depends_on_private_material() {
+pub(super) fn the_revocation_root_depends_on_private_material() {
     // Two keys that differ only in their private seed produce different
     // revocation roots for the same channel: the root cannot be a function of
     // the public key alone, or the counterparty could derive our secrets.
@@ -1284,7 +1368,7 @@ fn the_revocation_root_depends_on_private_material() {
 /// counterparty that proposes an update draining us is refused before we
 /// persist anything or reveal a secret, and the channel keeps working.
 #[test]
-fn an_update_that_drains_us_is_rejected() {
+pub(super) fn an_update_that_drains_us_is_rejected() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     // A legitimate payment from the funder to the acceptor completes normally.
@@ -1318,7 +1402,7 @@ fn an_update_that_drains_us_is_rejected() {
 /// Campaign 10, round 2 (`regul`): a `to_remote` too small to pay a claim the
 /// pools relay is not claimed, and the channel is not left waiting on it.
 #[test]
-fn a_to_remote_too_small_for_a_relayed_claim_is_left_as_dust() {
+pub(super) fn a_to_remote_too_small_for_a_relayed_claim_is_left_as_dust() {
     let min_fee = crate::mempool::MIN_FEE_RATE
         .saturating_mul(txbuild::key_spend_weight())
         .div_ceil(1000);
@@ -1336,7 +1420,7 @@ fn a_to_remote_too_small_for_a_relayed_claim_is_left_as_dust() {
 /// cheater cannot pick a revoked balance that makes the victim's penalty
 /// dust-invalid and unconfirmable.
 #[test]
-fn a_small_to_local_still_yields_a_valid_penalty() {
+pub(super) fn a_small_to_local_still_yields_a_valid_penalty() {
     // The fee cap: the swept output stays at or above the dust floor.
     assert_eq!(txbuild::capped_fee(30_000, 20_000), 20_000); // output 10_000
     assert_eq!(txbuild::capped_fee(15_000, 20_000), 5_000); // output 10_000
@@ -1382,7 +1466,7 @@ fn a_small_to_local_still_yields_a_valid_penalty() {
 /// unprotected or frozen — a too-short or too-long delay, too shallow a funding
 /// depth, or a dust capacity.
 #[test]
-fn accept_rejects_dangerous_open_parameters() {
+pub(super) fn accept_rejects_dangerous_open_parameters() {
     let payout = Hash256([0xf0u8; 32]);
     let dangerous: &[(u64, u16, u16)] = &[
         (CAP, 0, DEPTH),        // delay 0: revoked holder's own sweep has no head-start
@@ -1396,7 +1480,7 @@ fn accept_rejects_dangerous_open_parameters() {
         let dir = tmpdir();
         let a_signer = akey();
         let a_pub = a_signer.pubkey().to_vec();
-        let (_f, open) = Machine::new_funder(
+        let (_f, open) = new_funder(
             dir.join("f.jrnl"),
             NET,
             fkey(),
@@ -1409,7 +1493,7 @@ fn accept_rejects_dangerous_open_parameters() {
             payout,
         )
         .unwrap();
-        let r = Machine::accept(
+        let r = accept(
             dir.join("a.jrnl"),
             NET,
             a_signer,
@@ -1428,7 +1512,7 @@ fn accept_rejects_dangerous_open_parameters() {
     let dir = tmpdir();
     let a_signer = akey();
     let a_pub = a_signer.pubkey().to_vec();
-    let (_f, open) = Machine::new_funder(
+    let (_f, open) = new_funder(
         dir.join("f.jrnl"),
         NET,
         fkey(),
@@ -1441,7 +1525,7 @@ fn accept_rejects_dangerous_open_parameters() {
         payout,
     )
     .unwrap();
-    assert!(Machine::accept(
+    assert!(accept(
         dir.join("a.jrnl"),
         NET,
         a_signer,
@@ -1458,7 +1542,7 @@ fn accept_rejects_dangerous_open_parameters() {
 /// offline for an afternoon open to a revoked-state theft, and is refused;
 /// one on testnet terms is accepted, from its minimum up to `MAX_DELAY`.
 #[test]
-fn a_testnet_acceptor_applies_the_testnet_bounds() {
+pub(super) fn a_testnet_acceptor_applies_the_testnet_bounds() {
     use crate::channel::{terms, MAX_DELAY, MIN_DELAY_TESTNET};
     let net = Network::Testnet;
     let t = terms(net);
@@ -1481,7 +1565,7 @@ fn a_testnet_acceptor_applies_the_testnet_bounds() {
         let dir = tmpdir();
         let a_signer = akey();
         let a_pub = a_signer.pubkey().to_vec();
-        let (_f, open) = Machine::new_funder(
+        let (_f, open) = new_funder(
             dir.join("f.jrnl"),
             net,
             fkey(),
@@ -1494,7 +1578,7 @@ fn a_testnet_acceptor_applies_the_testnet_bounds() {
             payout,
         )
         .unwrap();
-        Machine::accept(
+        accept(
             dir.join("a.jrnl"),
             net,
             a_signer,
@@ -1784,7 +1868,7 @@ fn crash_scenario_after(
 }
 
 #[test]
-fn a_crash_at_any_journal_write_of_an_update_recovers_on_either_side() {
+pub(super) fn a_crash_at_any_journal_write_of_an_update_recovers_on_either_side() {
     let mut failures = Vec::new();
     let mut scenarios = 0;
     for funder_pays in [true, false] {
@@ -1812,7 +1896,7 @@ fn a_crash_at_any_journal_write_of_an_update_recovers_on_either_side() {
 /// A reloaded proposal counts as in flight until the reestablish settles it,
 /// so no second update can be stacked on an unacknowledged one.
 #[test]
-fn a_reloaded_proposal_is_in_flight_until_reestablish() {
+pub(super) fn a_reloaded_proposal_is_in_flight_until_reestablish() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -1835,7 +1919,7 @@ fn a_reloaded_proposal_is_in_flight_until_reestablish() {
 /// A cooperative close whose `Close` was lost to a crash is sent again on
 /// reestablish and completes; the peer recognises the close on chain.
 #[test]
-fn a_lost_close_is_resent_on_reestablish() {
+pub(super) fn a_lost_close_is_resent_on_reestablish() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 3_000_000, 3_000_000]);
@@ -1868,7 +1952,7 @@ fn a_lost_close_is_resent_on_reestablish() {
 /// Revoke computed the state below it, `0 - 1`: with overflow checks on and
 /// `panic = "abort"`, a single message from the peer stopped the node.
 #[test]
-fn an_update_message_for_state_zero_is_refused_not_a_crash() {
+pub(super) fn an_update_message_for_state_zero_is_refused_not_a_crash() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -1909,7 +1993,7 @@ fn an_update_message_for_state_zero_is_refused_not_a_crash() {
 /// and the compacted journal replays to the exact same state — including the
 /// counterparty's oldest revoked state, still punishable.
 #[test]
-fn a_long_channel_keeps_its_maps_and_journal_bounded() {
+pub(super) fn a_long_channel_keeps_its_maps_and_journal_bounded() {
     use super::machine::COMPACT_AFTER;
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
@@ -1996,7 +2080,7 @@ fn a_long_channel_keeps_its_maps_and_journal_bounded() {
 /// Compaction in the middle of an update keeps every half-done write: the
 /// update still completes after a reopen, and the channel closes.
 #[test]
-fn a_journal_compacted_mid_update_still_completes_it() {
+pub(super) fn a_journal_compacted_mid_update_still_completes_it() {
     for step in 1..=3usize {
         let dir = tmpdir();
         let (mut f, mut a) = open_pair(&dir);
@@ -2030,7 +2114,7 @@ fn a_journal_compacted_mid_update_still_completes_it() {
 /// The reestablish nonces a channel remembers are a bounded window, and the
 /// latest is still refused if replayed.
 #[test]
-fn reestablish_nonces_are_a_bounded_window() {
+pub(super) fn reestablish_nonces_are_a_bounded_window() {
     use super::machine::MAX_SEEN_NONCES;
     let dir = tmpdir();
     let (f, mut a) = open_pair(&dir);
@@ -2050,7 +2134,7 @@ fn reestablish_nonces_are_a_bounded_window() {
 /// The same crash points once the journals have been compacted: the snapshot
 /// a compaction writes resynchronizes exactly as the full history would.
 #[test]
-fn a_crash_after_compaction_recovers_at_every_journal_write() {
+pub(super) fn a_crash_after_compaction_recovers_at_every_journal_write() {
     use super::machine::COMPACT_AFTER;
     let history = (COMPACT_AFTER as u64) / 10 + 2;
     let mut failures = Vec::new();
@@ -2090,14 +2174,14 @@ fn bytes_after_drop<T>(value: T, at: impl Fn(&T) -> *const [u8; 32]) -> [u8; 32]
 }
 
 #[test]
-fn a_channel_key_seed_is_wiped_on_drop() {
+pub(super) fn a_channel_key_seed_is_wiped_on_drop() {
     let k = ChannelKey::from_seed(&[0x5au8; 32]);
     assert_eq!(unsafe { *k.seed_location() }, [0x5au8; 32]);
     assert_eq!(bytes_after_drop(k, |k| k.seed_location()), [0u8; 32]);
 }
 
 #[test]
-fn a_machine_revocation_root_is_wiped_on_drop() {
+pub(super) fn a_machine_revocation_root_is_wiped_on_drop() {
     let dir = tmpdir();
     let (f, a) = open_pair(&dir);
     drop(a);
@@ -2112,7 +2196,7 @@ fn a_machine_revocation_root_is_wiped_on_drop() {
 /// close lost from the mempool by a crash is rebuilt, identical, from the
 /// reopened journal.
 #[test]
-fn a_signed_close_survives_a_restart() {
+pub(super) fn a_signed_close_survives_a_restart() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 4_000_000, 4_000_000]);
@@ -2315,7 +2399,7 @@ fn every_crossing_schedule(crash: Option<(usize, To)>) -> (usize, Vec<String>) {
 /// side holds at the crossed index survives unrevoked, and the channel keeps
 /// paying and closes.
 #[test]
-fn crossed_proposals_merge_at_every_interleaving() {
+pub(super) fn crossed_proposals_merge_at_every_interleaving() {
     let (runs, failures) = every_crossing_schedule(None);
     assert!(runs >= 4, "only {runs} interleavings");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -2324,7 +2408,7 @@ fn crossed_proposals_merge_at_every_interleaving() {
 /// The same with either side killed and restarted before any step of the
 /// crossing, its messages in flight lost: the reestablish resumes the merge.
 #[test]
-fn crossed_proposals_merge_across_a_restart_at_any_step() {
+pub(super) fn crossed_proposals_merge_across_a_restart_at_any_step() {
     let mut failures = Vec::new();
     for side in [To::F, To::A] {
         for k in 0..8 {
@@ -2342,7 +2426,7 @@ fn crossed_proposals_merge_across_a_restart_at_any_step() {
 /// every journal write of every message the crashed side handles: it reopens
 /// from its truncated journal and the two still converge on the merge.
 #[test]
-fn crossed_proposals_survive_a_crash_at_every_journal_write() {
+pub(super) fn crossed_proposals_survive_a_crash_at_every_journal_write() {
     let mut failures = Vec::new();
     let mut cuts = 0;
     for side in [To::F, To::A] {
@@ -2419,7 +2503,7 @@ fn crossed_proposals_survive_a_crash_at_every_journal_write() {
 /// A crossed proposal that would not merge into a valid state, or that pays
 /// the wrong way, is refused before anything is journaled or revealed.
 #[test]
-fn a_crossed_proposal_draining_us_is_refused() {
+pub(super) fn a_crossed_proposal_draining_us_is_refused() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 2_000_000, 2_000_000]);
@@ -2438,7 +2522,7 @@ fn a_crossed_proposal_draining_us_is_refused() {
 /// journaled or signed, and a fee within bounds is charged to the proposer
 /// alone, our side paid in full.
 #[test]
-fn a_peer_proposed_close_fee_is_bounded_and_charged_to_the_proposer() {
+pub(super) fn a_peer_proposed_close_fee_is_bounded_and_charged_to_the_proposer() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -2486,7 +2570,7 @@ fn a_peer_proposed_close_fee_is_bounded_and_charged_to_the_proposer() {
 
 /// We never propose a close fee out of bounds, nor one beyond our balance.
 #[test]
-fn our_own_close_fee_is_bounded_too() {
+pub(super) fn our_own_close_fee_is_bounded_too() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 10_000, 10_000]);
@@ -2501,13 +2585,13 @@ fn our_own_close_fee_is_bounded_too() {
 /// refused instead of overwriting the first; the same Funding again is
 /// answered again.
 #[test]
-fn a_second_funding_is_refused() {
+pub(super) fn a_second_funding_is_refused() {
     let dir = tmpdir();
     let f_signer = fkey();
     let a_signer = akey();
     let a_pub = a_signer.pubkey().to_vec();
     let payout = Hash256([0xf0u8; 32]);
-    let (mut f, open) = Machine::new_funder(
+    let (mut f, open) = new_funder(
         dir.join("f.jrnl"),
         NET,
         f_signer,
@@ -2520,7 +2604,7 @@ fn a_second_funding_is_refused() {
         payout,
     )
     .unwrap();
-    let (mut a, accept) = Machine::accept(
+    let (mut a, accept) = accept(
         dir.join("a.jrnl"),
         NET,
         a_signer,
@@ -2560,7 +2644,7 @@ fn a_second_funding_is_refused() {
 /// the other side, is refused before anything is journaled; the genuine one,
 /// replayed — even after a restart — is stale and ignored.
 #[test]
-fn a_close_is_taken_only_signed_and_only_once() {
+pub(super) fn a_close_is_taken_only_signed_and_only_once() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -2630,7 +2714,7 @@ fn a_close_is_taken_only_signed_and_only_once() {
 /// N1: Ready is signed too; a forged one is refused and a replayed one is
 /// stale.
 #[test]
-fn a_ready_is_taken_only_signed_and_only_once() {
+pub(super) fn a_ready_is_taken_only_signed_and_only_once() {
     let dir = tmpdir();
     let (mut f, _a) = open_pair(&dir);
     let m = super::messages::control_message(
@@ -2656,7 +2740,7 @@ fn a_ready_is_taken_only_signed_and_only_once() {
 /// N1: the reestablish proof covers every counter the sender reports: a
 /// relay that alters where a side says it stands breaks the proof.
 #[test]
-fn a_tampered_reestablish_is_refused() {
+pub(super) fn a_tampered_reestablish_is_refused() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -2694,7 +2778,7 @@ fn a_tampered_reestablish_is_refused() {
 // --- The opener's close reserve ---------------------------------------------
 
 #[test]
-fn the_opener_can_send_all_but_its_close_reserve_and_the_reserve_is_announced_exactly() {
+pub(super) fn the_opener_can_send_all_but_its_close_reserve_and_the_reserve_is_announced_exactly() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     // What the terms announce is what the engine keeps.
@@ -2734,7 +2818,7 @@ fn the_opener_can_send_all_but_its_close_reserve_and_the_reserve_is_announced_ex
 /// channel key again; with the peer's old key the channel id is the same. The
 /// secrets the peer got in the old channel must open nothing in the new one.
 #[test]
-fn a_new_channel_on_the_same_keys_shares_no_revocation_secret_with_the_old_one() {
+pub(super) fn a_new_channel_on_the_same_keys_shares_no_revocation_secret_with_the_old_one() {
     // The old channel: one payment hands the acceptor the funder's secret of
     // state 0.
     let old = tmpdir();
@@ -2763,7 +2847,7 @@ fn a_new_channel_on_the_same_keys_shares_no_revocation_secret_with_the_old_one()
 /// every point already announced from it — survives a restart and a
 /// compaction: payments go on, revocation after revocation.
 #[test]
-fn the_revocation_salt_survives_a_compaction_and_a_restart() {
+pub(super) fn the_revocation_salt_survives_a_compaction_and_a_restart() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -2800,7 +2884,7 @@ fn latest_and_older_copy() -> (Machine, Machine) {
 /// Campaign 14, T3-2: an older copy signs no cooperative close over its stale
 /// balances.
 #[test]
-fn an_older_copy_signs_no_close_over_its_stale_balances() {
+pub(super) fn an_older_copy_signs_no_close_over_its_stale_balances() {
     let (mut f, mut old) = latest_and_older_copy();
     let close = f.propose_close(20_000).unwrap();
     assert!(
@@ -2811,7 +2895,7 @@ fn an_older_copy_signs_no_close_over_its_stale_balances() {
 
 /// Campaign 14, T3-2: nor an update over its stale state.
 #[test]
-fn an_older_copy_signs_no_update_over_its_stale_state() {
+pub(super) fn an_older_copy_signs_no_update_over_its_stale_state() {
     let (mut f, mut old) = latest_and_older_copy();
     let upd = f.propose([CAP - 11_000_000, 11_000_000]).unwrap();
     assert!(
@@ -2829,7 +2913,7 @@ fn an_older_copy_signs_no_update_over_its_stale_state() {
 /// counterparty can no longer take back" counted a payment the payer could
 /// still take back by broadcasting that older state, unpunished.
 #[test]
-fn a_withheld_revocation_never_makes_a_payment_look_final() {
+pub(super) fn a_withheld_revocation_never_makes_a_payment_look_final() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -2873,13 +2957,13 @@ fn a_withheld_revocation_never_makes_a_payment_look_final() {
 /// first revocation then replaced: that state counted as revoked here and
 /// could still be broadcast, unpunished.
 #[test]
-fn an_opening_announces_exactly_two_points() {
+pub(super) fn an_opening_announces_exactly_two_points() {
     let dir = tmpdir();
     let f_payout = Hash256([0xf0u8; 32]);
     let a_payout = Hash256([0xa0u8; 32]);
     let a_pub = akey().pubkey().to_vec();
     // A funder announcing three.
-    let (_f, mut open) = Machine::new_funder(
+    let (_f, mut open) = new_funder(
         dir.join("f.jrnl"),
         NET,
         fkey(),
@@ -2898,7 +2982,7 @@ fn an_opening_announces_exactly_two_points() {
     assert_eq!(first_hashes.len(), 2);
     first_hashes.push(Hash256([0x66u8; 32]));
     assert!(
-        Machine::accept(
+        accept(
             dir.join("a.jrnl"),
             NET,
             akey(),
@@ -2911,7 +2995,7 @@ fn an_opening_announces_exactly_two_points() {
         "an Open announcing three points was accepted"
     );
     // An acceptor announcing three.
-    let (mut f, open) = Machine::new_funder(
+    let (mut f, open) = new_funder(
         dir.join("f2.jrnl"),
         NET,
         fkey(),
@@ -2924,7 +3008,7 @@ fn an_opening_announces_exactly_two_points() {
         a_payout,
     )
     .unwrap();
-    let (_a, mut accept) = Machine::accept(
+    let (_a, mut accept) = accept(
         dir.join("a2.jrnl"),
         NET,
         akey(),
@@ -2949,7 +3033,7 @@ fn an_opening_announces_exactly_two_points() {
 /// revocation — never gets a third unrevoked state countersigned; and the
 /// same revocation, resent, is still taken (layer c refuses nothing honest).
 #[test]
-fn a_point_known_ahead_of_its_revocation_never_gets_a_third_state_countersigned() {
+pub(super) fn a_point_known_ahead_of_its_revocation_never_gets_a_third_state_countersigned() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
@@ -2999,7 +3083,7 @@ fn a_point_known_ahead_of_its_revocation_never_gets_a_third_state_countersigned(
 /// Challenge after campaign 14 (D1-1/D1-2, layer c): a point already known
 /// for a state is never replaced by a revocation announcing another.
 #[test]
-fn a_revocation_never_replaces_a_point_already_known() {
+pub(super) fn a_revocation_never_replaces_a_point_already_known() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);

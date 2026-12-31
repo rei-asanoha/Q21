@@ -77,11 +77,13 @@ use crate::channel::messages::{self, Message, Revocation, TierSigs};
 use crate::channel::txbuild::{self, ChannelParams, Commitment, FeeTier, ACCEPTOR, FUNDER};
 use crate::channel::watcher::{OutputRef, Watch};
 use crate::hash::{tagged_hash_parts, Hash256};
+use crate::seal;
 use crate::sha256::sha256;
 use crate::shachain;
 use crate::tx::{OutPoint, Transaction, TxOut};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// The channel's lifecycle phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +121,9 @@ pub enum ChannelError {
     BadParameters,
     /// We lack randomness for a nonce.
     NoRandomness,
+    /// A sealed channel has made all the payments its chain of secrets
+    /// allows ([`crate::seal::LAST_PAID`]).
+    Exhausted,
     /// A signed control message whose sequence number is not above the last
     /// one accepted: a replay, or one overtaken on another connection.
     /// Ignored, not misconduct.
@@ -293,8 +298,15 @@ pub struct Machine {
     /// cooperative close that pays spendable wallet outputs rather than channel
     /// keys no wallet scans.
     payout: [Hash256; 2],
-    /// The root of our revocation shachain.
+    /// The root of our revocation shachain, or of our chain of secrets in a
+    /// sealed channel.
     revocation_seed: [u8; 32],
+    /// Of a sealed channel, the start of our chain; `None`, a classic one.
+    /// The parameters are complete, with the other side's start, once it has
+    /// given it ([`ChannelParams::seal`]).
+    our_start: Option<Hash256>,
+    /// Our chain, built the first time a secret of it is needed.
+    chain: OnceLock<seal::Chain>,
     /// The salt mixed into it, journaled in the opening record (`None` for a
     /// channel opened before campaign 14, which keeps its unsalted root).
     revocation_salt: Option<[u8; 32]>,
@@ -498,6 +510,65 @@ impl Machine {
         our_payout: Hash256,
         their_payout: Hash256,
     ) -> Result<(Machine, Message), ChannelError> {
+        Machine::open_as_funder(
+            journal_path,
+            network,
+            signer,
+            their_pubkey,
+            capacity,
+            delay,
+            funding_depth,
+            base_fee_rate,
+            our_payout,
+            their_payout,
+            false,
+        )
+    }
+
+    /// The same for a sealed channel ([`crate::seal`]), with the
+    /// [`Message::OpenSealed`] to send.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_sealed_funder(
+        journal_path: impl AsRef<Path>,
+        network: Network,
+        signer: Box<dyn Signer>,
+        their_pubkey: Vec<u8>,
+        capacity: u64,
+        delay: u16,
+        funding_depth: u16,
+        base_fee_rate: u64,
+        our_payout: Hash256,
+        their_payout: Hash256,
+    ) -> Result<(Machine, Message), ChannelError> {
+        Machine::open_as_funder(
+            journal_path,
+            network,
+            signer,
+            their_pubkey,
+            capacity,
+            delay,
+            funding_depth,
+            base_fee_rate,
+            our_payout,
+            their_payout,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_as_funder(
+        journal_path: impl AsRef<Path>,
+        network: Network,
+        signer: Box<dyn Signer>,
+        their_pubkey: Vec<u8>,
+        capacity: u64,
+        delay: u16,
+        funding_depth: u16,
+        base_fee_rate: u64,
+        our_payout: Hash256,
+        their_payout: Hash256,
+        sealed: bool,
+    ) -> Result<(Machine, Message), ChannelError> {
         let our_pubkey = signer.pubkey().to_vec();
         let funding = [
             signer.pubkey_hash(),
@@ -522,19 +593,33 @@ impl Machine {
             funding_depth,
             base_fee_rate,
             payout,
+            sealed,
         )?;
-        let open = Message::Open {
-            capacity,
-            delay,
-            funding_depth,
-            funder_pubkey: our_pubkey,
-            first_hashes: vec![m.our_point(0), m.our_point(1)],
+        let first_hashes = vec![m.our_point(0), m.our_point(1)];
+        let open = match m.our_start {
+            None => Message::Open {
+                capacity,
+                delay,
+                funding_depth,
+                funder_pubkey: our_pubkey,
+                first_hashes,
+            },
+            Some(start) => Message::OpenSealed {
+                capacity,
+                delay,
+                funding_depth,
+                funder_pubkey: our_pubkey,
+                first_hashes,
+                start,
+            },
         };
         Ok((m, open))
     }
 
     /// Accepts an incoming [`Message::Open`] on the acceptor's side, returning
-    /// the channel and the [`Message::Accept`] to send.
+    /// the channel and the [`Message::Accept`] to send. An
+    /// [`Message::OpenSealed`] makes a sealed channel, and is answered by
+    /// [`Message::AcceptSealed`].
     pub fn accept(
         journal_path: impl AsRef<Path>,
         network: Network,
@@ -544,15 +629,37 @@ impl Machine {
         our_payout: Hash256,
         their_payout: Hash256,
     ) -> Result<(Machine, Message), ChannelError> {
-        let Message::Open {
-            capacity,
-            delay,
-            funding_depth,
-            funder_pubkey,
-            first_hashes,
-        } = open
-        else {
-            return Err(ChannelError::Unexpected);
+        let (capacity, delay, funding_depth, funder_pubkey, first_hashes, start) = match open {
+            Message::Open {
+                capacity,
+                delay,
+                funding_depth,
+                funder_pubkey,
+                first_hashes,
+            } => (
+                capacity,
+                delay,
+                funding_depth,
+                funder_pubkey,
+                first_hashes,
+                None,
+            ),
+            Message::OpenSealed {
+                capacity,
+                delay,
+                funding_depth,
+                funder_pubkey,
+                first_hashes,
+                start,
+            } => (
+                capacity,
+                delay,
+                funding_depth,
+                funder_pubkey,
+                first_hashes,
+                Some(*start),
+            ),
+            _ => return Err(ChannelError::Unexpected),
         };
         // H3: the funder chooses these; an acceptor must refuse an open that
         // would leave its funds unprotected or frozen. A too-short to-self delay
@@ -602,11 +709,23 @@ impl Machine {
             *funding_depth,
             base_fee_rate,
             payout,
+            start.is_some(),
         )?;
+        if let Some(start) = start {
+            m.record_their_start(start)?;
+        }
         m.record_their_points(first_hashes)?;
-        let accept = Message::Accept {
-            acceptor_pubkey: our_pubkey,
-            first_hashes: vec![m.our_point(0), m.our_point(1)],
+        let first_hashes = vec![m.our_point(0), m.our_point(1)];
+        let accept = match m.our_start {
+            None => Message::Accept {
+                acceptor_pubkey: our_pubkey,
+                first_hashes,
+            },
+            Some(start) => Message::AcceptSealed {
+                acceptor_pubkey: our_pubkey,
+                first_hashes,
+                start,
+            },
         };
         Ok((m, accept))
     }
@@ -623,12 +742,19 @@ impl Machine {
         funding_depth: u16,
         base_fee_rate: u64,
         payout: [Hash256; 2],
+        sealed: bool,
     ) -> Result<Machine, ChannelError> {
         let cid = channel_id(&params.funding);
         // Drawn before the journal is touched: no randomness, no channel.
         let revocation_salt = fresh_salt()?;
         let revocation_seed =
             salted_revocation_root(signer.revocation_root(&cid), Some(&revocation_salt));
+        let chain = OnceLock::new();
+        let our_start = sealed.then(|| {
+            chain
+                .get_or_init(|| seal::Chain::new(&revocation_seed))
+                .start()
+        });
         let (mut journal, existing) = Journal::open(journal_path)?;
         if !existing.is_empty() {
             return Err(ChannelError::Invariant("journal already in use"));
@@ -647,6 +773,7 @@ impl Machine {
             // In the opening record itself: no crash can leave a journal whose
             // points were announced from a salt it does not hold.
             revocation_salt: Some(revocation_salt),
+            seal: our_start,
         })?;
         let key_index = signer.key_index();
         Ok(Machine {
@@ -659,6 +786,8 @@ impl Machine {
             their_pubkey,
             payout,
             revocation_seed,
+            our_start,
+            chain,
             revocation_salt: Some(revocation_salt),
             funding_depth,
             journal,
@@ -698,6 +827,12 @@ impl Machine {
     // --- Revocation points ---------------------------------------------------
 
     fn our_secret(&self, n: u64) -> [u8; 32] {
+        if self.our_start.is_some() {
+            let chain = self
+                .chain
+                .get_or_init(|| seal::Chain::new(&self.revocation_seed));
+            return chain.secret(n.saturating_add(1));
+        }
         shachain::derive(&self.revocation_seed, shachain::MAX_INDEX - n)
     }
 
@@ -707,6 +842,46 @@ impl Machine {
         let point = Hash256(sha256(&secret));
         crate::kdf::wipe(&mut secret);
         point
+    }
+
+    /// Whether this is a sealed channel ([`crate::seal`]).
+    pub fn sealed(&self) -> bool {
+        self.our_start.is_some()
+    }
+
+    /// Records the start of the other side's chain, which completes the
+    /// conditions of a sealed channel. Another one is never taken after it:
+    /// the funding output is made of it.
+    fn record_their_start(&mut self, start: Hash256) -> Result<(), ChannelError> {
+        let Some(ours) = self.our_start else {
+            return Err(ChannelError::Unexpected);
+        };
+        let mut starts = [start; 2];
+        starts[self.our_index] = ours;
+        match self.params.seal {
+            Some(held) if held == starts => return Ok(()),
+            Some(_) => return Err(ChannelError::Unexpected),
+            None => {}
+        }
+        self.journal.append(&Record::Start { start })?;
+        self.params.seal = Some(starts);
+        self.store = shachain::Store::chained(start);
+        Ok(())
+    }
+
+    /// Refuses a state that the chains of a sealed channel have no room for:
+    /// `spare` numbers past the last one a payment may use.
+    fn check_room(&self, n: u64, spare: u64) -> Result<(), ChannelError> {
+        if self.sealed() && n.saturating_add(1) > seal::last_paid() + spare {
+            return Err(ChannelError::Exhausted);
+        }
+        Ok(())
+    }
+
+    /// Whether a sealed channel has come to the end of its chains: it makes
+    /// no more payment, takes no more coins, and closes like any other.
+    pub fn exhausted(&self) -> bool {
+        self.check_room(self.next_state(), 0).is_err()
     }
 
     /// Records the points the counterparty announces at the opening: those
@@ -834,7 +1009,7 @@ impl Machine {
                 &spent,
                 &policy_bytes,
                 their_leaf,
-                &[],
+                params.funding_choices(),
                 &self.their_pubkey,
                 &sigs[tier as usize],
             )
@@ -861,17 +1036,28 @@ impl Machine {
 
     // --- Opening handshake ---------------------------------------------------
 
-    /// Funder: learns the acceptor's key from [`Message::Accept`]. The funding
+    /// Funder: learns the acceptor's key from [`Message::Accept`], and the
+    /// start of its chain from [`Message::AcceptSealed`]. The funding
     /// transaction is built outside the engine (by the wallet); call
     /// [`Machine::funding_created`] once its outpoint is known.
     pub fn on_accept(&mut self, accept: &Message) -> Result<(), ChannelError> {
-        let Message::Accept {
-            acceptor_pubkey,
-            first_hashes,
-        } = accept
-        else {
-            return Err(ChannelError::Unexpected);
+        let (acceptor_pubkey, first_hashes, start) = match accept {
+            Message::Accept {
+                acceptor_pubkey,
+                first_hashes,
+            } => (acceptor_pubkey, first_hashes, None),
+            Message::AcceptSealed {
+                acceptor_pubkey,
+                first_hashes,
+                start,
+            } => (acceptor_pubkey, first_hashes, Some(*start)),
+            _ => return Err(ChannelError::Unexpected),
         };
+        // The kind is the funder's choice, made when it opened: an answer of
+        // the other kind opens nothing.
+        if start.is_some() != self.sealed() {
+            return Err(ChannelError::Unexpected);
+        }
         if self.our_index != FUNDER || self.phase != Phase::Opening {
             return Err(ChannelError::Unexpected);
         }
@@ -889,6 +1075,10 @@ impl Machine {
         self.their_pubkey = acceptor_pubkey.clone();
         if first_hashes.len() != OPENING_POINTS {
             return Err(ChannelError::BadParameters);
+        }
+        // Before the points, which mark the answer as taken.
+        if let Some(start) = start {
+            self.record_their_start(start)?;
         }
         self.record_their_points(first_hashes)?;
         Ok(())
@@ -1165,6 +1355,7 @@ impl Machine {
         }
         self.check_balances(balances)?;
         let n = self.next_state();
+        self.check_room(n, 0)?;
         let tier_sigs = self.sign_their_commitment(n, balances)?;
         // Persist that we are committed to the counterparty's new state before
         // the signature leaves us.
@@ -1219,6 +1410,8 @@ impl Machine {
         if n != self.next_state() {
             return Err(ChannelError::Unexpected);
         }
+        // One more than a payment may take, for the merge of two.
+        self.check_room(n, 1)?;
         self.check_balances(*balances)?;
         // C1: a received update is a payment the proposer makes TO us, so our
         // own balance may only stay the same or rise. A peer that lowers our
@@ -1592,6 +1785,7 @@ impl Machine {
         }
         let funding_input = tx.inputs.len().saturating_sub(1) as u32;
         let n = self.next_state();
+        self.check_room(n, 0)?;
         let params = self.check_splice_tx(&tx, n, funding_input, add)?;
         let stripped = stripped(&tx).encode();
         if stripped.len() > messages::MAX_SPLICE_TX {
@@ -1711,6 +1905,7 @@ impl Machine {
             self.peer_proposal = awaited;
             return Ok(vec![Message::SpliceBusy { state: n }]);
         }
+        self.check_room(n, 0)?;
         let params = self.check_splice_tx(&tx, n, *funding_input, *add)?;
         let adder = 1 - self.our_index;
         let mut bal = self.current_balances();
@@ -1915,7 +2110,7 @@ impl Machine {
             &old.funding_output(),
             &old.funding_policy().encode(),
             (1 - self.our_index) as u8,
-            &[],
+            old.funding_choices(),
             &self.their_pubkey,
             signature,
         )
@@ -2016,7 +2211,7 @@ impl Machine {
                 &spent,
                 &policy_bytes,
                 (1 - us) as u8,
-                &[],
+                old.funding_choices(),
                 &self.their_pubkey,
                 &tier_sigs[tier as usize],
             )
@@ -2280,7 +2475,13 @@ impl Machine {
             key_index: self.key_index,
             // Compaction keeps the salt: dropping it would move the root.
             revocation_salt: self.revocation_salt,
+            seal: self.our_start,
         }];
+        if let Some(starts) = self.params.seal {
+            out.push(Record::Start {
+                start: starts[1 - self.our_index],
+            });
+        }
         if let Some(op) = funding_outpoint {
             out.push(Record::Funded {
                 funding_txid: op.txid,
@@ -2803,7 +3004,7 @@ impl Machine {
             &self.params.funding_output(),
             &self.params.funding_policy().encode(),
             their_leaf,
-            &[],
+            self.params.funding_choices(),
             &self.their_pubkey,
             signature,
         )
@@ -2879,6 +3080,7 @@ impl Machine {
             payout,
             key_index: opened_index,
             revocation_salt,
+            seal: our_start,
             ..
         } = opened
         else {
@@ -2902,6 +3104,8 @@ impl Machine {
             their_pubkey,
             payout,
             revocation_seed,
+            our_start,
+            chain: OnceLock::new(),
             revocation_salt,
             funding_depth,
             journal,
@@ -2937,6 +3141,13 @@ impl Machine {
             splice_height: None,
         };
         m.replay(&records);
+        // The conditions of a sealed channel are made of both starts: with
+        // one missing, every transaction rebuilt would be of the other kind.
+        if m.sealed() && m.params.seal.is_none() && !m.their_points.is_empty() {
+            return Err(ChannelError::Invariant(
+                "a sealed channel without the start of the other side",
+            ));
+        }
         m.compact_if_long()?;
         Ok(m)
     }
@@ -2945,6 +3156,14 @@ impl Machine {
         for rec in records {
             match rec {
                 Record::Opened { .. } => {}
+                Record::Start { start } => {
+                    if let Some(ours) = self.our_start {
+                        let mut starts = [*start; 2];
+                        starts[self.our_index] = ours;
+                        self.params.seal = Some(starts);
+                        self.store = shachain::Store::chained(*start);
+                    }
+                }
                 Record::Funded {
                     funding_txid,
                     funding_index,
@@ -3021,7 +3240,13 @@ impl Machine {
                 }
                 Record::Revocations { state, entries } => {
                     self.revocations_recv = Some(*state);
-                    if let Ok(store) = shachain::Store::restore(entries) {
+                    let store = match self.params.seal {
+                        None => shachain::Store::restore(entries),
+                        Some(starts) => {
+                            shachain::Store::restore_chained(starts[1 - self.our_index], entries)
+                        }
+                    };
+                    if let Ok(store) = store {
                         self.store = store;
                     }
                 }
@@ -3720,6 +3945,9 @@ impl Machine {
     /// The most the peer can pay us now: its balance, less the close
     /// reserve if it opened the channel.
     pub fn remote_sendable(&self) -> u64 {
+        if self.exhausted() {
+            return 0;
+        }
         let peer = 1 - self.our_index;
         let keep = if peer == FUNDER {
             self.funder_reserve()
@@ -3729,8 +3957,12 @@ impl Machine {
         self.current_balances()[peer].saturating_sub(keep)
     }
 
-    /// The most we can pay now: our balance, less the close reserve.
+    /// The most we can pay now: our balance, less the close reserve. Nothing
+    /// once a sealed channel has come to the end of its chains.
     pub fn sendable(&self) -> u64 {
+        if self.exhausted() {
+            return 0;
+        }
         self.current_balances()[self.our_index].saturating_sub(self.close_reserve())
     }
 
@@ -3871,6 +4103,11 @@ impl Machine {
 
     /// Builds the signed penalty transaction that sweeps the counterparty's
     /// revoked `to_local` output to `sweep_to`, paying `fee`.
+    ///
+    /// In a sealed channel it is unsigned, and pays our channel key: the
+    /// condition names it, not a wallet address. Like every output paying a
+    /// channel key, it is then claimed to the wallet
+    /// (`ChannelManager::recover_key_outputs`).
     pub fn build_penalty(
         &self,
         watch: &Watch,
@@ -3890,6 +4127,16 @@ impl Machine {
         let holder = 1 - self.our_index;
         let point = Hash256(sha256(revocation_secret));
         let policy = self.params.to_local_policy(holder, point);
+        if self.sealed() {
+            return Ok(txbuild::forfeit_tx(
+                to_local.outpoint,
+                &to_local.output,
+                &policy,
+                *revocation_secret,
+                self.params.funding[self.our_index],
+                fee,
+            ));
+        }
         Ok(txbuild::penalty_tx(
             to_local.outpoint,
             &to_local.output,

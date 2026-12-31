@@ -3165,7 +3165,7 @@ impl ChannelManager {
         }
         let mut out = Vec::new();
         match msg {
-            ChMsg::Accept { .. } => {
+            ChMsg::Accept { .. } | ChMsg::AcceptSealed { .. } => {
                 // A replayed Accept funds nothing again: the Funding already
                 // built is sent again, if any.
                 if chan.machine.accepted() {
@@ -3460,7 +3460,7 @@ impl ChannelManager {
                     }
                 }
             }
-            ChMsg::Error { .. } | ChMsg::Open { .. } => {}
+            ChMsg::Error { .. } | ChMsg::Open { .. } | ChMsg::OpenSealed { .. } => {}
             // The peer adds coins: our signatures, each once our own
             // commitment on the new funding is persisted — or a refusal,
             // keeping nothing, when a payment of ours crossed it.

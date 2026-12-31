@@ -10,6 +10,10 @@
 //! journals of the versions before.
 //!
 //! A digest that moves is not updated here: the change is undone.
+//!
+//! The same life is then run by a sealed channel ([`crate::seal`]), whose
+//! bytes are frozen in their turn: two wallets, and later every node, must
+//! make the same of them.
 
 use super::machine::{Machine, FIXED_SALT};
 use super::messages::Message;
@@ -70,12 +74,18 @@ fn commitments(b: &mut Bytes, name: &str, f: &Machine, a: &Machine) {
     }
 }
 
-/// The whole life. `Machine::accept` answers the kind it is asked for.
-fn life(b: &mut Bytes) {
+/// The whole life of a channel of either kind. `Machine::accept` answers the
+/// kind it is asked for.
+fn life(b: &mut Bytes, sealed: bool) {
     let dir = tmpdir();
     let (f_payout, a_payout) = (Hash256([0xf0; 32]), Hash256([0xa0; 32]));
     FIXED_SALT.with(|s| s.set(Some([0x51; 32])));
-    let (mut f, open) = Machine::new_funder(
+    let new_funder = if sealed {
+        Machine::new_sealed_funder
+    } else {
+        Machine::new_funder
+    };
+    let (mut f, open) = new_funder(
         dir.join("f.jrnl"),
         NET,
         fkey(),
@@ -113,7 +123,7 @@ fn life(b: &mut Bytes) {
     for tier in FeeTier::ALL {
         b.number(&format!("commitment fee, {tier:?}"), f.commit_fee(tier));
     }
-    b.number("close reserve", txbuild::close_reserve(DELAY, RATE));
+    b.number("close reserve", f.close_reserve());
     let (least, most) = txbuild::close_fee_bounds(f.params());
     b.number("least close fee", least);
     b.number("most close fee", most);
@@ -299,7 +309,7 @@ fn check(got: Bytes, frozen: &[(&str, &str)]) {
 #[test]
 fn a_classic_channel_is_what_it_was_to_the_byte() {
     let mut b = Bytes::default();
-    life(&mut b);
+    life(&mut b, false);
     check(b, CLASSIC);
 }
 
@@ -446,4 +456,155 @@ const CLASSIC: &[(&str, &str)] = &[
     ("the close agreed", "cd5b502bc2a1976d2b94e592"),
     ("closed, journal of f", "9c57e638c5ddc7f25ffd1a5f"),
     ("closed, journal of a", "27633ee14aa1a1ff7e82d0d6"),
+];
+#[test]
+fn a_sealed_channel_is_frozen_too() {
+    let mut b = Bytes::default();
+    life(&mut b, true);
+    check(b, SEALED);
+}
+
+const SEALED: &[(&str, &str)] = &[
+    ("open", "9d5607e663adc0a2273b21e9"),
+    ("accept", "d5a049c567775b2c11e46747"),
+    ("channel id", "311665ffd0fc7f0f4c9dddfd"),
+    ("funding condition", "c65ac207263e831ee3b23fc0"),
+    ("funding output", "9091b8bbfc9446fbb68c4e69"),
+    ("commitment weight", "16006"),
+    ("close weight", "16006"),
+    ("commitment fee, Low", "160"),
+    ("commitment fee, Medium", "640"),
+    ("commitment fee, High", "2560"),
+    ("close reserve", "2560"),
+    ("least close fee", "161"),
+    ("most close fee", "160060"),
+    ("funding", "f456a1f8ddb6a9dff22d1e53"),
+    ("funding signed", "54c9a87e4edfe5d52aa83741"),
+    ("ready, funder", "e0a86e48df650f8f37365e27"),
+    ("ready, acceptor", "a512be349ce27acebadbaf93"),
+    ("state 0, funder alone, Low", "6cf206c50669a53b9fdf9cc6"),
+    ("state 0, funder alone, Medium", "03783b07f67c77a4deb75cef"),
+    ("state 0, funder alone, High", "4a9330afd4d48b3a9d84c7ac"),
+    ("state 0, acceptor alone, Low", "35fdad5da25a1baa77a23367"),
+    (
+        "state 0, acceptor alone, Medium",
+        "e632f911d0883259bab00c16",
+    ),
+    ("state 0, acceptor alone, High", "344ec881cf9a3e3863a40737"),
+    ("opened, journal of f", "4bdfdf0b5cbb54860f04b337"),
+    ("opened, journal of a", "7b80a6a7e010124f27cdcd6a"),
+    ("to the acceptor: update", "4057d02870fe1f9227645f1c"),
+    ("to the acceptor: ack", "12bdf909c5bb815fd2b7ef0f"),
+    ("to the acceptor: revoke", "f390565a70f571e4fc914a9d"),
+    ("state 1, funder alone, Low", "c97a19f079b598a67be051ac"),
+    ("state 1, funder alone, Medium", "878dcc5d8d5cb113f5bc0e06"),
+    ("state 1, funder alone, High", "5340b1d26108d049c9663969"),
+    ("state 1, acceptor alone, Low", "ca088037746e2142096cc3f5"),
+    (
+        "state 1, acceptor alone, Medium",
+        "4cb61b5ce2de72fea9ada3b5",
+    ),
+    ("state 1, acceptor alone, High", "41681545bab39381862efc54"),
+    ("back: update", "27e3db6ba5a73c230a98eafa"),
+    ("back: ack", "0bfbd8d5c2e015747eb674f2"),
+    ("back: revoke", "35158235d9f48d70b515fe1a"),
+    ("penalty", "202fa81844fbf03bdc3c70b9"),
+    ("claim beside the penalty", "e5d5a2774ce6b80bf685d010"),
+    ("crossed, funder", "5a0f54c46c5619e69364185f"),
+    ("crossed, acceptor", "9edbd44226a3203eb64e493e"),
+    ("crossed, answer 1", "ddf5ff39d7afec53925adeb9"),
+    ("crossed, answer 2", "e4815dbde273776039327cc5"),
+    ("crossed, answer 3", "d43e628c9923ccdbb3130cfb"),
+    ("crossed, answer 4", "092ddea82c89ebc6ab1ade16"),
+    ("crossed, answer 5", "03a59177b8dce9a57e817f41"),
+    (
+        "after the crossing, journal of f",
+        "ed91749332a4328c70b2efba",
+    ),
+    (
+        "after the crossing, journal of a",
+        "aaf94d4a3971756b5d05adff",
+    ),
+    ("reestablish, funder", "cc001fb1f9eabe5fe510c16a"),
+    ("reestablish, acceptor", "3cbfc49edb3fab055d99b943"),
+    ("splice", "e5ea81d15ca10baa7463fad1"),
+    ("splice ack", "b8f6d3b3f9f9fbb3f4f45843"),
+    ("splice signature", "6478159abf2edee470a78197"),
+    ("the addition", "dcd13f2c300aa86d941d99a9"),
+    (
+        "during the addition, journal of f",
+        "74899ec2b7e4058d49180d68",
+    ),
+    (
+        "during the addition, journal of a",
+        "fa77cbf721e20aafa96c173d",
+    ),
+    (
+        "addition in no block, funder alone, Low",
+        "6f6ab6a0f918bf1a7f289673",
+    ),
+    (
+        "addition in no block, funder alone, Medium",
+        "ce82baf14baccfe8ae06ba13",
+    ),
+    (
+        "addition in no block, funder alone, High",
+        "733f0cadcd42aec210ea2a74",
+    ),
+    (
+        "addition in no block, acceptor alone, Low",
+        "bf46adfa00353013cb4b0e22",
+    ),
+    (
+        "addition in no block, acceptor alone, Medium",
+        "75807b2087f3ab4b40144283",
+    ),
+    (
+        "addition in no block, acceptor alone, High",
+        "540605c801427f5ed3557a38",
+    ),
+    ("addition over, journal of f", "18a62b7d051a2e70d13159de"),
+    ("addition over, journal of a", "4db6566ab39bac45876d3c2b"),
+    (
+        "addition buried, funder alone, Low",
+        "8c087d50eab18a17257b3610",
+    ),
+    (
+        "addition buried, funder alone, Medium",
+        "064e7ec65c4adb23313f42cd",
+    ),
+    (
+        "addition buried, funder alone, High",
+        "a4334ac8495a2e03e78561fe",
+    ),
+    (
+        "addition buried, acceptor alone, Low",
+        "d2fc5320c8b6c8ed42c29ae2",
+    ),
+    (
+        "addition buried, acceptor alone, Medium",
+        "0e2603490a5ed1ec68e65bd0",
+    ),
+    (
+        "addition buried, acceptor alone, High",
+        "0ba94ae73ebeea6d1efd8643",
+    ),
+    ("after the addition: update", "7e03eeafebbf5fb9a768c35b"),
+    ("after the addition: ack", "08f4c7d07d95bc44d053184d"),
+    ("after the addition: revoke", "40f427b42ac66870ad768c3c"),
+    (
+        "addition forgotten, journal of f",
+        "e31a100a14850f7bb864e56e",
+    ),
+    (
+        "addition forgotten, journal of a",
+        "2b8b76f2efc1e9b076a747c6",
+    ),
+    ("sweep after the delay", "4b951a449be0bb39783a560a"),
+    ("claim of the other side", "329ba7c5c8fd3eecf430b0aa"),
+    ("close", "f9b9bd430ef9a4f3b1650213"),
+    ("close signed", "8ef2b6a1762d7d557725fd97"),
+    ("the close agreed", "cc542abc205d84dda0b14590"),
+    ("closed, journal of f", "78b91da334896972db042c76"),
+    ("closed, journal of a", "e79f6105867e8ee8be3a701f"),
 ];

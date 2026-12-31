@@ -43,6 +43,7 @@ use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use q21_core::address::Network;
 use q21_core::amount::Amount;
@@ -55,6 +56,7 @@ use q21_core::channel::{ChannelError, ChannelKey, Machine, Message, Phase, Revoc
 use q21_core::channel::{MAX_CAPACITY, MIN_CAPACITY};
 use q21_core::consensus::{MIN_OUTPUT_VALUE, UNITS_PER_COIN};
 use q21_core::hash::{tagged_hash_parts, Hash256};
+use q21_core::seal::Chain;
 use q21_core::sha256::sha256;
 use q21_core::shachain;
 use q21_core::tx::{OutPoint, Transaction, TxIn, Witness};
@@ -213,6 +215,8 @@ fn hex(v: &[u8]) -> String {
 struct Puppet {
     key: ChannelKey,
     root: [u8; 32],
+    /// In a sealed channel, a chain of secrets instead of the shachain.
+    chain: Option<&'static Chain>,
     /// FUNDER or ACCEPTOR.
     idx: usize,
     /// The victim's announced revocation points, by state.
@@ -222,10 +226,13 @@ struct Puppet {
 }
 
 impl Puppet {
-    fn new(seed: [u8; 32], root: [u8; 32], idx: usize) -> Puppet {
+    fn new(seed: [u8; 32], root: [u8; 32], idx: usize, sealed: bool) -> Puppet {
+        // Long to make: the puppet has one, whatever the channel.
+        static CHAIN: OnceLock<Chain> = OnceLock::new();
         Puppet {
             key: ChannelKey::from_seed(&seed),
             root,
+            chain: sealed.then(|| CHAIN.get_or_init(|| Chain::new(&[0x77; 32]))),
             idx,
             victim_points: BTreeMap::new(),
             seq: 0,
@@ -239,6 +246,9 @@ impl Puppet {
     }
     /// Our secret of state `n`, derived as the engine derives its own.
     fn secret(&self, n: u64) -> [u8; 32] {
+        if let Some(chain) = self.chain {
+            return chain.secret(n.saturating_add(1));
+        }
         shachain::derive(&self.root, shachain::MAX_INDEX - n)
     }
     fn point(&self, n: u64) -> Hash256 {
@@ -382,7 +392,7 @@ fn deliver(
     scratch: &Path,
 ) -> Result<Vec<Message>, ChannelError> {
     match msg {
-        Message::Open { .. } => {
+        Message::Open { .. } | Message::OpenSealed { .. } => {
             // An Open always reaches a fresh acceptor.
             let path = scratch.join(format!("open-{}.jrnl", rng.next()));
             let r = Machine::accept(
@@ -397,7 +407,9 @@ fn deliver(
             let _ = std::fs::remove_file(&path);
             r.map(|(_, a)| vec![a])
         }
-        Message::Accept { .. } => v.on_accept(msg).map(|()| Vec::new()),
+        Message::Accept { .. } | Message::AcceptSealed { .. } => {
+            v.on_accept(msg).map(|()| Vec::new())
+        }
         Message::Funding { .. } => v.on_funding(msg).map(|m| vec![m]),
         Message::FundingSigned { .. } => v.on_funding_signed(msg).map(|()| Vec::new()),
         Message::Ready { .. } => v.on_ready(msg).map(|()| Vec::new()),
@@ -585,6 +597,16 @@ fn mutate_fields(rng: &mut Rng, m: &Message) -> Message {
         }
         Message::Funding { funding_index, .. } => *funding_index ^= 1,
         Message::Open { capacity, .. } => *capacity = rng.edge(&[*capacity, MIN_CAPACITY]),
+        Message::OpenSealed {
+            capacity, start, ..
+        } => {
+            if rng.one_in(2) {
+                *capacity = rng.edge(&[*capacity, MIN_CAPACITY]);
+            } else {
+                *start = Hash256(rng.bytes32());
+            }
+        }
+        Message::AcceptSealed { start, .. } => *start = Hash256(rng.bytes32()),
         Message::Accept { .. } | Message::FundingSigned { .. } | Message::Error { .. } => {}
     }
     m
@@ -690,7 +712,7 @@ const CORPUS_KEEP: usize = 8;
 const CORPUS_MAX: usize = 160;
 
 impl Episode {
-    fn open(rng: &mut Rng, victim_is_funder: bool) -> Episode {
+    fn open(rng: &mut Rng, victim_is_funder: bool, sealed: bool) -> Episode {
         let dir = TempDir::new("eng");
         let vseed = rng.bytes32();
         let pseed = rng.bytes32();
@@ -702,8 +724,13 @@ impl Episode {
         let jpath = dir.path().join("victim.jrnl");
         let mut corpus = Vec::new();
         let (v, p, us) = if victim_is_funder {
-            let mut p = Puppet::new(pseed, proot, ACCEPTOR);
-            let (mut v, open) = Machine::new_funder(
+            let mut p = Puppet::new(pseed, proot, ACCEPTOR, sealed);
+            let new_funder = if sealed {
+                Machine::new_sealed_funder
+            } else {
+                Machine::new_funder
+            };
+            let (mut v, open) = new_funder(
                 &jpath,
                 NET,
                 Box::new(ChannelKey::from_seed(&vseed)),
@@ -716,15 +743,24 @@ impl Episode {
                 PUPPET_PAYOUT,
             )
             .expect("new_funder");
-            if let Message::Open { first_hashes, .. } = &open {
+            if let Message::Open { first_hashes, .. } | Message::OpenSealed { first_hashes, .. } =
+                &open
+            {
                 for (i, h) in first_hashes.iter().enumerate() {
                     p.victim_points.insert(i as u64, *h);
                 }
             }
             corpus.push(open);
-            let accept = Message::Accept {
-                acceptor_pubkey: p.pubkey(),
-                first_hashes: vec![p.point(0), p.point(1)],
+            let accept = match p.chain {
+                None => Message::Accept {
+                    acceptor_pubkey: p.pubkey(),
+                    first_hashes: vec![p.point(0), p.point(1)],
+                },
+                Some(chain) => Message::AcceptSealed {
+                    acceptor_pubkey: p.pubkey(),
+                    first_hashes: vec![p.point(0), p.point(1)],
+                    start: chain.start(),
+                },
             };
             v.on_accept(&accept).expect("on_accept");
             corpus.push(accept);
@@ -736,13 +772,23 @@ impl Episode {
             corpus.push(fs);
             (v, p, FUNDER)
         } else {
-            let mut p = Puppet::new(pseed, proot, FUNDER);
-            let open = Message::Open {
-                capacity: CAP,
-                delay: DELAY,
-                funding_depth: DEPTH,
-                funder_pubkey: p.pubkey(),
-                first_hashes: vec![p.point(0), p.point(1)],
+            let mut p = Puppet::new(pseed, proot, FUNDER, sealed);
+            let open = match p.chain {
+                None => Message::Open {
+                    capacity: CAP,
+                    delay: DELAY,
+                    funding_depth: DEPTH,
+                    funder_pubkey: p.pubkey(),
+                    first_hashes: vec![p.point(0), p.point(1)],
+                },
+                Some(chain) => Message::OpenSealed {
+                    capacity: CAP,
+                    delay: DELAY,
+                    funding_depth: DEPTH,
+                    funder_pubkey: p.pubkey(),
+                    first_hashes: vec![p.point(0), p.point(1)],
+                    start: chain.start(),
+                },
             };
             let (mut v, accept) = Machine::accept(
                 &jpath,
@@ -754,7 +800,9 @@ impl Episode {
                 PUPPET_PAYOUT,
             )
             .expect("accept");
-            if let Message::Accept { first_hashes, .. } = &accept {
+            if let Message::Accept { first_hashes, .. }
+            | Message::AcceptSealed { first_hashes, .. } = &accept
+            {
                 for (i, h) in first_hashes.iter().enumerate() {
                     p.victim_points.insert(i as u64, *h);
                 }
@@ -792,6 +840,7 @@ impl Episode {
         e.p.seq = 1;
         e.remember(pr);
         assert_eq!(e.v.phase(), Phase::Open);
+        assert_eq!(e.v.sealed(), sealed);
         e.invariants("open");
         e
     }
@@ -2336,8 +2385,14 @@ impl Episode {
 }
 
 /// One episode of `steps` random moves. Returns at the first close.
-fn run_episode(rng: &mut Rng, victim_is_funder: bool, steps: usize, stats: &mut Stats) {
-    let mut e = Episode::open(rng, victim_is_funder);
+fn run_episode(
+    rng: &mut Rng,
+    victim_is_funder: bool,
+    sealed: bool,
+    steps: usize,
+    stats: &mut Stats,
+) {
+    let mut e = Episode::open(rng, victim_is_funder, sealed);
     for step in 0..steps {
         if e.v.phase() != Phase::Open {
             break;
@@ -2442,8 +2497,27 @@ fn run_episode(rng: &mut Rng, victim_is_funder: bool, steps: usize, stats: &mut 
     }
 }
 
-#[test]
-fn engine_survives_a_hostile_funder() {
+/// Both kinds of channel, one test each: `sealed` is the kind.
+macro_rules! of_both_kinds {
+    ($($run:ident: $classic:ident, $sealed:ident;)*) => {
+        $(#[test]
+        fn $classic() {
+            $run(false);
+        }
+        #[test]
+        fn $sealed() {
+            $run(true);
+        })*
+    };
+}
+
+of_both_kinds! {
+    hostile_funder: engine_survives_a_hostile_funder, a_sealed_channel_survives_a_hostile_funder;
+    hostile_acceptor: engine_survives_a_hostile_acceptor, a_sealed_channel_survives_a_hostile_acceptor;
+    mutated_frames: mutated_frames_never_move_the_channel, mutated_frames_never_move_a_sealed_channel;
+}
+
+fn hostile_funder(sealed: bool) {
     // The victim accepted the channel: it starts with nothing, and every
     // coin it holds came from the hostile side.
     let mut rng = Rng(0x5150_2131_C4A7_0001);
@@ -2452,14 +2526,13 @@ fn engine_survives_a_hostile_funder() {
     let mut done = 0;
     while done < total {
         let steps = 40 + rng.below(40) as usize;
-        run_episode(&mut rng, false, steps.min(total - done), &mut stats);
+        run_episode(&mut rng, false, sealed, steps.min(total - done), &mut stats);
         done += steps;
     }
     stats.print("hostile funder");
 }
 
-#[test]
-fn engine_survives_a_hostile_acceptor() {
+fn hostile_acceptor(sealed: bool) {
     // The victim opened the channel and holds its whole capacity at first.
     let mut rng = Rng(0x5150_2131_C4A7_0002);
     let mut stats = Stats::default();
@@ -2467,7 +2540,7 @@ fn engine_survives_a_hostile_acceptor() {
     let mut done = 0;
     while done < total {
         let steps = 40 + rng.below(40) as usize;
-        run_episode(&mut rng, true, steps.min(total - done), &mut stats);
+        run_episode(&mut rng, true, sealed, steps.min(total - done), &mut stats);
         done += steps;
     }
     stats.print("hostile acceptor");
@@ -2475,13 +2548,12 @@ fn engine_survives_a_hostile_acceptor() {
 
 /// Thousands of replays, reflections and mutations of a rich corpus, each
 /// delivered to every handler that can take it.
-#[test]
-fn mutated_frames_never_move_the_channel() {
+fn mutated_frames(sealed: bool) {
     let mut rng = Rng(0x5150_2131_C4A7_0003);
     let mut stats = Stats::default();
     let total = rounds(4000);
     for victim_is_funder in [false, true] {
-        let mut e = Episode::open(&mut rng, victim_is_funder);
+        let mut e = Episode::open(&mut rng, victim_is_funder, sealed);
         // Warm-up: a history with every kind of frame in it.
         if !victim_is_funder {
             e.puppet_pays(10 * UNITS_PER_COIN).expect("payment");

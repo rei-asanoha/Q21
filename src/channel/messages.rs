@@ -42,6 +42,8 @@ const T_SPLICE_SIG: u8 = 16;
 const T_SPLICE_LOCKED: u8 = 17;
 const T_SPLICE_BUSY: u8 = 18;
 const T_BEHIND_PROOF: u8 = 19;
+const T_OPEN_SEALED: u8 = 20;
+const T_ACCEPT_SEALED: u8 = 21;
 
 /// Largest splice transaction a [`Message::Splice`] carries, stripped of its
 /// witnesses: some forty inputs. With its three tier signatures the frame
@@ -100,6 +102,24 @@ pub enum Message {
     Accept {
         acceptor_pubkey: Vec<u8>,
         first_hashes: Vec<Hash256>,
+    },
+    /// [`Message::Open`] for a sealed channel ([`crate::seal`]), with the
+    /// start of the funder's chain of secrets. Only for a peer that announces
+    /// it reads one ([`crate::wire::SEAL_CAPABILITY`]).
+    OpenSealed {
+        capacity: u64,
+        delay: u16,
+        funding_depth: u16,
+        funder_pubkey: Vec<u8>,
+        first_hashes: Vec<Hash256>,
+        start: Hash256,
+    },
+    /// [`Message::Accept`] for a sealed channel, with the start of the
+    /// acceptor's chain: the only answer to [`Message::OpenSealed`].
+    AcceptSealed {
+        acceptor_pubkey: Vec<u8>,
+        first_hashes: Vec<Hash256>,
+        start: Hash256,
     },
     /// Funder → acceptor: the funding outpoint and the funder's signatures of
     /// the acceptor's first commitment (all tiers).
@@ -335,6 +355,31 @@ impl Message {
                 write_crypto(&mut w, acceptor_pubkey);
                 write_hashes(&mut w, first_hashes);
             }
+            Message::OpenSealed {
+                capacity,
+                delay,
+                funding_depth,
+                funder_pubkey,
+                first_hashes,
+                start,
+            } => {
+                w.u8(T_OPEN_SEALED).u64(*capacity);
+                w.bytes(&delay.to_le_bytes());
+                w.bytes(&funding_depth.to_le_bytes());
+                write_crypto(&mut w, funder_pubkey);
+                write_hashes(&mut w, first_hashes);
+                w.bytes(start.as_bytes());
+            }
+            Message::AcceptSealed {
+                acceptor_pubkey,
+                first_hashes,
+                start,
+            } => {
+                w.u8(T_ACCEPT_SEALED);
+                write_crypto(&mut w, acceptor_pubkey);
+                write_hashes(&mut w, first_hashes);
+                w.bytes(start.as_bytes());
+            }
             Message::Funding {
                 funding_txid,
                 funding_index,
@@ -466,6 +511,19 @@ impl Message {
             T_ACCEPT => Message::Accept {
                 acceptor_pubkey: read_pubkey(&mut r)?,
                 first_hashes: read_hashes(&mut r)?,
+            },
+            T_OPEN_SEALED => Message::OpenSealed {
+                capacity: r.u64()?,
+                delay: u16::from_le_bytes([r.u8()?, r.u8()?]),
+                funding_depth: u16::from_le_bytes([r.u8()?, r.u8()?]),
+                funder_pubkey: read_pubkey(&mut r)?,
+                first_hashes: read_hashes(&mut r)?,
+                start: Hash256(r.array32()?),
+            },
+            T_ACCEPT_SEALED => Message::AcceptSealed {
+                acceptor_pubkey: read_pubkey(&mut r)?,
+                first_hashes: read_hashes(&mut r)?,
+                start: Hash256(r.array32()?),
             },
             T_FUNDING => {
                 let funding_txid = Hash256(r.array32()?);

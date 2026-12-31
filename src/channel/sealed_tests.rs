@@ -3,9 +3,16 @@
 //! What a sealed channel shares with a classic one is tested by the tests of
 //! the classic one, run again on a sealed pair (`both_kinds`, below).
 
+use super::journal::{self, Record};
 use super::keys::{ChannelKey, Signer};
-use super::tests::{CAP, DELAY, NET, RATE};
+use super::machine::{ChannelError, Machine, Phase};
+use super::messages::Message;
+use super::tests::{
+    accept, akey, fkey, new_funder, on_channels, open_pair, pay, tmpdir, Kind, CAP, DELAY, DEPTH,
+    NET, RATE,
+};
 use super::txbuild::{self, ChannelParams, FeeTier, ACCEPTOR, FUNDER};
+use super::watcher::Watch;
 use crate::amount::Amount;
 use crate::consensus::WITNESS_DISCOUNT;
 use crate::hash::Hash256;
@@ -339,4 +346,629 @@ fn the_fee_of_a_penalty_rises_block_by_block_to_the_most() {
             Ok(Amount::from_units(most))
         );
     }
+}
+
+// --- The machine -------------------------------------------------------------
+
+/// Runs `test` on a sealed pair, freshly opened, in its own folder.
+fn on_a_sealed_pair(test: fn(&std::path::Path, Machine, Machine)) {
+    thread_local!(static TEST: std::cell::Cell<Option<Tested>> = const { std::cell::Cell::new(None) });
+    type Tested = fn(&std::path::Path, Machine, Machine);
+    TEST.with(|t| t.set(Some(test)));
+    on_channels(Kind::Sealed, || {
+        let dir = tmpdir();
+        let (f, a) = open_pair(&dir);
+        assert!(f.sealed() && a.sealed());
+        TEST.with(|t| t.get()).unwrap()(&dir, f, a);
+    });
+}
+
+/// Opens as far as the acceptor's answer: the funder, its opening, the
+/// acceptor and its answer.
+fn answered(dir: &std::path::Path) -> (Machine, Message, Machine, Message) {
+    let (fp, ap) = (Hash256([0xf0; 32]), Hash256([0xa0; 32]));
+    let (f, open) = new_funder(
+        dir.join("f.jrnl"),
+        NET,
+        fkey(),
+        akey().pubkey().to_vec(),
+        CAP,
+        DELAY,
+        DEPTH,
+        RATE,
+        fp,
+        ap,
+    )
+    .unwrap();
+    let (a, answer) = accept(dir.join("a.jrnl"), NET, akey(), RATE, &open, ap, fp).unwrap();
+    (f, open, a, answer)
+}
+
+/// The two messages of its opening round trip, and nothing shorter, longer or
+/// of the other kind reads as one.
+#[test]
+fn the_opening_messages_round_trip() {
+    on_channels(Kind::Sealed, || {
+        let (_f, open, _a, answer) = answered(&tmpdir());
+        for (m, tag) in [(&open, 20u8), (&answer, 21)] {
+            let bytes = m.encode();
+            assert_eq!(bytes[..2], [super::messages::WIRE_VERSION, tag]);
+            assert_eq!(Message::decode(&bytes).as_ref(), Ok(m));
+            assert!(Message::decode(&bytes[..bytes.len() - 1]).is_err());
+            assert!(Message::decode(&[&bytes[..], &[0]].concat()).is_err());
+            // The older form is the same but for its tag and the start.
+            let mut older = bytes[..bytes.len() - 32].to_vec();
+            older[1] = tag - 19;
+            match (Message::decode(&older).unwrap(), m) {
+                (
+                    Message::Open {
+                        capacity,
+                        first_hashes,
+                        ..
+                    },
+                    Message::OpenSealed {
+                        capacity: c,
+                        first_hashes: h,
+                        ..
+                    },
+                ) => assert_eq!((&capacity, &first_hashes), (c, h)),
+                (
+                    Message::Accept { first_hashes, .. },
+                    Message::AcceptSealed {
+                        first_hashes: h, ..
+                    },
+                ) => assert_eq!(&first_hashes, h),
+                other => panic!("{other:?}"),
+            }
+        }
+    });
+}
+
+/// The kind is agreed by the two messages of the opening, or nothing opens:
+/// neither side can end up with a funding condition the other would not
+/// recognize.
+#[test]
+fn an_answer_of_the_other_kind_opens_nothing() {
+    let classic = {
+        let (_f, _open, _a, answer) = answered(&tmpdir());
+        answer
+    };
+    thread_local!(static CLASSIC: std::cell::RefCell<Option<Message>> =
+        const { std::cell::RefCell::new(None) });
+    let mut sealed = None;
+    CLASSIC.with(|c| *c.borrow_mut() = Some(classic));
+    on_channels(Kind::Sealed, || {
+        let (mut f, _open, _a, answer) = answered(&tmpdir());
+        CLASSIC.with(|c| {
+            let classic = c.borrow_mut().replace(answer).unwrap();
+            assert_eq!(f.on_accept(&classic), Err(ChannelError::Unexpected));
+            assert!(!f.accepted());
+        });
+    });
+    CLASSIC.with(|c| sealed = c.borrow_mut().take());
+    let (mut f, _open, _a, _) = answered(&tmpdir());
+    assert_eq!(f.on_accept(&sealed.unwrap()), Err(ChannelError::Unexpected));
+    assert!(!f.accepted() && !f.sealed());
+}
+
+/// An opening announces the points of two states, sealed or not.
+#[test]
+fn a_sealed_opening_announces_exactly_two_points() {
+    on_channels(Kind::Sealed, || {
+        let dir = tmpdir();
+        let (mut f, mut open, _a, mut answer) = answered(&dir);
+        for m in [&mut open, &mut answer] {
+            let (Message::OpenSealed { first_hashes, .. }
+            | Message::AcceptSealed { first_hashes, .. }) = m
+            else {
+                panic!("{m:?}")
+            };
+            first_hashes.push(Hash256([0x66; 32]));
+        }
+        let to = Hash256([0; 32]);
+        let refused = accept(dir.join("b.jrnl"), NET, akey(), RATE, &open, to, to);
+        assert!(refused.is_err());
+        assert!(f.on_accept(&answer).is_err());
+    });
+}
+
+/// A power cut at any write of the opening, on either side. Reopened, the
+/// machine is a sealed one; the start is on disk before the points that mark
+/// the answer as taken, so no journal says "accepted" without it; and once it
+/// is there, no other start is ever taken in its place.
+#[test]
+fn a_cut_at_every_write_of_the_opening_leaves_no_half_channel() {
+    on_channels(Kind::Sealed, || {
+        let dir = tmpdir();
+        let (mut f, _open, a, answer) = answered(&dir);
+        f.on_accept(&answer).unwrap();
+        let whole = f.params().clone();
+        assert_eq!(a.params(), &whole);
+        drop((f, a));
+        let Message::AcceptSealed {
+            acceptor_pubkey,
+            first_hashes,
+            start,
+        } = answer.clone()
+        else {
+            panic!()
+        };
+        for side in ["f", "a"] {
+            let raw = std::fs::read(dir.join(format!("{side}.jrnl"))).unwrap();
+            let records = journal::replay(&raw);
+            assert!(matches!(records[0], Record::Opened { seal: Some(_), .. }));
+            assert!(matches!(records[1], Record::Start { .. }));
+            assert!(matches!(records[2], Record::TheirPoint { state: 0, .. }));
+            assert_eq!(records.len(), 4);
+            for bytes in 0..=raw.len() {
+                // Every record boundary, and a few torn writes.
+                let kept = journal::replay(&raw[..bytes]).len();
+                if kept == 0
+                    || (bytes % 97 != 0 && journal::replay(&raw[..bytes - 1]).len() == kept)
+                {
+                    continue;
+                }
+                let path = dir.join("cut.jrnl");
+                std::fs::write(&path, &raw[..bytes]).unwrap();
+                let key = if side == "f" { fkey() } else { akey() };
+                let mut m = Machine::reopen(&path, NET, key, RATE).unwrap();
+                assert!(m.sealed());
+                assert_eq!(m.phase(), Phase::Opening);
+                assert_eq!(m.params().seal.is_some(), kept >= 2);
+                if kept >= 2 {
+                    assert_eq!(m.params(), &whole);
+                }
+                if side == "a" {
+                    continue;
+                }
+                assert_eq!(m.accepted(), kept >= 3, "{kept} records");
+                if kept == 1 || kept == 2 {
+                    let other = Message::AcceptSealed {
+                        acceptor_pubkey: acceptor_pubkey.clone(),
+                        first_hashes: first_hashes.clone(),
+                        start: Hash256([0x99; 32]),
+                    };
+                    if kept == 2 {
+                        assert_eq!(m.on_accept(&other), Err(ChannelError::Unexpected));
+                    }
+                    m.on_accept(&answer).unwrap();
+                    assert_eq!(m.params(), &whole);
+                    assert_ne!(start, Hash256([0x99; 32]));
+                }
+            }
+        }
+    });
+}
+
+/// A journal that lacks the start of the other side, and yet its points, is
+/// refused: every transaction would be rebuilt under the wrong condition.
+#[test]
+fn a_journal_without_the_start_is_refused() {
+    on_a_sealed_pair(|dir, f, a| {
+        drop((f, a));
+        let path = dir.join("f.jrnl");
+        let mut records = journal::replay(&std::fs::read(&path).unwrap());
+        records.retain(|r| !matches!(r, Record::Start { .. }));
+        std::fs::remove_file(&path).unwrap();
+        let (mut j, _) = journal::Journal::open(&path).unwrap();
+        for r in &records {
+            j.append(r).unwrap();
+        }
+        drop(j);
+        assert!(matches!(
+            Machine::reopen(&path, NET, fkey(), RATE),
+            Err(ChannelError::Invariant(_))
+        ));
+    });
+}
+
+/// Attacks 8 and 15 on one machine: whatever state it gave up a side puts on
+/// the chain, at any fee, the first one included, the other knows it and
+/// takes the whole of it with no signature; the latest state is not punished.
+#[test]
+fn every_state_given_up_is_taken_back_without_a_signature() {
+    on_a_sealed_pair(|_, mut f, mut a| {
+        let mut given_up = Vec::new();
+        let mut bal = [CAP - 5_000_000, 5_000_000];
+        pay(&mut f, &mut a, bal);
+        given_up.push((0, f.signed_commitment_at(0, FeeTier::High).unwrap(), true));
+        for n in 1..=6u64 {
+            for (m, funder) in [(&f, true), (&a, false)] {
+                for tier in FeeTier::ALL {
+                    given_up.push((n, m.signed_commitment_at(n, tier).unwrap(), funder));
+                }
+            }
+            let (x, y, side) = if n % 2 == 0 {
+                (&mut f, &mut a, FUNDER)
+            } else {
+                (&mut a, &mut f, ACCEPTOR)
+            };
+            bal[side] -= 100_000 * n;
+            bal[1 - side] += 100_000 * n;
+            pay(x, y, bal);
+        }
+        for (n, tx, funder) in given_up {
+            assert_eq!(tx.lock_time ^ f.params().obscurer(), n + 1);
+            let victim = if funder { &a } else { &f };
+            let watch = victim.identify_spend(&tx);
+            let Watch::RevokedByPeer {
+                state, to_local, ..
+            } = &watch
+            else {
+                panic!("state {n}: {watch:?}")
+            };
+            assert_eq!(*state, n);
+            let nowhere = Hash256([0xee; 32]);
+            let penalty = victim.build_penalty(&watch, nowhere, 9_190).unwrap();
+            assert_eq!(
+                judge(&penalty, &to_local.output, 10, 11),
+                Ok(Amount::from_units(9_190))
+            );
+            let ours = victim.params().funding[victim.our_index()];
+            assert_eq!(penalty.outputs[0].pubkey_hash, ours);
+            // The condition and the secret are all there is: no key signed.
+            assert_eq!(penalty.weight(WITNESS_DISCOUNT), 919);
+        }
+        for (m, other) in [(&f, &a), (&a, &f)] {
+            let latest = m.closing_commitment(FeeTier::Low).unwrap();
+            assert!(matches!(
+                other.identify_spend(&latest),
+                Watch::PeerLatest { state: 7, .. }
+            ));
+            assert!(matches!(
+                m.identify_spend(&latest),
+                Watch::OurCommitment { state: 7, .. }
+            ));
+        }
+    });
+}
+
+/// The peer gave a start that is no chain's. Nothing shows it at the opening;
+/// its first revocation does, and is refused. The channel stops there: this
+/// side reveals nothing, makes no other payment, and closes alone.
+#[test]
+fn a_false_start_stops_the_channel_at_its_first_payment() {
+    on_channels(Kind::Sealed, || {
+        let dir = tmpdir();
+        let (mut f, _open, a, mut answer) = answered(&dir);
+        let Message::AcceptSealed { start, .. } = &mut answer else {
+            panic!()
+        };
+        *start = Hash256([0x31; 32]);
+        f.on_accept(&answer).unwrap();
+        // The acceptor that lies knows what it said: its own journal, with
+        // the same false start in our place, signs the same conditions.
+        drop(a);
+        let path = dir.join("a.jrnl");
+        let mut records = journal::replay(&std::fs::read(&path).unwrap());
+        let Record::Opened { seal, .. } = &mut records[0] else {
+            panic!()
+        };
+        *seal = Some(Hash256([0x31; 32]));
+        std::fs::remove_file(&path).unwrap();
+        let (mut j, _) = journal::Journal::open(&path).unwrap();
+        for r in &records {
+            j.append(r).unwrap();
+        }
+        drop(j);
+        let mut a = Machine::reopen(&path, NET, akey(), RATE).unwrap();
+        assert_eq!(f.params(), a.params());
+        let funding = f.funding_created(FUNDING).unwrap();
+        let signed = a.on_funding(&funding).unwrap();
+        f.on_funding_signed(&signed).unwrap();
+        f.funding_confirmed().unwrap();
+        a.funding_confirmed().unwrap();
+
+        let update = f.propose([CAP - 1_000_000, 1_000_000]).unwrap();
+        let ack = a.on_update(&update).unwrap();
+        for _ in 0..2 {
+            assert_eq!(f.on_ack(&ack), Err(ChannelError::BadRevocation));
+        }
+        let kept = journal::replay(&std::fs::read(dir.join("f.jrnl")).unwrap());
+        assert!(!kept.iter().any(|r| matches!(
+            r,
+            Record::RevocationSent { .. } | Record::RevocationRecv { .. }
+        )));
+        assert!(f.propose([CAP - 2_000_000, 2_000_000]).is_err());
+        let alone = f.closing_commitment(FeeTier::High).unwrap();
+        judge(&alone, &f.funding_output(), 1, 2).expect("closed alone");
+    });
+}
+
+/// A secret that matches the point announced for its state, and yet is not
+/// the next of the chain, is refused: with it, the secrets after it would no
+/// longer say it.
+#[test]
+fn a_secret_must_be_the_next_of_the_chain() {
+    on_channels(Kind::Sealed, || {
+        let dir = tmpdir();
+        let (mut f, _open, mut a, mut answer) = answered(&dir);
+        let alien = [0x44; 32];
+        let Message::AcceptSealed { first_hashes, .. } = &mut answer else {
+            panic!()
+        };
+        first_hashes[1] = Hash256(sha256(&alien));
+        f.on_accept(&answer).unwrap();
+        let funding = f.funding_created(FUNDING).unwrap();
+        f.on_funding_signed(&a.on_funding(&funding).unwrap())
+            .unwrap();
+        f.funding_confirmed().unwrap();
+        a.funding_confirmed().unwrap();
+        // State 0 is given up as it should: the alien point was state 1's.
+        let update = f.propose([CAP - 1_000_000, 1_000_000]).unwrap();
+        // The acceptor cannot check a signature over its commitment under a
+        // point that is not its own: the lie stops here, on its own side.
+        assert_eq!(a.on_update(&update), Err(ChannelError::BadSignature));
+
+        // Told directly to the store, as if it had signed all the same.
+        let mut s = crate::shachain::Store::chained(chains()[1].start());
+        let top = crate::shachain::MAX_INDEX;
+        s.insert(chains()[1].secret(1), top).unwrap();
+        assert!(s.insert(alien, top - 1).is_err());
+        assert_eq!(s.get(top), Some(chains()[1].secret(1)));
+    });
+}
+
+/// The end of the chain: payments stop at the same number on both sides, two
+/// that cross there still merge, nothing can be added any more, and the
+/// channel closes by agreement. What can be sent is told as nothing.
+#[test]
+fn at_the_end_of_the_chain_payments_stop_and_the_channel_closes() {
+    for crossing in [false, true] {
+        thread_local!(static CROSSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        CROSSING.with(|c| c.set(crossing));
+        on_a_sealed_pair(|_, mut f, mut a| {
+            // State 3 carries number 4.
+            crate::seal::tests::NEARER_END.with(|k| k.set(Some(4)));
+            let mut bal = [CAP - 5_000_000, 5_000_000];
+            pay(&mut f, &mut a, bal);
+            pay(&mut a, &mut f, [bal[0] + 1_000, bal[1] - 1_000]);
+            bal = f.balances();
+            assert!(f.sendable() > 0 && a.sendable() > 0);
+            if CROSSING.with(|c| c.get()) {
+                let uf = f.propose([bal[0] - 700, bal[1] + 700]).unwrap();
+                let ua = a.propose([bal[0] + 300, bal[1] - 300]).unwrap();
+                let mut to_a = vec![uf];
+                let mut to_f = vec![ua];
+                while !to_a.is_empty() || !to_f.is_empty() {
+                    let (me, inbox, outbox) = if to_a.is_empty() {
+                        (&mut f, &mut to_f, &mut to_a)
+                    } else {
+                        (&mut a, &mut to_a, &mut to_f)
+                    };
+                    let m = inbox.remove(0);
+                    outbox.extend(match &m {
+                        Message::Update { .. } => me.on_peer_update(&m).unwrap(),
+                        Message::Ack { .. } => vec![me.on_ack(&m).unwrap()],
+                        _ => {
+                            me.on_revoke(&m).unwrap();
+                            me.merge_if_ready().unwrap().into_iter().collect()
+                        }
+                    });
+                }
+                bal = [bal[0] - 400, bal[1] + 400];
+                assert_eq!(f.local_commit_number(), Some(4), "merged past the last");
+            } else {
+                bal = [bal[0] - 700, bal[1] + 700];
+                pay(&mut f, &mut a, bal);
+                assert_eq!(f.local_commit_number(), Some(3), "the last payment");
+            }
+            assert_eq!((f.balances(), a.balances()), (bal, bal));
+            for m in [&mut f, &mut a] {
+                assert_eq!((m.sendable(), m.remote_sendable()), (0, 0));
+                let less = m.our_index();
+                let mut next = bal;
+                next[less] -= 10;
+                next[1 - less] += 10;
+                assert_eq!(m.propose(next), Err(ChannelError::Exhausted));
+                let coin = super::splice_tests::coin(9);
+                let tx = super::splice_tests::splice_tx(m, &coin, super::splice_tests::ADD);
+                assert_eq!(
+                    m.propose_splice(super::splice_tests::ADD, tx),
+                    Err(ChannelError::Exhausted)
+                );
+                assert!(!m.update_in_flight());
+            }
+            let close = f.propose_close(20_000).unwrap();
+            let agreed = a.on_close(&close).unwrap();
+            let tx = f.on_close_signed(&agreed).unwrap();
+            judge(&tx, &f.funding_output(), 1, 2).expect("closed by agreement");
+        });
+    }
+}
+
+/// A peer that pays past the end is refused before anything is signed.
+#[test]
+fn a_payment_past_the_end_is_refused_by_the_one_paid() {
+    on_a_sealed_pair(|_, mut f, mut a| {
+        let bal = [CAP - 5_000_000, 5_000_000];
+        pay(&mut f, &mut a, bal);
+        let end = |k| crate::seal::tests::NEARER_END.with(|e| e.set(Some(k)));
+        // The payer alone believes there is room: state 2 is number 3, one
+        // more than the last for the one paid is 2.
+        let update = f.propose([bal[0] - 10, bal[1] + 10]).unwrap();
+        end(1);
+        let before = a.digest();
+        assert_eq!(a.on_update(&update), Err(ChannelError::Exhausted));
+        assert_eq!(a.digest(), before);
+    });
+}
+
+/// So is an addition: its own state is the last a chain can hold, and none
+/// begins past it on either side.
+#[test]
+fn an_addition_past_the_end_is_refused_on_both_sides() {
+    use super::splice_tests::{coin, splice_tx, ADD};
+    on_a_sealed_pair(|_, mut f, mut a| {
+        pay(&mut f, &mut a, [CAP - 5_000_000, 5_000_000]);
+        let end = |k| crate::seal::tests::NEARER_END.with(|e| e.set(Some(k)));
+        // State 2 carries number 3.
+        end(2);
+        let tx = splice_tx(&f, &coin(9), ADD);
+        let refused = Err(ChannelError::Exhausted);
+        assert_eq!(f.propose_splice(ADD, tx.clone()), refused);
+        end(3);
+        let asked = f.propose_splice(ADD, tx).unwrap();
+        end(2);
+        let before = a.digest();
+        assert_eq!(a.on_splice(&asked), Err(ChannelError::Exhausted));
+        assert_eq!(a.digest(), before);
+        end(3);
+        assert!(!a.on_splice(&asked).unwrap().is_empty());
+    });
+}
+
+/// The opener keeps the fee of a close alone, which is heavier here, and can
+/// send the rest to the last unit.
+#[test]
+fn the_opener_keeps_the_reserve_of_a_sealed_channel() {
+    on_a_sealed_pair(|_, mut f, mut a| {
+        let reserve = f.close_reserve();
+        assert_eq!(reserve, txbuild::sealed_close_reserve(DELAY, RATE));
+        assert_eq!((f.sendable(), a.close_reserve()), (CAP - reserve, 0));
+        assert_eq!(
+            f.propose([reserve - 1, CAP - reserve + 1]),
+            Err(ChannelError::BadBalances)
+        );
+        pay(&mut f, &mut a, [reserve, CAP - reserve]);
+        assert_eq!(f.sendable(), 0);
+        let alone = f.closing_commitment(FeeTier::High).unwrap();
+        judge(&alone, &f.funding_output(), 1, 2).expect("paid by the reserve");
+    });
+}
+
+/// The journal of a channel holds one secret of the other side after a
+/// compaction, however many it gave, and reads back to the same machine.
+#[test]
+fn a_compacted_journal_holds_one_secret_and_both_starts() {
+    on_a_sealed_pair(|dir, mut f, mut a| {
+        let mut bal = [CAP - 5_000_000, 5_000_000];
+        for _ in 0..9 {
+            pay(&mut f, &mut a, bal);
+            bal = [bal[0] - 10, bal[1] + 10];
+        }
+        f.compact().unwrap();
+        let d = f.digest();
+        let raw = std::fs::read(dir.join("f.jrnl")).unwrap();
+        let records = journal::replay(&raw);
+        assert!(matches!(
+            records[..2],
+            [Record::Opened { seal: Some(_), .. }, Record::Start { .. }]
+        ));
+        let held: Vec<usize> = records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Revocations { entries, .. } => Some(entries.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(held, [1]);
+        let params = f.params().clone();
+        drop(f);
+        let mut f = Machine::reopen(dir.join("f.jrnl"), NET, fkey(), RATE).unwrap();
+        assert_eq!((f.digest(), f.params()), (d, &params));
+        pay(&mut f, &mut a, bal);
+    });
+}
+
+/// The tests of the classic channel, each run again on a sealed one. Those of
+/// the messages, the keys and the builders alone have nothing to run again.
+mod both_kinds {
+    use super::super::{splice_tests, tests};
+    use tests::Kind;
+
+    macro_rules! again {
+        ($kind:expr, $module:ident, $($name:ident),* $(,)?) => {
+            $(#[test]
+            fn $name() {
+                tests::on_channels($kind, $module::$name);
+            })*
+        };
+    }
+
+    again!(
+        Kind::Sealed,
+        tests,
+        a_channel_opens_and_both_agree,
+        payments_both_directions_settle,
+        an_unbalanced_update_is_refused,
+        a_truncated_journal_replays_to_a_clean_prefix,
+        a_corrupt_record_stops_replay_without_touching_earlier_ones,
+        a_machine_reopens_from_its_journal_at_every_record_boundary,
+        an_old_state_is_punished_and_the_latest_is_not,
+        reestablish_between_complete_states_resends_nothing,
+        reestablish_rejects_a_forged_proof_and_a_replayed_nonce,
+        reestablish_recovers_from_a_crash_mid_update,
+        reestablish_holds_our_proposal_until_the_peers_lost_one_lands,
+        a_cooperative_close_is_signed_by_both,
+        our_own_commitment_is_swept_only_after_the_delay,
+        a_spend_of_another_outpoint_is_not_our_channel,
+        honest_party_never_loses_against_a_random_broadcast,
+        fee_tiers_are_signed_and_each_validates_on_chain,
+        simultaneous_updates_resolve_by_initiative,
+        reestablish_after_each_message_keeps_both_consistent,
+        a_crash_at_every_update_write_point_reestablishes_without_loss,
+        an_update_that_drains_us_is_rejected,
+        a_to_remote_too_small_for_a_relayed_claim_is_left_as_dust,
+        a_small_to_local_still_yields_a_valid_penalty,
+        accept_rejects_dangerous_open_parameters,
+        a_testnet_acceptor_applies_the_testnet_bounds,
+        a_crash_at_any_journal_write_of_an_update_recovers_on_either_side,
+        a_reloaded_proposal_is_in_flight_until_reestablish,
+        a_lost_close_is_resent_on_reestablish,
+        an_update_message_for_state_zero_is_refused_not_a_crash,
+        a_long_channel_keeps_its_maps_and_journal_bounded,
+        a_journal_compacted_mid_update_still_completes_it,
+        reestablish_nonces_are_a_bounded_window,
+        a_crash_after_compaction_recovers_at_every_journal_write,
+        a_machine_revocation_root_is_wiped_on_drop,
+        a_signed_close_survives_a_restart,
+        crossed_proposals_merge_at_every_interleaving,
+        crossed_proposals_merge_across_a_restart_at_any_step,
+        crossed_proposals_survive_a_crash_at_every_journal_write,
+        a_crossed_proposal_draining_us_is_refused,
+        a_peer_proposed_close_fee_is_bounded_and_charged_to_the_proposer,
+        our_own_close_fee_is_bounded_too,
+        a_second_funding_is_refused,
+        a_close_is_taken_only_signed_and_only_once,
+        a_ready_is_taken_only_signed_and_only_once,
+        a_tampered_reestablish_is_refused,
+        an_older_copy_signs_no_close_over_its_stale_balances,
+        an_older_copy_signs_no_update_over_its_stale_state,
+        a_withheld_revocation_never_makes_a_payment_look_final,
+        a_point_known_ahead_of_its_revocation_never_gets_a_third_state_countersigned,
+        a_revocation_never_replaces_a_point_already_known,
+    );
+    again!(
+        Kind::SealedAtRandom,
+        tests,
+        a_new_channel_on_the_same_keys_shares_no_revocation_secret_with_the_old_one,
+        the_revocation_salt_survives_a_compaction_and_a_restart,
+    );
+    again!(
+        Kind::Sealed,
+        splice_tests,
+        a_splice_adds_to_the_same_channel_and_every_close_stays_valid,
+        a_cooperative_close_after_a_splice_spends_the_new_funding,
+        a_payment_crossing_a_splice_wins_and_the_splice_can_come_again,
+        a_splice_busy_from_the_peer_drops_ours,
+        a_malformed_splice_is_refused_and_leaves_nothing,
+        no_update_and_no_old_secret_while_a_splice_waits_for_the_chain,
+        a_revoked_old_state_broadcast_during_a_splice_is_punished,
+        a_funding_signature_ahead_of_the_commitment_is_kept,
+        a_crash_at_every_splice_write_point_reconnects_without_loss,
+        a_splice_reopens_to_the_same_machine_at_every_record,
+        an_older_copy_is_proven_older_and_a_bare_claim_proves_nothing,
+        every_prefix_of_a_splice_journal_reopens_and_never_reveals_the_old_state_early,
+        a_lost_splice_locked_comes_back_whichever_side_finished,
+        a_close_crossing_a_splice_closes,
+        after_its_secret_is_out_the_last_old_state_is_never_broadcast,
+        two_splices_at_once_both_drop_and_can_come_again,
+        a_forged_update_does_not_drop_our_splice,
+        a_splice_dropped_never_shares_its_transaction_with_a_later_one,
+        a_crash_between_locking_and_revealing_still_journals_the_reveal,
+        a_finished_splice_keeps_its_old_funding_watched_until_forgotten,
+        a_given_up_channel_stays_given_up_through_a_compaction,
+        an_older_copy_completes_no_pending_addition_of_its_own,
+    );
 }
