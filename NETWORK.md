@@ -304,6 +304,41 @@ older release may produce a block the others refuse; mining nodes must run
 0.5.5 before block 5,950. `getinfo` → `block_time_rule` says from which
 height the rule holds and whether the next block is under it.
 
+## A penalty that needs no signature
+
+**In force on no public network yet.** Open on regtest from its first block;
+closed on a main network; on testnet, the height is not decided
+([`FORFEIT_ACTIVATION_TESTNET`](src/consensus.rs)). `getinfo` →
+`forfeit_rule` says from which height it holds, `null` where none is set.
+
+In a payment channel, a person who publishes a balance already given up can
+lose what it left him: the other side takes it, with the secret received
+when the balance was given up. That taking needs a signature, so the wallet
+of the person cheated must be running within the delay. With this rule it
+needs none ([`src/forfeit.rs`](src/forfeit.rs)). A condition may hold, as
+one branch of its own, a `Forfeit`: whoever shows the 32 bytes whose SHA-256
+it names may spend the output, in a transaction of exactly one input and one
+output, which pays the key the condition names, the whole value but
+[`FORFEIT_FEE_MOST`](src/consensus.rs) (20,000 units) at most. Anyone may
+publish it; nobody can point it elsewhere.
+
+Without a signature, anyone can also rewrite it: its fee, within that bound,
+and the fields that no rule reads, hence its id. Nothing is to be built on
+such a transaction before it is in a block. The memory pools, which replace
+no pending transaction by another, make one exception: a penalty gives way
+to a penalty of the same output that pays at least 1,000 units more
+([`FORFEIT_REPLACE_STEP`](src/mempool.rs)), unless a pending transaction
+already spends it. Otherwise the person who cheated could hold every pool
+with a penalty at the lowest fee, and wait for his delay behind it.
+
+It is a looser rule, a hard fork: a node of an earlier release stops at the
+first block that **spends** an output under such a condition, by whichever
+branch. An output shows only the hash of its condition, so nothing tells one
+apart before; one made below the height cannot be spent until the height.
+When a height is set, every node is upgraded before it, and the protocol
+number becomes 7 in the same release: an earlier node takes such a spend for
+its sender's fault, and is never offered one.
+
 ## The testnet entry points, today
 
 ```
