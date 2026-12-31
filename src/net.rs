@@ -11696,7 +11696,9 @@ mod tests_hardening {
 
     /// Where no height is set for `Forfeit`, its tag is what any unknown node
     /// is, and costs its sender what it always did; and no peer is told apart
-    /// for it. The case of a set height is in `tests/forfeit_activation.rs`.
+    /// for it. Testnet has one: the last excuse is for a peer one block ahead,
+    /// and the peers of an earlier protocol are told apart. What follows from
+    /// it is in `tests/forfeit_activation.rs` and `tests/forfeit_far_below.rs`.
     #[test]
     fn without_a_height_a_forfeit_is_an_unknown_node_and_peers_are_alike() {
         use crate::mempool::MempoolError as M;
@@ -11704,7 +11706,17 @@ mod tests_hardening {
         use crate::validate::ValidationError as V;
         let unread = M::Validation(V::Policy(P::UnknownNode(7)));
         assert!(Node::tx_invalid_in_itself(&unread));
-        for net in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+        let h = crate::consensus::FORFEIT_ACTIVATION_TESTNET;
+        for asked in [false, true] {
+            assert!(forfeit_too_soon(Network::Testnet, h - 2, asked, &unread));
+            assert!(!forfeit_too_soon(Network::Testnet, h - 1, asked, &unread));
+            // Weeks before, only what this node asked for.
+            let excused = forfeit_too_soon(Network::Testnet, 8_000, asked, &unread);
+            assert_eq!(excused, asked);
+        }
+        assert!(reads_forfeits(Network::Testnet, PROTOCOL_VERSION));
+        assert!(!reads_forfeits(Network::Testnet, PROTOCOL_VERSION - 1));
+        for net in [Network::Mainnet, Network::Regtest] {
             for asked in [false, true] {
                 assert!(!forfeit_too_soon(net, 8_000, asked, &unread), "{net:?}");
             }

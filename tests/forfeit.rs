@@ -29,7 +29,7 @@ use q21_core::mempool::{
 use q21_core::policy::{self, Nodes, Policy, PolicyError, Satisfaction};
 use q21_core::ser::ReadError;
 use q21_core::sha256::sha256;
-use q21_core::sig::SchemeId;
+use q21_core::sig::{SchemeId, VerifyError};
 use q21_core::tx::{OutPoint, Transaction, TxIn, TxOut, Witness};
 use q21_core::utxo::{UtxoEntry, UtxoView};
 use q21_core::validate::{check_transaction, ValidationError};
@@ -470,10 +470,10 @@ fn every_reader_of_a_condition_reads_a_forfeit() {
         )
     };
     assert_eq!(lone(NET), Ok(()));
-    // Where no height is set, the condition is not one.
+    // Read as soon as the network has a height, and signed for one only.
     assert_eq!(
         lone(Network::Testnet),
-        Err(pol(PolicyError::UnknownNode(7)))
+        Err(ValidationError::Signature(VerifyError::InvalidSignature))
     );
 
     let entry = UtxoEntry {

@@ -1,6 +1,6 @@
 //! `Forfeit` around its activation height, on a chain that has one.
 //!
-//! No network has a height yet that a test could mine to, so this process
+//! The height of testnet is far above what a test can mine, so this process
 //! gives one to regtest ([`H`]; audit builds only, once, before anything
 //! reads it). Policy outputs are open there from block 1, as they are on
 //! testnet long before any height of `Forfeit`.
@@ -236,7 +236,10 @@ fn the_process_moved_only_regtest() {
     activate();
     assert!(forfeit::has_transition(NET));
     assert!(!forfeit::may_appear_on(Network::Mainnet));
-    assert!(!forfeit::may_appear_on(Network::Testnet));
+    assert_eq!(
+        forfeit::activation_height(Network::Testnet),
+        q21_core::consensus::FORFEIT_ACTIVATION_TESTNET
+    );
     assert_eq!(forfeit::scheduled_activation(NET), 1);
 }
 
@@ -775,8 +778,15 @@ fn getinfo_says_from_which_height() {
         "the next block is H"
     );
     let testnet = Chain::new(Network::Testnet, genesis_block(Network::Testnet));
+    let h = q21_core::consensus::FORFEIT_ACTIVATION_TESTNET;
     assert_eq!(
         ask(testnet, Network::Testnet),
+        said(Json::u64(h), false, Json::u64(h))
+    );
+    // The network answered for decides, not the chain.
+    let any = Chain::new(Network::Testnet, genesis_block(Network::Testnet));
+    assert_eq!(
+        ask(any, Network::Mainnet),
         said(Json::Null, false, Json::Null)
     );
 }

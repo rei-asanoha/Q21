@@ -306,10 +306,11 @@ height the rule holds and whether the next block is under it.
 
 ## A penalty that needs no signature
 
-**In force on no public network yet.** Open on regtest from its first block;
-closed on a main network; on testnet, the height is not decided
-([`FORFEIT_ACTIVATION_TESTNET`](src/consensus.rs)). `getinfo` →
-`forfeit_rule` says from which height it holds, `null` where none is set.
+From testnet block 20,000; on regtest from its first block; closed on a main
+network. **Every testnet node must run 0.6.11 before block 20,000.**
+`getinfo` → `forfeit_rule` says from which height it holds, how many blocks
+remain, whether the next one is under it, and how many of the peers connected
+now do not know it. From two days before that height, the log names them.
 
 In a payment channel, a person who publishes a balance already given up can
 lose what it left him: the other side takes it, with the secret received
@@ -343,9 +344,8 @@ It is a looser rule, a hard fork: a node of an earlier release stops at the
 first block that **spends** an output under such a condition, by whichever
 branch. An output shows only the hash of its condition, so nothing tells one
 apart before; one made below the height cannot be spent until the height.
-When a height is set, every node is upgraded before it, and the protocol
-number becomes 7 in the same release: an earlier node takes such a spend for
-its sender's fault, and is never offered one.
+An earlier node takes such a spend for its sender's fault: it is told by its
+protocol number, below 7, and is never offered one.
 
 ## The testnet entry points, today
 

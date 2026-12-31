@@ -152,8 +152,7 @@ pub fn is_active(network: Network, height: u64) -> bool {
     height >= activation_height(network)
 }
 
-/// Has `network` a height for the rule? False on mainnet, and on testnet
-/// until the height is decided.
+/// Has `network` a height for the rule? False on mainnet.
 pub fn may_appear_on(network: Network) -> bool {
     activation_height(network) != u64::MAX
 }
@@ -359,15 +358,18 @@ mod tests {
         assert_eq!(check(&good, 1_000_000, &TO), Ok(()));
     }
 
-    /// Closed on the two public networks, open from block 1 on regtest. The
-    /// testnet line changes in the release that schedules the height.
+    /// Never on mainnet, open from block 1 on regtest, and on testnet from
+    /// the height every node must be upgraded before.
     #[test]
-    fn no_public_network_has_the_rule_yet() {
+    fn each_network_has_its_height() {
         for h in [0, 1, 1_000_000, u64::MAX - 1] {
             assert!(!is_active(Network::Mainnet, h));
         }
         assert_eq!(scheduled_activation(Network::Mainnet), u64::MAX);
-        assert_eq!(scheduled_activation(Network::Testnet), u64::MAX);
+        assert_eq!(scheduled_activation(Network::Testnet), 20_000);
+        assert!(!is_active(Network::Testnet, 19_999));
+        assert!(is_active(Network::Testnet, 20_000));
+        assert!(has_transition(Network::Testnet));
         assert!(!is_active(Network::Regtest, 0));
         assert!(is_active(Network::Regtest, 1));
         assert!(!has_transition(Network::Mainnet));

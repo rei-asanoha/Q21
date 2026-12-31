@@ -50,9 +50,10 @@ use crate::tx::Transaction;
 /// for the chain: a version-6 node simply never offers a version-5 one a
 /// transaction that registers a name, which the older node cannot decode.
 ///
-/// 7 is set aside for the first version whose testnet has a height for
-/// `Forfeit` ([`FORFEIT_VERSION`]): this number is raised in the same change
-/// as [`crate::consensus::FORFEIT_ACTIVATION_TESTNET`].
+/// 7: reads a policy that holds a `Forfeit` from the height its network has
+/// for it ([`crate::forfeit`]). No new message: a version-7 node simply never
+/// offers a version-6 one a transaction that shows such a policy, which the
+/// older node would take for its sender's fault.
 ///
 /// The payment-channel protocol has versions of its own, carried inside
 /// [`Message::Channel`] and announced in the user agent rather than here:
@@ -61,7 +62,7 @@ use crate::tx::Transaction;
 /// [`crate::channel::messages::WIRE_VERSION`]). 0.4.11 ships both: protocol
 /// 5 and channels 3. A peer counts as a channel peer only if it announces
 /// both where the network has a transition ([`crate::net::channel_capable`]).
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// First version that understands `onionaddr`.
 pub const ONION_ADDR_VERSION: u32 = 4;
@@ -1017,7 +1018,8 @@ mod tests {
     /// before the name activation height.
     #[test]
     fn this_version_reads_names_and_accepts_older_peers() {
-        assert_eq!(PROTOCOL_VERSION, NAME_ACTIVATION_VERSION);
+        assert_eq!(PROTOCOL_VERSION, FORFEIT_VERSION);
+        assert_eq!(NAME_ACTIVATION_VERSION, 6);
         assert_eq!(POLICY_ACTIVATION_VERSION, 5);
         assert_eq!(MIN_PROTOCOL_VERSION, 3);
     }
