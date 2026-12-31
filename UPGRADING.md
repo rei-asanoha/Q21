@@ -70,13 +70,13 @@ version older than the one you run, is a file you do not install.
 # Upgrading from 0.6.10 to 0.6.11
 
 0.6.11 schedules one new rule of the chain on the testnet. From **block
-20,000**, an output can be spent in one more way: by showing a secret, without
+15,050**, an output can be spent in one more way: by showing a secret, without
 any signature, to pay one person chosen in advance. It prepares private
 channels that anyone can protect while their holder is away; nothing uses it
 yet, and **private channels do not change** in this release.
 
 It is a looser rule (a hard fork). **Every node must run 0.6.11 before block
-20,000**: an older one stops following the chain at the first block that
+15,050**: an older one stops following the chain at the first block that
 spends an output under the new rule. Nothing else is asked of anyone, and
 until that block a 0.6.10 node and a 0.6.11 node agree on everything.
 
@@ -88,15 +88,15 @@ parent's from block 5,950, and the one-day maturity from block 7,000.
 
 | | 0.6.10 | 0.6.11 |
 |---|---|---|
-| Spending an output of a condition (NETWORK.md, "A penalty that needs no signature") | By a signature, always | From block 20,000, also by a secret alone, if the condition says so: the whole output, less a bounded fee, goes to the one person it names |
+| Spending an output of a condition (NETWORK.md, "A penalty that needs no signature") | By a signature, always | From block 15,050, also by a secret alone, if the condition says so: the whole output, less a bounded fee, goes to the one person it names |
 | Protocol | 6 | 7: a spend under the new rule is offered to protocol 7 peers only. A 0.6.10 peer keeps its link and everything else |
 | `getinfo` | — | `forfeit_rule`: the activation height, whether the next block is under the rule, how many blocks remain, and how many of the peers connected now do not know it |
-| The log of a node | — | From block 18,560, two days before, one line names the connected peers that must still upgrade |
+| The log of a node | — | From the first start, one line names the connected peers that must still upgrade |
 | The wallet page | — | Nothing changes |
 
 ## Who should upgrade, and when
 
-**Everyone, before block 20,000**: wallets, miners, entry points, explorers.
+**Everyone, before block 15,050**: wallets, miners, entry points, explorers.
 Miners first: blocks mined by an older version after that height may undo, for
 a while, the ones that use the rule.
 
@@ -120,17 +120,17 @@ curl -s -X POST -H "Content-Type: application/json" \
   http://127.0.0.1:21080/rpc | grep -o '"forfeit_rule":{[^}]*}'
 ```
 
-A 0.6.11 node answers with `"activation_height":20000`; a 0.6.10 node prints
+A 0.6.11 node answers with `"activation_height":15050`; a 0.6.10 node prints
 nothing.
 
 ## The data folder
 
 Nothing changes in it: no conversion, and 0.6.10 opens it again as it was, as
-long as block 20,000 is ahead.
+long as block 15,050 is ahead.
 
 ## The servers
 
-Same steps as for 0.6.10, before block 20,000. Nothing changes in the
+Same steps as for 0.6.10, before block 15,050. Nothing changes in the
 services, their ceilings or Caddy.
 
 ---

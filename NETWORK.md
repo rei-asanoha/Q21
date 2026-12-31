@@ -306,11 +306,11 @@ height the rule holds and whether the next block is under it.
 
 ## A penalty that needs no signature
 
-From testnet block 20,000; on regtest from its first block; closed on a main
-network. **Every testnet node must run 0.6.11 before block 20,000.**
+From testnet block 15,050; on regtest from its first block; closed on a main
+network. **Every testnet node must run 0.6.11 before block 15,050.**
 `getinfo` → `forfeit_rule` says from which height it holds, how many blocks
 remain, whether the next one is under it, and how many of the peers connected
-now do not know it. From two days before that height, the log names them.
+now do not know it. The log names them.
 
 In a payment channel, a person who publishes a balance already given up can
 lose what it left him: the other side takes it, with the secret received

@@ -11618,7 +11618,7 @@ mod tests_hardening {
     #[test]
     fn an_early_forfeit_pushed_at_us_is_excused_for_the_last_two_days_only() {
         let notice = crate::consensus::POLICY_ACTIVATION_NOTICE;
-        for h in [10_000, 20_000] {
+        for h in [10_000, 15_050] {
             assert!(!a_little_before(h - notice - 1, h));
             assert!(a_little_before(h - notice, h));
             assert!(a_little_before(h - 1, h));

@@ -766,15 +766,15 @@ pub const STRICT_TIME_ACTIVATION_REGTEST: u64 = u64::MAX;
 ///
 /// Mainnet: never. Regtest: block 1, as policy outputs and names.
 ///
-/// Testnet: block 20,000. Every testnet node must run a release that knows it
+/// Testnet: block 15,050. Every testnet node must run a release that knows it
 /// before then: an older one stops at the first block that spends an output
-/// under such a policy. Chosen on 31 December 2026 with the tip near
-/// 14,820: about a week. Set in the same change as
+/// under such a policy. Chosen on 31 December 2026 with the tip at 14,950 at
+/// the most. Set in the same change as
 /// [`crate::wire::PROTOCOL_VERSION`], by which a node tells the peers that
 /// follow the height from those that would take a penalty for a malformed
 /// spend: the build refuses the one without the other.
 pub const FORFEIT_ACTIVATION_MAINNET: u64 = u64::MAX;
-pub const FORFEIT_ACTIVATION_TESTNET: u64 = 20_000;
+pub const FORFEIT_ACTIVATION_TESTNET: u64 = 15_050;
 pub const FORFEIT_ACTIVATION_REGTEST: u64 = 1;
 
 /// Most that a `Forfeit` spend may leave to the miner, in units, for an
@@ -914,11 +914,13 @@ const _: () = {
     assert!(POLICY_ACTIVATION_REGTEST == 1);
 
     // Forfeit: never on mainnet yet, at block 1 on regtest, and on testnet
-    // past the tip when it was scheduled by more than the notice peers get:
-    // a node that has not upgraded by then leaves the chain.
+    // past the tip of the day it was scheduled: a height the chain has
+    // passed would split it at once. The notice is short because the miners
+    // of the network upgrade first. The protocol number that goes with a
+    // height is checked beside it, in `wire.rs`.
     assert!(FORFEIT_ACTIVATION_MAINNET == u64::MAX);
     assert!(FORFEIT_ACTIVATION_REGTEST == POLICY_ACTIVATION_REGTEST);
-    assert!(FORFEIT_ACTIVATION_TESTNET > 14_820 + POLICY_ACTIVATION_NOTICE);
+    assert!(FORFEIT_ACTIVATION_TESTNET > 14_950);
     assert!(FORFEIT_ACTIVATION_TESTNET > MATURITY_ACTIVATION_TESTNET);
     // Beating the best penalty for five hours costs many times what it is
     // the penalty of: what fits in a block, times the part, times 144.

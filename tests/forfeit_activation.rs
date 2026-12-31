@@ -653,10 +653,10 @@ mod relay {
             (addr, OLD, "q21:0.6.10+chanv3".to_string()),
             (addr, OLD, evil),
         ];
-        let line = q21_core::net::forfeit_warning(20_000, 18_560, &old);
+        let line = q21_core::net::forfeit_warning(15_050, 14_950, &old);
         for part in [
             "warning: 2 peer(s)",
-            "at block 20000, 1440 blocks from now",
+            "at block 15050, 100 blocks from now",
             "stop following the chain at the first block that spends an output under it",
             "0.6.11 or later",
             "\"q21:0.6.10+chanv3\", protocol 6",
@@ -665,8 +665,8 @@ mod relay {
             assert!(line.contains(part), "{part}: {line}");
         }
         assert!(!line.contains('\n'), "{line}");
-        let line = q21_core::net::forfeit_warning(20_000, 20_000, &old);
-        assert!(line.contains("since block 20000"), "{line}");
+        let line = q21_core::net::forfeit_warning(15_050, 15_050, &old);
+        assert!(line.contains("since block 15050"), "{line}");
     }
 
     /// Announced, then replaced before the neighbors asked for it: they are

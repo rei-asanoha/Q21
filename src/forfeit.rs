@@ -366,9 +366,9 @@ mod tests {
             assert!(!is_active(Network::Mainnet, h));
         }
         assert_eq!(scheduled_activation(Network::Mainnet), u64::MAX);
-        assert_eq!(scheduled_activation(Network::Testnet), 20_000);
-        assert!(!is_active(Network::Testnet, 19_999));
-        assert!(is_active(Network::Testnet, 20_000));
+        assert_eq!(scheduled_activation(Network::Testnet), 15_050);
+        assert!(!is_active(Network::Testnet, 15_049));
+        assert!(is_active(Network::Testnet, 15_050));
         assert!(has_transition(Network::Testnet));
         assert!(!is_active(Network::Regtest, 0));
         assert!(is_active(Network::Regtest, 1));
