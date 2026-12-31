@@ -332,6 +332,12 @@ Both wallets need 0.5.5 or later; the button shows only then.
 - **A channel asked to wait for more confirmations than the longest delay**
   (a contact asking for 65,535 blocks, three months) is refused at the
   opening: such a channel never opened and blocked new ones meanwhile.
+- **A sealed channel** answers an old balance put on the chain without your
+  signature: the page and the closing are the same. See
+  [NETWORK.md](NETWORK.md#sealed-channels) for which channels are sealed and
+  from which block. `channellist` says it of each channel (`sealed`). After
+  about 262,000 payments such a channel takes no more: close it and open
+  another one.
 
 ## The wallet page after the wallet stops
 

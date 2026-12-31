@@ -347,6 +347,41 @@ apart before; one made below the height cannot be spent until the height.
 An earlier node takes such a spend for its sender's fault: it is told by its
 protocol number, below 7, and is never offered one.
 
+### Sealed channels
+
+A payment channel opened between two nodes that both know how is **sealed**:
+what an old balance leaves the person who publishes it stands behind that
+branch, and the wallet of the person cheated answers with a transaction that
+needs no signature. It pays the channel key of that person, and the wallet
+claims it from there, as it does what any close leaves. Nothing else changes
+for the two people. Their wallet must still be running within the delay to
+answer.
+
+A sealed channel opens from 150 blocks after the height of the rule: block
+15,200 on testnet, the first block on regtest ([`src/seal.rs`](src/seal.rs)).
+From there a node says so in its agent string, with the word `+seal1`. The
+side that opens chooses: sealed when both are past that block and the other
+shows the word, a channel as before otherwise, byte for byte. A channel keeps
+the kind it was opened with, through every addition: one opened before is
+closed, and another opened, to change it.
+
+If a reorganization ever took such a channel back under block 15,050, an old
+balance published there would wait for that block, on both sides: the person
+who cheated cannot take it sooner either. The wallet cheated must then run
+again after block 15,050, within the delay of the channel.
+
+The secrets of a side are one chain, each the hash of the next: the latest
+says all those before it. The chain holds 262,144 of them, about as many
+payments; at its end the channel still closes, and takes no more payments. A
+channel worth more than 1,000 block rewards is opened as before: keeping its
+penalty out of the blocks would be worth too much.
+
+The message that opens a sealed channel is a new one, and so are the first
+records of its journal. An older node never gets the message. A person who
+goes back to an older version keeps the file untouched, sees in the log that
+the channel is not loaded, and finds it again with the newer one; meanwhile
+nobody watches that channel.
+
 ## The testnet entry points, today
 
 ```
