@@ -83,6 +83,7 @@ pub mod pruning;
 pub mod rng;
 pub mod rpc;
 pub mod seal;
+pub mod seals;
 pub mod ser;
 pub mod settings;
 pub mod setup;
