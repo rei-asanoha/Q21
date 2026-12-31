@@ -602,7 +602,7 @@ nav.tabs .long{display:none}
 #verify-panel .card{margin-bottom:.6rem}
 #verify-panel .card:last-child{margin-bottom:0}
 @media(min-width:640px){#verify-panel{left:auto;width:min(30rem,calc(100vw - 1.6rem))}}
-@media(min-width:900px){#verify-panel{bottom:1.2rem;max-height:75vh}}
+@media(min-width:900px){#verify-panel{bottom:1.2rem;max-height:calc(100vh - 2.4rem)}}
 /* A reference: its beginning and end, readable; the whole is copied. */
 td.ref .short{display:block;white-space:nowrap;color:var(--soft)}
 /* On a payment, the change coming back is the wallet's own money: shown,
