@@ -30,11 +30,19 @@
 //! - **selection for a block is topological.** A child placed before its parent
 //!   would produce an invalid block, and the miner would discover the problem
 //!   after having spent its electricity.
+//!
+//! # First come, first kept, but for one case
+//!
+//! A pending transaction is never replaced by another spend of the same
+//! output, whatever that one pays. The one exception is a penalty by
+//! [`Forfeit`](crate::forfeit) replacing a penalty by `Forfeit` of the same
+//! output: see [`FORFEIT_REPLACE_STEP`].
 
 use crate::address::Network;
 use crate::amount::Amount;
 use crate::consensus::{MAX_BLOCK_SIZE, TARGET_BLOCK_WEIGHT, WITNESS_DISCOUNT};
 use crate::hash::Hash256;
+use crate::policy::Nodes;
 use crate::sig::SchemeId;
 use crate::tx::{OutPoint, Transaction, TxOut};
 use crate::utxo::{UtxoEntry, UtxoSet, UtxoView};
@@ -69,6 +77,46 @@ pub const MIN_FEE_RATE: u64 = 10;
 /// nearly a thousand accepted payments were pushed out without anyone paying
 /// more for it. Bitcoin Core calls this the incremental relay fee.
 pub const INCREMENTAL_FEE_RATE: u64 = MIN_FEE_RATE;
+
+/// What a penalty by [`Forfeit`](crate::forfeit) must pay, in units,
+/// **above** the pending penalty of the same output to take its place.
+///
+/// # Why there is an exception at all
+///
+/// Such a spend carries no signature, and the person who cheated knows his
+/// own secrets: he can fill the pools, first, with a penalty of his own
+/// output at the lowest fee, so that the better ones are refused as double
+/// spends, and hope that crowded blocks leave it out until his delay is over
+/// and he takes the output back. Every penalty of an output pays the same
+/// person: nobody loses a payment when one takes the place of another.
+///
+/// # Why this step
+///
+/// The fee is bounded by consensus ([`crate::consensus::FORFEIT_FEE_MOST`],
+/// 20,000 units): with a step of 1,000 an output goes through at most
+/// nineteen replacements, whoever makes them, and each pays for the few
+/// hundred bytes it sends through the network a hundred times what any
+/// transaction must.
+///
+/// # What it does not do
+///
+/// It replaces nothing else, and nothing else replaces it. A pending penalty
+/// that another transaction already spends stays as well: replacing it would
+/// throw that transaction out, unpaid. Anyone could otherwise hang megabytes
+/// of transactions on a penalty of his own making, sent by every node, and
+/// drop them all for 1,000 units, over and over. Only the person paid can
+/// hang one there.
+pub const FORFEIT_REPLACE_STEP: u64 = 1_000;
+
+/// Replaced penalties kept to answer the peers they were announced to: as
+/// many as one peer asks at once ([`crate::net::MAX_REQUESTED_TXS`]).
+///
+/// Whoever sends a penalty may send the next one at once, and the one before
+/// is gone when the neighbors ask for it. Unanswered, each request holds one
+/// of their slots for a minute: thirty outputs, raised nineteen times each in
+/// one breath, would have stopped what this node relays to all of them. A few
+/// hundred bytes each, and the oldest give way.
+pub const OUTBID_MAX: usize = 512;
 
 /// The highest rate the wallet pays on its own, per thousand weight units:
 /// a hundred times the relay floor. Above it, only a rate the holder types
@@ -202,6 +250,13 @@ pub struct MempoolEntry {
     /// Registers a name ([`crate::names`]): offered only to the peers that
     /// read name outputs ([`crate::wire::NAME_ACTIVATION_VERSION`]).
     pub name: bool,
+    /// Shows a policy that holds a `Forfeit`, by whichever branch it spends
+    /// it: can enter a block only from that activation height on, and is
+    /// offered only to the peers that know the rule.
+    pub forfeit: bool,
+    /// Spends its one input by `Forfeit`: a better one may take its place
+    /// ([`FORFEIT_REPLACE_STEP`]).
+    pub penalty: bool,
 }
 
 impl MempoolEntry {
@@ -215,7 +270,8 @@ impl MempoolEntry {
 pub enum MempoolError {
     AlreadyPresent,
     /// An input consumes an output already committed by another mempool
-    /// transaction. We do not relay a double spend.
+    /// transaction. We do not relay a double spend. The one exception is
+    /// [`FORFEIT_REPLACE_STEP`].
     SpendConflict(OutPoint),
     /// An input comes from a transaction that is still unconfirmed.
     UnconfirmedDependency(OutPoint),
@@ -274,15 +330,17 @@ pub const MAX_USABLE_WEIGHT: u64 = TARGET_BLOCK_WEIGHT;
 // slipped through, with its descendants.
 
 /// Refuses `tx` if it spends, under a relative time lock, an output created
-/// by a transaction still in the pool.
+/// by a transaction still in the pool. The policy is read as the next block
+/// reads it (`nodes`): one it cannot read is refused as such further on.
 fn unconfirmed_relative_lock(
     tx: &Transaction,
     created: &HashMap<OutPoint, UtxoEntry>,
     height: u64,
+    nodes: Nodes,
 ) -> Result<(), MempoolError> {
     for input in &tx.inputs {
         if let Some(u) = created.get(&input.prev_out) {
-            if !unconfirmed_lock_free(u, &input.witness) {
+            if crate::policy::relative_lock_with(&u.output, &input.witness, nodes) != 0 {
                 return Err(MempoolError::Validation(ValidationError::Policy(
                     crate::policy::PolicyError::TooEarly {
                         // Unknown until the parent confirms: never before.
@@ -371,6 +429,9 @@ pub struct MempoolView<'a> {
     /// Outputs already consumed by the mempool: invisible, even if they still
     /// exist in the confirmed set.
     spent: &'a HashMap<OutPoint, Hash256>,
+    /// The one of them the transaction being looked at takes over, with the
+    /// place of the pending penalty that spends it.
+    taken_over: Option<OutPoint>,
     /// Names the pool's transactions register, by skeleton.
     names: &'a HashMap<Vec<u8>, (String, Hash256)>,
     /// How many names each owner registers in the pool.
@@ -382,7 +443,7 @@ impl UtxoView for MempoolView<'_> {
         if let Some(e) = self.overlay.get(o) {
             return Some(*e);
         }
-        if self.spent.contains_key(o) {
+        if self.spent.contains_key(o) && self.taken_over != Some(*o) {
             return None;
         }
         self.confirmed.lookup(o)
@@ -554,6 +615,10 @@ pub struct Mempool {
     /// [`RECENT_CONFIRMED_MAX`]; and the same as a set.
     recent_order: VecDeque<Hash256>,
     recent_confirmed: HashSet<Hash256>,
+    /// Penalties a better one replaced, oldest first, at most
+    /// [`OUTBID_MAX`]; and the same by id.
+    outbid_order: VecDeque<Hash256>,
+    outbid: HashMap<Hash256, Transaction>,
 }
 
 /// An entry price, the size it was asked for, and what identifies the state
@@ -1041,6 +1106,7 @@ impl Mempool {
             confirmed,
             overlay: &self.created,
             spent: &self.committed,
+            taken_over: None,
             names: &self.pending_names,
             owned: &self.pending_owned,
         }
@@ -1050,6 +1116,59 @@ impl Mempool {
     /// [`MempoolEntry::name`].
     pub fn touches_names(&self, txid: &Hash256) -> bool {
         self.entries.get(txid).is_some_and(|e| e.name)
+    }
+
+    /// Does this pooled transaction show a policy that holds a `Forfeit`?
+    /// See [`MempoolEntry::forfeit`].
+    pub fn touches_forfeits(&self, txid: &Hash256) -> bool {
+        self.entries.get(txid).is_some_and(|e| e.forfeit)
+    }
+
+    /// Could a transaction of the id of `tx`, with a good enough witness,
+    /// take the place of the pending `other`? All that [`Self::outbids`] asks
+    /// but the witness, which the id leaves out.
+    ///
+    /// Both spend one same output, whole, into one output: what one pays more
+    /// than the other is what its output holds less.
+    fn could_outbid(&self, tx: &Transaction, other: &Hash256) -> bool {
+        let (Some(e), [_], [output]) = (
+            self.entries.get(other),
+            tx.inputs.as_slice(),
+            tx.outputs.as_slice(),
+        ) else {
+            return false;
+        };
+        e.penalty
+            && self.child_count(other) == 0
+            && e.tx.outputs.first().is_some_and(|held| {
+                output.value.units().saturating_add(FORFEIT_REPLACE_STEP) <= held.value.units()
+            })
+    }
+
+    /// May `tx` take the place of the pending `other`, which spends the same
+    /// output? Only a penalty by `Forfeit`, of another one that nothing in
+    /// the pool spends, for [`FORFEIT_REPLACE_STEP`] more. Whether `tx` is
+    /// valid is for the full validation that follows.
+    fn outbids(&self, tx: &Transaction, other: &Hash256, utxo: &UtxoSet, nodes: Nodes) -> bool {
+        self.could_outbid(tx, other)
+            && tx.inputs.first().is_some_and(|i| {
+                self.created
+                    .get(&i.prev_out)
+                    .or_else(|| utxo.get(&i.prev_out))
+                    .is_some_and(|u| crate::policy::spends_by_forfeit(&u.output, &i.witness, nodes))
+            })
+    }
+
+    /// Was `tx`, just refused as a double spend, refused for its witness
+    /// alone? The id leaves the witness out: another copy of it could take
+    /// the place of the pending penalty, so the refusal says nothing of the
+    /// id. Remembered by id, it would let anyone keep the good copy out of
+    /// this node for a block, with a spoiled one sent first.
+    pub fn conflict_is_of_this_copy(&self, tx: &Transaction) -> bool {
+        tx.inputs
+            .first()
+            .and_then(|i| self.committed.get(&i.prev_out))
+            .is_some_and(|other| self.could_outbid(tx, other))
     }
 
     /// The registrations waiting in the pool, sorted by name.
@@ -1129,6 +1248,25 @@ impl Mempool {
 
     pub fn get(&self, txid: &Hash256) -> Option<&Transaction> {
         self.entries.get(txid).map(|e| &e.tx)
+    }
+
+    /// The transaction a peer may still ask for because this node announced
+    /// it: a pending one, or a penalty replaced since ([`OUTBID_MAX`]). The
+    /// peer judges it by its own pool.
+    pub fn announced(&self, txid: &Hash256) -> Option<&Transaction> {
+        self.get(txid).or_else(|| self.outbid.get(txid))
+    }
+
+    /// Keeps a replaced penalty for the peers that will ask for it.
+    fn remember_outbid(&mut self, txid: Hash256, tx: Transaction) {
+        if self.outbid.insert(txid, tx).is_none() {
+            self.outbid_order.push_back(txid);
+            if self.outbid_order.len() > OUTBID_MAX {
+                if let Some(old) = self.outbid_order.pop_front() {
+                    self.outbid.remove(&old);
+                }
+            }
+        }
     }
 
     /// Transactions of the pool, parents before children.
@@ -1216,6 +1354,10 @@ impl Mempool {
     /// to its peers until a block includes it. The pool stays bounded: when
     /// it is full and nothing else can make room, the wallet gets an explicit
     /// refusal.
+    ///
+    /// A penalty by `Forfeit` can still be replaced by one of the same output
+    /// that pays more ([`FORFEIT_REPLACE_STEP`]): the same person is paid, and
+    /// the newcomer is kept in the same way.
     pub fn accept_local(
         &mut self,
         tx: &Transaction,
@@ -1291,11 +1433,20 @@ impl Mempool {
         }
 
         // --- Abuse: relaying two competing versions of the same spend.
+        //
+        // One exception, for a penalty that has no signature and pays the
+        // same person: see `FORFEIT_REPLACE_STEP`. The one it replaces stays
+        // until this one has passed every check.
+        let nodes = Nodes::at(network, height + 1);
+        let mut replaced: Option<(OutPoint, Hash256)> = None;
         let mut parents: Vec<Hash256> = Vec::new();
         for e in &tx.inputs {
             if let Some(other) = self.committed.get(&e.prev_out) {
                 if *other != txid {
-                    return Err(MempoolError::SpendConflict(e.prev_out));
+                    if !self.outbids(tx, other, utxo, nodes) {
+                        return Err(MempoolError::SpendConflict(e.prev_out));
+                    }
+                    replaced = Some((e.prev_out, *other));
                 }
             }
             // An input coming from the mempool is now legitimate: we only
@@ -1357,6 +1508,7 @@ impl Mempool {
             confirmed: utxo,
             overlay: &self.created,
             spent: &self.committed,
+            taken_over: replaced.map(|(o, _)| o),
             names: &self.pending_names,
             owned: &self.pending_owned,
         };
@@ -1372,8 +1524,11 @@ impl Mempool {
         // signature is checked: while the pool was full, every refused
         // transaction cost a post-quantum verification for nothing. A returned
         // transaction is admitted even against a full pool, making room out of
-        // the cheapest ordinary entries whatever it pays.
-        if self.bytes + size > self.capacity()
+        // the cheapest ordinary entries whatever it pays. A penalty that takes
+        // the place of another needs no room: the same input, the same policy,
+        // one secret and one output make the same size, to the byte.
+        let needs_room = replaced.is_none() && self.bytes + size > self.capacity();
+        if needs_room
             && self
                 .room_for(announced_rate, size, &protected, returned)
                 .is_none()
@@ -1385,13 +1540,28 @@ impl Mempool {
         // used is that of the next block, since that is where this transaction
         // could get in.
         let mut seen: HashSet<OutPoint> = HashSet::new();
-        unconfirmed_relative_lock(tx, &self.created, height)?;
+        unconfirmed_relative_lock(tx, &self.created, height, nodes)?;
         let fee = validate::check_transaction(tx, &view, network, height + 1, &mut seen)?;
         let policy = tx.outputs.iter().any(|o| o.scheme == SchemeId::Policy)
             || tx.inputs.iter().any(|i| {
                 view.lookup(&i.prev_out)
                     .is_some_and(|e| e.output.scheme == SchemeId::Policy)
             });
+        let forfeit = policy
+            && tx
+                .inputs
+                .iter()
+                .any(|i| crate::policy::reveals_forfeit(&i.witness));
+        let penalty = forfeit
+            && tx.inputs.iter().any(|i| {
+                view.lookup(&i.prev_out)
+                    .is_some_and(|e| crate::policy::spends_by_forfeit(&e.output, &i.witness, nodes))
+            });
+        // What this node keeps whatever pays more, it still keeps once
+        // someone has raised its fee: for 1,000 units of the owner's own
+        // money, anyone could otherwise strip it of that protection.
+        let local =
+            local || replaced.is_some_and(|(_, id)| self.entries.get(&id).is_some_and(|e| e.local));
         let registered = crate::names::registration(tx).ok().flatten();
         let entry = MempoolEntry {
             tx: tx.clone(),
@@ -1403,6 +1573,8 @@ impl Mempool {
             returned,
             policy,
             name: registered.is_some(),
+            forfeit,
+            penalty,
         };
 
         // --- Abuse: flooding for free.
@@ -1415,9 +1587,17 @@ impl Mempool {
         }
 
         // --- Abuse: saturating the node's memory.
-        if self.bytes + size > self.capacity() && !self.make_room(rate, size, &protected, returned)
-        {
+        if needs_room && !self.make_room(rate, size, &protected, returned) {
             return Err(MempoolError::FullAndUnderpaid);
+        }
+
+        // Nothing can refuse the newcomer any more: the penalty it replaces
+        // leaves, alone, since nothing in the pool spends it.
+        if let Some((_, id)) = replaced {
+            if let Some(old) = self.remove(&id) {
+                debug_assert_eq!(old.size, size);
+                self.remember_outbid(id, old.tx);
+            }
         }
 
         self.counter += 1;
@@ -2002,6 +2182,8 @@ impl Mempool {
             returned: false,
             policy: false,
             name: false,
+            forfeit: false,
+            penalty: false,
         };
         self.evictable.insert(Self::eviction_key(&txid, &entry));
         self.entries.insert(txid, entry);
@@ -2308,6 +2490,19 @@ impl Mempool {
                 .collect();
             for id in dormant {
                 // `remove` takes the descendants along.
+                self.remove(&id);
+            }
+        }
+        // The same for what shows a `Forfeit`, which opens at a height of its
+        // own: below it, the next block cannot read the policy.
+        if !crate::forfeit::is_active(network, height + 1) {
+            let dormant: Vec<Hash256> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| e.forfeit)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in dormant {
                 self.remove(&id);
             }
         }

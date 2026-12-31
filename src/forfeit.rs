@@ -288,3 +288,173 @@ mod tests {
         assert!(!has_transition(Network::Regtest));
     }
 }
+
+/// The pool and the relay, where only the inside of the crate can look. The
+/// rest is in `tests/forfeit.rs`.
+#[cfg(test)]
+pub(crate) mod testing {
+    use crate::amount::Amount;
+    use crate::hash::Hash256;
+    use crate::policy::{self, Policy, Satisfaction};
+    use crate::sha256::sha256;
+    use crate::sig::SchemeId;
+    use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
+    use crate::utxo::UtxoEntry;
+
+    pub const SECRET: [u8; 32] = [0x5e; 32];
+    pub const VALUE: u64 = 1_000_000;
+
+    /// The revocable output of a channel. The owner's key is nobody's: these
+    /// tests take the other branch.
+    pub fn condition() -> Policy {
+        Policy::Any(vec![
+            Policy::Forfeit {
+                rev: Hash256(sha256(&SECRET)),
+                to: Hash256([3; 32]),
+            },
+            Policy::All(vec![
+                Policy::Key {
+                    scheme: SchemeId::MlDsa87,
+                    pubkey_hash: Hash256([2; 32]),
+                },
+                Policy::Older(5),
+            ]),
+        ])
+    }
+
+    /// An output of [`VALUE`] under [`condition`], as `n` says.
+    pub fn output(n: u8) -> (OutPoint, UtxoEntry) {
+        (
+            OutPoint {
+                txid: Hash256([n; 32]),
+                index: 0,
+            },
+            UtxoEntry {
+                output: condition().output(Amount::from_units(VALUE)),
+                height: 1,
+                is_coinbase: false,
+            },
+        )
+    }
+
+    pub fn penalty(op: OutPoint, fee: u64) -> Transaction {
+        let s = Satisfaction::Any {
+            index: 0,
+            branch: Box::new(Satisfaction::Forfeit(SECRET)),
+        };
+        Transaction {
+            version: 1,
+            inputs: vec![TxIn {
+                prev_out: op,
+                witness: policy::witness(&condition(), &s),
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOut {
+                value: Amount::from_units(VALUE - fee),
+                scheme: super::SCHEME,
+                pubkey_hash: Hash256([3; 32]),
+            }],
+            lock_time: 0,
+        }
+    }
+
+    /// A full pool still trades a penalty for a better one, and pushes
+    /// nothing out for it: the two have the same size, to the byte.
+    #[test]
+    fn a_full_pool_takes_a_better_penalty_and_pushes_nothing_out() {
+        use crate::address::Network;
+        use crate::mempool::{Mempool, MempoolError};
+        let net = Network::Regtest;
+        let mut utxo = crate::utxo::UtxoSet::new();
+        let ops: Vec<OutPoint> = (1..=3)
+            .map(|n| {
+                let (op, e) = output(n);
+                utxo.insert(op, e);
+                op
+            })
+            .collect();
+        let size = penalty(ops[0], 100).encode().len();
+        let mut m = Mempool::with_capacity(2 * size);
+        // The cheapest of all, and the one that is raised.
+        let poor = penalty(ops[1], 50);
+        m.accept(&poor, &utxo, net, 10).unwrap();
+        m.accept(&penalty(ops[0], 100), &utxo, net, 10).unwrap();
+        assert_eq!(m.bytes(), 2 * size, "full");
+        for fee in [1_100, 2_100, 20_000] {
+            let better = penalty(ops[0], fee);
+            assert_eq!(m.accept(&better, &utxo, net, 10), Ok(better.txid()));
+            assert_eq!((m.len(), m.bytes()), (2, 2 * size));
+            assert!(m.contains(&poor.txid()), "the cheapest is still there");
+        }
+        // The first penalty of a third output gets in as anyone does.
+        assert_eq!(
+            m.accept(&penalty(ops[2], 50), &utxo, net, 10),
+            Err(MempoolError::FullAndUnderpaid)
+        );
+        let third = penalty(ops[2], 5_000);
+        m.accept(&third, &utxo, net, 10).unwrap();
+        assert!(!m.contains(&poor.txid()), "the cheapest made room");
+        assert_eq!(m.len(), 2);
+    }
+
+    /// What was replaced can still be asked for by whom it was announced to;
+    /// the oldest give way, and nothing of it is pending any more.
+    #[test]
+    fn a_replaced_penalty_is_kept_for_those_who_ask_and_the_oldest_give_way() {
+        use crate::address::Network;
+        use crate::mempool::{Mempool, OUTBID_MAX};
+        let net = Network::Regtest;
+        let mut utxo = crate::utxo::UtxoSet::new();
+        let mut m = Mempool::new();
+        let mut replaced = Vec::new();
+        for n in 0..30u8 {
+            let (op, e) = output(n);
+            utxo.insert(op, e);
+            for fee in (1_000..=20_000).step_by(1_000) {
+                let t = penalty(op, fee);
+                m.accept(&t, &utxo, net, 10).unwrap();
+                if fee < 20_000 {
+                    replaced.push(t);
+                } else {
+                    assert_eq!(m.announced(&t.txid()), Some(&t));
+                }
+            }
+        }
+        assert_eq!((m.len(), replaced.len()), (30, 570));
+        let (old, kept) = replaced.split_at(replaced.len() - OUTBID_MAX);
+        assert!(old.iter().all(|t| m.announced(&t.txid()).is_none()));
+        for t in kept {
+            assert_eq!(m.announced(&t.txid()), Some(t));
+            assert!(m.get(&t.txid()).is_none() && !m.contains(&t.txid()));
+        }
+        assert_eq!(m.select_for_block(u64::MAX).len(), 30);
+    }
+
+    /// One raised by a stranger does not become easier to push out of the
+    /// node that submitted it.
+    #[test]
+    fn the_node_s_own_penalty_is_never_pushed_out_even_once_raised() {
+        use crate::address::Network;
+        use crate::mempool::{Mempool, MempoolError};
+        let net = Network::Regtest;
+        let mut utxo = crate::utxo::UtxoSet::new();
+        let ops: Vec<OutPoint> = (1..=2)
+            .map(|n| {
+                let (op, e) = output(n);
+                utxo.insert(op, e);
+                op
+            })
+            .collect();
+        let size = penalty(ops[0], 100).encode().len();
+        let mut m = Mempool::with_capacity(size);
+        m.accept_local(&penalty(ops[0], 100), &utxo, net, 10)
+            .unwrap();
+        let raised = penalty(ops[0], 1_100);
+        m.accept(&raised, &utxo, net, 10).unwrap();
+        assert_eq!(
+            m.accept(&penalty(ops[1], 20_000), &utxo, net, 10),
+            Err(MempoolError::FullAndUnderpaid)
+        );
+        assert!(m.contains(&raised.txid()));
+    }
+}
