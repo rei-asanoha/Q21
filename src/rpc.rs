@@ -2615,6 +2615,14 @@ impl RpcContext {
                 "[wallet] The words matched, or not (connection, matched, [label])",
             ),
             (
+                "channelasks",
+                "[wallet] Channels asked for by people this wallet does not know yet: each opens once their words are confirmed",
+            ),
+            (
+                "channelrefuse",
+                "[wallet] Refuse a channel asked for (connection, as in channelasks)",
+            ),
+            (
                 "swapprepare",
                 "[wallet] [regtest only] Atomic swap, claimer side: a fresh claim key to give the counterparty, and with secret true a secret this wallet makes and keeps ([secret])",
             ),
@@ -4178,7 +4186,9 @@ impl RpcContext {
     }
 
     /// The holder read the words of the verification on `connection`:
-    /// `matched` or not. A match marks the contact verified, adding it under
+    /// `matched` or not. A match also answers the channel this person was
+    /// asking for (`opening`: `answered`, `too_late` when they have to ask
+    /// again, or null); a mismatch refuses it. A match marks the contact verified, adding it under
     /// `label` first if it was not in the book; a mismatch refuses any other
     /// verification on that connection.
     #[cfg(feature = "mldsa")]
@@ -4205,6 +4215,8 @@ impl RpcContext {
             .ok_or_else(|| rpc_error(ERR_REQUEST, "the session ended"))?;
         if !matched {
             mgr.conclude_verification(peer, false);
+            // Whoever is there is not who they say: no channel with them.
+            mgr.refuse_ask(peer);
             return Ok(Json::obj().set("verified", Json::Bool(false)).build());
         }
         // "The words match" holds for the words and the identity the holder saw,
@@ -4260,7 +4272,81 @@ impl RpcContext {
         }
         mgr.conclude_verification(peer, true);
         let c = g.contacts().get(&owner).cloned().expect("just added");
-        Ok(self.contact_json(&c, Some(mgr)))
+        // The channel this person was asking for, if any, is answered now:
+        // with the wallet let go of, since the answer draws an address.
+        drop(g);
+        let opening = match mgr.answer_asks(&owner) {
+            None => Json::Null,
+            Some(true) => Json::str("answered"),
+            Some(false) => Json::str("too_late"),
+        };
+        let mut answer = self.contact_json(&c, Some(mgr));
+        if let Json::Object(entries) = &mut answer {
+            entries.insert("opening".to_string(), opening);
+        }
+        Ok(answer)
+    }
+
+    /// The channels asked for by people this wallet does not know: who, how
+    /// much they would set aside, whether their words are there to compare
+    /// (`verifications`), and whether confirming them now is still in time
+    /// to answer this request. Nothing opens without that.
+    #[cfg(feature = "mldsa")]
+    fn channelasks(&self) -> Result<Json, Json> {
+        let mgr = self.channels()?;
+        let asks = mgr.asks();
+        let book = self
+            .wallet
+            .as_ref()
+            .and_then(|w| w.lock().ok().map(|g| g.contacts().clone()))
+            .unwrap_or_default();
+        let reserve = crate::channel::txbuild::close_reserve(
+            crate::channel::terms(self.network).default_delay,
+            crate::mempool::MIN_FEE_RATE,
+        );
+        Ok(Json::array(
+            asks.into_iter()
+                .map(|a| {
+                    let contact = book.get(&a.owner);
+                    Json::obj()
+                        .set("id", Json::u64(a.id))
+                        .set("connection", Json::u64(a.connection))
+                        .set("owner", Json::str(a.owner.to_hex()))
+                        .set("owner_address", Json::str(self.identity_address(&a.owner)))
+                        .set(
+                            "label",
+                            contact
+                                .map(|c| Json::str(c.label.clone()))
+                                .unwrap_or(Json::Null),
+                        )
+                        .set("capacity", Json::u64(a.capacity))
+                        .set("delay_blocks", Json::u64(u64::from(a.delay)))
+                        // What they could pay with it, as the wallet page
+                        // shows a channel.
+                        .set("sendable", Json::u64(a.capacity.saturating_sub(reserve)))
+                        .set(
+                            "words",
+                            Json::Bool(mgr.verification(a.connection).is_some()),
+                        )
+                        .set("in_time", Json::Bool(a.in_time))
+                        .build()
+                })
+                .collect(),
+        ))
+    }
+
+    /// The holder does not want the channel asked for on `connection`. The
+    /// other side is told nothing: their request lapses.
+    #[cfg(feature = "mldsa")]
+    fn channelrefuse(&self, params: &Json) -> Result<Json, Json> {
+        let mgr = self.channels()?;
+        let connection = params
+            .get("connection")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| rpc_error(ERR_PARAMS, "parameter 'connection' expected"))?;
+        Ok(Json::obj()
+            .set("refused", Json::Bool(mgr.refuse_ask(connection)))
+            .build())
     }
 
     /// The methods that sign and send funds, on chain or in a channel.
@@ -4405,6 +4491,10 @@ impl RpcContext {
             "verifications" => self.verifications(params),
             #[cfg(feature = "mldsa")]
             "contactconfirm" => self.contactconfirm(params),
+            #[cfg(feature = "mldsa")]
+            "channelasks" => self.channelasks(),
+            #[cfg(feature = "mldsa")]
+            "channelrefuse" => self.channelrefuse(params),
             #[cfg(feature = "mldsa")]
             "swapprepare" => self.swap_new().and_then(|()| self.swapprepare(params)),
             #[cfg(feature = "mldsa")]
@@ -6129,6 +6219,10 @@ impl RpcContext {
     /// can be tested offline with its checksum. The code is compared, never
     /// stored; the copies made to read it and its decoded bytes are wiped,
     /// not the request as the server read and parsed it.
+    ///
+    /// A good answer is remembered in the wallet file, for the page to stop
+    /// asking for this check. A file that cannot be written takes nothing
+    /// from the answer: the page asks again after the next start.
     fn checkbackup(&self, params: &Json, now: std::time::Instant) -> Result<Json, Json> {
         let w = self.require_wallet()?;
         let code = params

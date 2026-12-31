@@ -133,6 +133,13 @@ COMMANDS
                              --rpc-token-file <path>
                                                   the token, read from a file
                                                   rather than the command line
+                             --accept-channels-from-anyone
+                                                  for a node with nobody in
+                                                  front of it: accepts the
+                                                  channels opened to it by
+                                                  people it does not know.
+                                                  Without it, the words are
+                                                  compared first
                              --rpc-wallet         enables the wallet methods
                                                   (they can move funds)
                              --rpc-public <name>  publishes the explorer under
@@ -5096,6 +5103,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // accepted on a wallet-less node.
     let mut rpc_public: Option<String> = None;
     let mut rpc_wallet = false;
+    let mut accept_anyone = false;
     let mut threads: usize = 0;
     let mut target_peers: usize = 8;
     let mut quiet = false;
@@ -5176,6 +5184,10 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             "--rpc-token-file" if i + 1 < args.len() => {
                 rpc_token = Some(read_rpc_token(Path::new(&args[i + 1]))?);
                 i += 2;
+            }
+            "--accept-channels-from-anyone" => {
+                accept_anyone = true;
+                i += 1;
             }
             "--rpc-wallet" => {
                 rpc_wallet = true;
@@ -5706,6 +5718,17 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             ));
             // The manager holds its own copy, wiped when it is dropped.
             q21_core::kdf::wipe(&mut seed);
+            // An opening is accepted by itself only from someone whose words
+            // the holder confirmed; the others wait for that on the page.
+            if accept_anyone {
+                println!("  Channels: accepted from anyone (--accept-channels-from-anyone).");
+            } else {
+                let book = wallet.clone();
+                mgr.set_known(Box::new(move |owner| {
+                    let book = book.lock().unwrap_or_else(|e| e.into_inner());
+                    book.contacts().get(owner).is_some_and(|c| c.is_verified())
+                }));
+            }
             // A close, a sweep or a penalty pays a wallet address as an
             // output of the channel scheme: a wallet on another scheme could
             // never spend it. Such a wallet opens and accepts no channel.
