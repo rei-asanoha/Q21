@@ -490,10 +490,29 @@ fn a_node_opens_with_a_stranger_only_once_the_words_are_confirmed() {
         assert_eq!(conn, on_z);
         assert_eq!(asks(rpc_z)[0].get("words"), Some(&Json::Bool(true)));
         let said = seen(rpc_z, conn, "en");
+        // Answered with the request that was read, and with no other: one of
+        // before, or none, is refused and saves nothing.
+        let read = asks(rpc_z)[0].get("id").and_then(|v| v.as_u64()).unwrap();
+        for unread in ["", r#","ask":null"#, &format!(r#","ask":{}"#, read + 1)] {
+            let r = rpc(
+                rpc_z,
+                "contactconfirm",
+                &format!(
+                    r#"{{"connection":{conn},"matched":true,"label":"Xavier",{said}{unread}}}"#
+                ),
+            )
+            .unwrap();
+            let why = str_of(r.get("error").expect("refused"), "message");
+            assert!(why.contains("a channel you have not read"), "{why}");
+        }
+        assert!(list(&result(rpc_z, "contactlist", "{}")).is_empty());
+        assert_eq!(asks(rpc_z).len(), 1);
         let r = result(
             rpc_z,
             "contactconfirm",
-            &format!(r#"{{"connection":{conn},"matched":true,"label":"Xavier",{said}}}"#),
+            &format!(
+                r#"{{"connection":{conn},"matched":true,"label":"Xavier",{said},"ask":{read}}}"#
+            ),
         );
         assert_eq!(str_of(&r, "opening"), "answered");
         assert_eq!(str_of(&r, "label"), "Xavier");

@@ -5218,6 +5218,8 @@ struct Strangers {
     capacity: u64,
     known: Arc<Mutex<Vec<Hash256>>>,
     sent: SentFrames,
+    /// What the funder sends by itself.
+    asked: SentFrames,
 }
 
 fn strangers(seed: u8, tag: &str) -> Strangers {
@@ -5240,6 +5242,12 @@ fn strangers(seed: u8, tag: &str) -> Strangers {
         to.lock().unwrap().push((peer, frame));
         true
     }));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let to = asked.clone();
+    p.funder.set_outbound(Box::new(move |peer, frame| {
+        to.lock().unwrap().push((peer, frame));
+        true
+    }));
     p.acceptor.set_session_owner(F_PEER, p.funder.own_owner());
     p.funder.set_session_owner(A_PEER, p.acceptor.own_owner());
     Strangers {
@@ -5247,6 +5255,7 @@ fn strangers(seed: u8, tag: &str) -> Strangers {
         capacity: 4 * MIN_OUTPUT_VALUE,
         known,
         sent,
+        asked,
     }
 }
 
@@ -5267,10 +5276,55 @@ impl Strangers {
         self.p.funder.own_owner()
     }
 
-    /// The holder confirmed the words: written in the book, then said.
-    fn confirm(&self) -> Option<bool> {
+    /// The holder confirmed the words, with the request `seen` on screen:
+    /// written in the book, then said.
+    fn confirm(&self, seen: Option<u64>) -> Option<bool> {
         self.known.lock().unwrap().push(self.owner());
-        self.p.acceptor.answer_asks(&self.owner())
+        self.p.acceptor.answer_ask(&self.owner(), seen)
+    }
+
+    /// The request of the only person asking.
+    fn shown(&self) -> Option<u64> {
+        let asks = self.p.acceptor.asks();
+        assert!(asks.len() <= 1);
+        asks.first().map(|a| a.id)
+    }
+
+    /// Someone else, on connection `n`, asks for a channel; whether they are
+    /// shown.
+    fn stranger(&self, n: u64) -> bool {
+        let hello = self
+            .p
+            .funder
+            .open(A_PEER, self.capacity, None, None)
+            .unwrap();
+        session(&self.p.acceptor, n, &id_of(n));
+        self.p
+            .acceptor
+            .set_session_owner(n, Hash256([(n % 251) as u8 + 1; 32]));
+        assert!(self.p.acceptor.deliver(n, &hello).frames.is_empty());
+        self.shows(n)
+    }
+
+    fn shows(&self, n: u64) -> bool {
+        self.p.acceptor.asks().iter().any(|a| a.connection == n)
+    }
+
+    /// The other side of connection `n` asks to compare words; `reveal`: goes
+    /// through with it, and the words are there.
+    fn words(&self, n: u64, reveal: bool) {
+        use q21_core::channel::verify::State;
+        self.p.funder.start_verification(A_PEER, 4).unwrap();
+        let (_, commit) = self.asked.lock().unwrap().pop().expect("a commitment");
+        let back = self.p.acceptor.deliver(n, &commit).frames;
+        assert_eq!(back.len(), 1);
+        if reveal {
+            for f in self.p.funder.deliver(A_PEER, &back[0]).frames {
+                self.p.acceptor.deliver(n, &f);
+            }
+        }
+        let state = self.p.acceptor.verification(n);
+        assert_eq!(matches!(state, Some(State::Ready { .. })), reveal);
     }
 
     /// What the acceptor sent reaches the funder, and the rest follows.
@@ -5303,12 +5357,15 @@ fn a_channel_from_a_stranger_opens_once_its_words_are_confirmed() {
     assert!(s.ask().is_empty());
     assert_eq!(s.p.acceptor.asks().len(), 1);
 
-    assert_eq!(s.confirm(), Some(true));
+    let seen = s.shown();
+    assert_eq!(s.confirm(seen), Some(true));
     assert!(s.p.acceptor.asks().is_empty());
     s.deliver_sent();
     assert_eq!(s.p.funder.list().len(), 1, "it did not open");
     assert_eq!(s.p.acceptor.list().len(), 1);
-    assert_eq!(s.confirm(), None, "answered twice");
+    assert_eq!(s.confirm(None), None);
+    assert_eq!(s.confirm(seen), Some(false), "answered twice");
+    assert!(s.sent.lock().unwrap().is_empty());
 
     // Known from now on.
     assert!(!s.ask().is_empty(), "a known person has to wait");
@@ -5323,9 +5380,11 @@ fn words_confirmed_too_late_are_for_the_next_request() {
     assert!(ASK_ANSWER_FOR + std::time::Duration::from_secs(20) <= PENDING_OPEN_TTL);
     let mut s = strangers(0x33, "asks-late");
     assert!(s.ask().is_empty());
-    s.p.acceptor.set_ask_answer_for(std::time::Duration::ZERO);
+    s.words(F_PEER, true);
+    s.p.acceptor.age_asks(ASK_ANSWER_FOR);
     assert!(!s.p.acceptor.asks()[0].in_time, "said to be in time");
-    assert_eq!(s.confirm(), Some(false));
+    let seen = s.shown();
+    assert_eq!(s.confirm(seen), Some(false));
     assert!(s.sent.lock().unwrap().is_empty(), "answered too late");
     let back = s.ask();
     assert_eq!(back.len(), 1);
@@ -5350,7 +5409,7 @@ fn a_refused_request_is_not_shown_again() {
     assert!(s.ask().is_empty(), "a refusal opens a channel");
     assert!(s.p.acceptor.asks().is_empty(), "shown again");
     assert!(s.sent.lock().unwrap().is_empty());
-    assert_eq!(s.confirm(), None);
+    assert_eq!(s.confirm(None), None);
     assert!(!s.ask().is_empty(), "refused for good");
 
     let s = strangers(0x37, "asks-gone");
@@ -5368,11 +5427,42 @@ fn a_confirmation_answers_that_person_alone() {
     assert!(s.ask().is_empty());
     let other = Hash256([0x77; 32]);
     s.known.lock().unwrap().push(other);
-    assert_eq!(s.p.acceptor.answer_asks(&other), None);
+    let seen = s.shown();
+    assert_eq!(s.p.acceptor.answer_ask(&other, None), None);
+    assert_eq!(s.p.acceptor.answer_ask(&other, seen), Some(false));
     assert_eq!(s.p.acceptor.asks().len(), 1);
     s.p.acceptor.set_session_owner(F_PEER, other);
-    assert_eq!(s.confirm(), Some(false));
+    assert_eq!(s.confirm(seen), Some(false));
     assert!(s.sent.lock().unwrap().is_empty(), "sent to somebody else");
+}
+
+/// What is answered is the request the holder read, not the last one: asked
+/// again for another amount in between, nothing opens before it was read.
+#[test]
+fn only_the_request_that_was_read_is_answered() {
+    let mut s = strangers(0x3f, "asks-read");
+    let owner = s.owner();
+    assert!(!s.p.acceptor.asks_another(&owner, None));
+    assert!(s.ask().is_empty());
+    let first = s.shown();
+    assert!(!s.p.acceptor.asks_another(&owner, first));
+    assert!(s.p.acceptor.asks_another(&owner, None), "nobody read it");
+    s.capacity *= 2;
+    assert!(s.ask().is_empty());
+    let second = s.shown();
+    assert_ne!(first, second);
+    assert_eq!(s.p.acceptor.asks()[0].capacity, s.capacity);
+    assert!(s.p.acceptor.asks_another(&owner, first), "taken for it");
+    assert!(!s.p.acceptor.asks_another(&owner, second));
+    assert_eq!(s.confirm(first), Some(false));
+    assert!(s.sent.lock().unwrap().is_empty(), "opened unread");
+    // One past its time opens nothing: it holds nobody up.
+    s.known.lock().unwrap().clear();
+    assert!(s.ask().is_empty());
+    s.words(F_PEER, true);
+    s.p.acceptor
+        .age_asks(q21_core::channel::manager::ASK_ANSWER_FOR);
+    assert!(s.shown().is_some() && !s.p.acceptor.asks_another(&owner, None));
 }
 
 /// A person this wallet already has or had a channel with is known, as it
@@ -5421,26 +5511,74 @@ fn whoever_had_a_channel_here_is_not_asked_for_words() {
     );
 }
 
-/// Requests are bounded, one for each identity; one out of the bounds of a
-/// channel is not shown.
+/// Requests are bounded, one for each identity. A crowd of strangers keeps
+/// nobody out: the oldest one without words gives its place up, and whoever
+/// has words to compare, or is being shown them, keeps theirs.
 #[test]
-fn requests_of_strangers_are_bounded() {
+fn a_crowd_of_strangers_keeps_nobody_out() {
     use q21_core::channel::manager::MAX_ASKS;
-    let s = strangers(0x3d, "asks-bounds");
-    let hello = s.p.funder.open(A_PEER, s.capacity, None, None).unwrap();
-    for n in 0..MAX_ASKS as u64 + 4 {
-        session(&s.p.acceptor, 100 + n, &id_of(100 + n));
-        // Two connections of one identity count once.
-        s.p.acceptor
-            .set_session_owner(100 + n, Hash256([(n / 2) as u8 + 1; 32]));
-        assert!(s.p.acceptor.deliver(100 + n, &hello).frames.is_empty());
+    let most = MAX_ASKS as u64;
+    let s = strangers(0x3d, "asks-crowd");
+    let count = || s.p.acceptor.asks().len();
+    for n in 100..100 + most {
+        assert!(s.stranger(n));
     }
-    assert_eq!(s.p.acceptor.asks().len(), MAX_ASKS / 2 + 2);
-    for n in 0..MAX_ASKS as u64 + 4 {
-        session(&s.p.acceptor, 200 + n, &id_of(200 + n));
-        s.p.acceptor
-            .set_session_owner(200 + n, Hash256([n as u8 + 100; 32]));
-        s.p.acceptor.deliver(200 + n, &hello);
+    // Two connections of one identity count once.
+    assert!(s.stranger(100 + 251) && !s.shows(100) && count() == MAX_ASKS);
+    // The places are taken: the friend has one, the oldest stranger is gone.
+    assert!(s.ask().is_empty());
+    assert!(s.shows(F_PEER) && !s.shows(101) && s.shows(102));
+    assert_eq!(count(), MAX_ASKS);
+    // With words, and so for the one whose words this holder asked for;
+    // not for one who asks for words and never goes through with it.
+    s.words(F_PEER, true);
+    s.p.acceptor.start_verification(102, 6).unwrap();
+    s.words(103, false);
+    for n in 200..200 + 3 * most {
+        assert!(s.stranger(n), "a newcomer kept out");
+        assert_eq!(count(), MAX_ASKS);
     }
-    assert_eq!(s.p.acceptor.asks().len(), MAX_ASKS);
+    assert!(s.shows(F_PEER) && s.shows(102), "pushed out by a crowd");
+    assert!(!s.shows(103), "a place held by words never drawn");
+    // Words to compare on every one of them: none is taken away.
+    let there: Vec<u64> = s.p.acceptor.asks().iter().map(|a| a.connection).collect();
+    for n in there.iter().filter(|n| **n != F_PEER && **n != 102) {
+        s.words(*n, true);
+    }
+    assert!(!s.stranger(300), "words on screen taken away");
+    let still: Vec<u64> = s.p.acceptor.asks().iter().map(|a| a.connection).collect();
+    assert_eq!(still, there);
+}
+
+/// Past its time a request gives its place up. Its card stays for whoever has
+/// words to confirm, to be told to ask again; for the others it goes.
+#[test]
+fn a_request_past_its_time_gives_its_place_up() {
+    use q21_core::channel::manager::{ASK_ANSWER_FOR, ASK_SHOWN_FOR, MAX_ASKS};
+    let most = MAX_ASKS as u64;
+    let s = strangers(0x4b, "asks-past");
+    for n in 100..100 + most {
+        assert!(s.stranger(n));
+        if n > 100 {
+            s.words(n, true);
+        }
+    }
+    s.p.acceptor.age_asks(ASK_ANSWER_FOR);
+    let asks = s.p.acceptor.asks();
+    assert_eq!(asks.len(), MAX_ASKS - 1);
+    assert!(!s.shows(100), "shown without words");
+    assert!(asks.iter().all(|a| !a.in_time));
+    // All the places are free again, words or not.
+    for n in 200..200 + most {
+        assert!(s.stranger(n), "a place held past its time");
+        s.words(n, true);
+    }
+    assert!(!s.stranger(300), "more than the places");
+    // As many past their time, the last ones.
+    s.p.acceptor.age_asks(ASK_ANSWER_FOR);
+    let asks = s.p.acceptor.asks();
+    assert_eq!(asks.len(), MAX_ASKS);
+    assert!(asks.iter().all(|a| a.connection >= 200));
+    s.p.acceptor.age_asks(ASK_SHOWN_FOR);
+    assert!(s.p.acceptor.asks().is_empty(), "shown for ever");
 }

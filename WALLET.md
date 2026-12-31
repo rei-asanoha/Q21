@@ -506,7 +506,7 @@ no known end, the channel is read again.
 identity address), the comparison of **six words** read aloud by both of you,
 with the same warnings as on the full screen, and the amount set aside, with
 the fee the node will take. Their wallet must be open, and the first time they
-confirm the six words on their screen too: see below.
+confirm the words on their screen too: see below.
 A name that is not found brings the close names of your contacts. The
 channel is ready after the confirmations of its opening (six blocks on the
 test network), and both sides see them counted (0.6.9). A person you paid
@@ -516,19 +516,31 @@ puts it away until the next launch.
 **Someone opens a channel with you.** Until 0.6.9 a wallet accepted every
 channel it was asked for. It now accepts by itself only from someone it knows:
 a contact whose words **you** confirmed, or a person you already have or had a
-channel with. Anyone else waits: a box says who asks and how much they would
-set aside, with the six words to compare. When you confirm them, the channel
-opens by itself; the next ones are accepted without asking. **Refuse this
-channel** forgets the request, and that person is not shown again for ten
-minutes. You have a minute and a half or so to answer: past that, the other
-wallet has stopped waiting, and the page says to ask them to try again. Nothing
-leaves their wallet before yours has answered. Channels already open, additions
-to them and their closings are not concerned.
+channel with, unless it ended because they put an old balance on the chain and
+were punished for it. Anyone else waits: a box says who asks and how much they
+would set aside, with the words to compare. When you confirm them, the channel
+opens by itself; the next ones are accepted without asking. What opens is the
+request you read: if they ask again for another amount in between, the page
+shows the new one and you answer once more. **Refuse this channel** forgets the
+request, and that person is not shown again for ten minutes. You have a minute
+and a half or so to answer: past that, the other wallet has stopped waiting,
+and the page says to ask them to try again. Nothing leaves their wallet before
+yours has answered. Channels already open, additions to them and their closings
+are not concerned.
+
+Sixteen requests wait at once, one for each person. When every place is taken,
+the oldest request without words gives its own to the new one, and never one
+with words to compare. The page shows three people without words at most, and
+the number of the others. Strangers who also have words drawn on sixteen
+connections can still keep a new request out: if a friend's does not show, add
+them yourself and compare the words. They are then known, and need no place.
 
 A node with nobody in front of it (a server, an automatic program) keeps the
 former rule with `q21 node --accept-channels-from-anyone`. Through the RPC,
-`channelasks` lists the requests waiting, `contactconfirm` answers one with its
-words, and `channelrefuse` refuses it.
+`channelasks` lists the requests waiting, `contactconfirm` confirms the words
+and answers the request whose `id` it is given as `ask` (it refuses, and saves
+nothing, if the person asks for another one than that), and `channelrefuse`
+refuses it.
 
 **Money arriving (0.6.9).** A line under the bar, on every screen of the
 simple mode, says what came: an instant payment and from whom; a transfer

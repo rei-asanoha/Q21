@@ -2597,7 +2597,7 @@ impl RpcContext {
             ),
             (
                 "contactconfirm",
-                "[wallet] The words matched, or not (connection, matched, [label])",
+                "[wallet] The words matched, or not (connection, matched, [label], [ask]: the id of the opening read in channelasks)",
             ),
             (
                 "channelasks",
@@ -4147,11 +4147,17 @@ impl RpcContext {
     }
 
     /// The holder read the words of the verification on `connection`:
-    /// `matched` or not. A match also answers the channel this person was
-    /// asking for (`opening`: `answered`, `too_late` when they have to ask
-    /// again, or null); a mismatch refuses it. A match marks the contact verified, adding it under
+    /// `matched` or not. A match marks the contact verified, adding it under
     /// `label` first if it was not in the book; a mismatch refuses any other
     /// verification on that connection.
+    ///
+    /// A match also answers the channel this person was asking for: the
+    /// request whose `id` (from `channelasks`) is given as `ask`, the one the
+    /// holder had on screen, and no other. `opening` then says `answered`, or
+    /// `too_late` when they have to ask again, and is null when they asked
+    /// for none. If they ask for another one than that, or for one where the
+    /// holder saw none, nothing is saved and it is refused: what would open
+    /// is not what was read. A mismatch refuses the request, whichever it is.
     #[cfg(feature = "mldsa")]
     fn contactconfirm(&self, params: &Json) -> Result<Json, Json> {
         use crate::channel::verify::State;
@@ -4205,6 +4211,22 @@ impl RpcContext {
                 "the words on this connection changed: read the new words aloud first",
             ));
         }
+        let ask = match params.get("ask") {
+            None | Some(Json::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                rpc_error(
+                    ERR_PARAMS,
+                    "parameter 'ask': the id of a request, from channelasks",
+                )
+            })?),
+        };
+        if mgr.asks_another(&owner, ask) {
+            return Err(rpc_error(
+                ERR_REQUEST,
+                "this person asks for a channel you have not read: look at it (channelasks), \
+                 then answer with its id as 'ask'",
+            ));
+        }
         let mut g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
@@ -4236,7 +4258,7 @@ impl RpcContext {
         // The channel this person was asking for, if any, is answered now:
         // with the wallet let go of, since the answer draws an address.
         drop(g);
-        let opening = match mgr.answer_asks(&owner) {
+        let opening = match mgr.answer_ask(&owner, ask) {
             None => Json::Null,
             Some(true) => Json::str("answered"),
             Some(false) => Json::str("too_late"),
@@ -4287,7 +4309,10 @@ impl RpcContext {
                         .set("sendable", Json::u64(a.capacity.saturating_sub(reserve)))
                         .set(
                             "words",
-                            Json::Bool(mgr.verification(a.connection).is_some()),
+                            Json::Bool(matches!(
+                                mgr.verification(a.connection),
+                                Some(crate::channel::verify::State::Ready { .. })
+                            )),
                         )
                         .set("in_time", Json::Bool(a.in_time))
                         .build()

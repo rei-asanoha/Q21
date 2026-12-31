@@ -749,16 +749,20 @@ pub const MAX_PENDING_OPENS: usize = 16;
 pub const PENDING_OPEN_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// How long after its `Hello` an opening kept aside may still be answered
-/// ([`ChannelManager::answer_asks`]). The opener forgets its request after
+/// ([`ChannelManager::answer_ask`]). The opener forgets its request after
 /// [`PENDING_OPEN_TTL`] and holds a later answer against its peer: this
 /// leaves the way there and back.
 pub const ASK_ANSWER_FOR: std::time::Duration = std::time::Duration::from_secs(100);
-/// How long the holder is told of a request, answered in time or not.
+/// How long the holder is told of a request that can no longer be answered,
+/// for someone whose words are there to confirm: they are asked to try again.
+/// Without words it is forgotten at once.
 pub const ASK_SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(600);
 /// How long a refused identity is not shown again.
 pub const ASK_REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(600);
-/// Requests kept aside at once, one for each identity; and refusals
-/// remembered.
+/// Requests that can be answered, kept aside at once, one for each identity.
+/// When all the places are taken, the oldest one without words gives its own
+/// up: a crowd of strangers keeps nobody out who compared the words first.
+/// As many again, past their time, are shown to be asked for once more.
 pub const MAX_ASKS: usize = 16;
 const MAX_REFUSED: usize = 64;
 
@@ -856,8 +860,6 @@ struct Inner {
     refused_asks: Vec<(Hash256, std::time::Instant)>,
     pending_acceptor: HashMap<u64, PendingAcceptor>,
     next_index: u32,
-    /// See [`ASK_ANSWER_FOR`]; shortened by tests.
-    ask_answer_for: std::time::Duration,
     /// See [`PENDING_OPEN_TTL`]; shortened by tests.
     pending_ttl: std::time::Duration,
     /// See [`UNFUNDED_TTL`]; shortened by tests.
@@ -935,11 +937,67 @@ impl Inner {
         self.free_counted(freed);
     }
 
-    /// Forgets the requests nobody answered, and the refusals of a while ago.
+    /// Whether the words of the person on `peer` are there to compare, or are
+    /// being drawn because this holder asked for them. Those the other side
+    /// asks for count once they are drawn.
+    fn words_on(&self, peer: u64) -> bool {
+        matches!(
+            self.verifications.get(&peer),
+            Some((
+                verify::State::Ready { .. } | verify::State::Committed { .. },
+                _
+            ))
+        )
+    }
+
+    /// Forgets the requests that can no longer be answered, but for those of
+    /// someone with words to confirm, and the refusals of a while ago.
     fn expire_asks(&mut self) {
-        self.asks.retain(|_, a| a.since.elapsed() < ASK_SHOWN_FOR);
+        expire_waiting(self, std::time::Instant::now());
+        let mut late: Vec<(u64, u64)> = Vec::new();
+        let mut gone: Vec<u64> = Vec::new();
+        for (peer, a) in &self.asks {
+            let age = a.since.elapsed();
+            if age < ASK_ANSWER_FOR {
+                continue;
+            }
+            if age < ASK_SHOWN_FOR && self.words_on(*peer) {
+                late.push((a.id, *peer));
+            } else {
+                gone.push(*peer);
+            }
+        }
+        // The last ones, should there be too many.
+        late.sort_unstable();
+        let over = late.len().saturating_sub(MAX_ASKS);
+        gone.extend(late.iter().take(over).map(|(_, peer)| *peer));
+        for peer in gone {
+            self.asks.remove(&peer);
+        }
         self.refused_asks
             .retain(|(_, at)| at.elapsed() < ASK_REFUSED_FOR);
+    }
+
+    /// A place for one more request: a free one, or that of the oldest
+    /// without words. False when everybody there has words to compare.
+    fn room_for_ask(&mut self) -> bool {
+        let answerable: Vec<(u64, u64)> = self
+            .asks
+            .iter()
+            .filter(|(_, a)| a.since.elapsed() < ASK_ANSWER_FOR)
+            .map(|(peer, a)| (a.id, *peer))
+            .collect();
+        if answerable.len() < MAX_ASKS {
+            return true;
+        }
+        let oldest = answerable
+            .into_iter()
+            .filter(|(_, peer)| !self.words_on(*peer))
+            .min();
+        match oldest {
+            Some((_, peer)) => self.asks.remove(&peer).is_some(),
+            None => false,
+        }
     }
 
     /// Gives counted acceptor indices back, for the next Hello.
@@ -1099,7 +1157,6 @@ impl ChannelManager {
                 asks: HashMap::new(),
                 last_ask: 0,
                 refused_asks: Vec::new(),
-                ask_answer_for: ASK_ANSWER_FOR,
                 pending_ttl: PENDING_OPEN_TTL,
                 spare_payout: None,
                 unfunded_ttl: UNFUNDED_TTL,
@@ -2079,7 +2136,7 @@ impl ChannelManager {
             return;
         };
         g.asks.retain(|p, a| *p != peer && a.owner != owner);
-        if g.refused_asks.iter().any(|(o, _)| *o == owner) || g.asks.len() >= MAX_ASKS {
+        if g.refused_asks.iter().any(|(o, _)| *o == owner) || !g.room_for_ask() {
             return;
         }
         g.last_ask += 1;
@@ -2110,11 +2167,10 @@ impl ChannelManager {
         }
     }
 
-    /// The openings kept aside for the holder, by connection.
+    /// The openings kept aside for the holder, in the order they came.
     pub fn asks(&self) -> Vec<AskSummary> {
         let mut g = self.inner.lock().unwrap();
         g.expire_asks();
-        let within = g.ask_answer_for;
         let mut v: Vec<AskSummary> = g
             .asks
             .iter()
@@ -2124,34 +2180,49 @@ impl ChannelManager {
                 owner: a.owner,
                 capacity: a.capacity,
                 delay: a.delay,
-                in_time: a.since.elapsed() < within,
+                in_time: a.since.elapsed() < ASK_ANSWER_FOR,
             })
             .collect();
-        v.sort_by_key(|a| a.connection);
+        v.sort_by_key(|a| a.id);
         v
     }
 
-    /// The holder confirmed the words of `owner`: the opening they asked for,
-    /// if there is one, is answered as if it had just come. `None`: they
-    /// asked for none. False: it came too long ago for its answer to be
-    /// taken, or a limit was reached since; they have to ask again, and are
-    /// then accepted.
+    /// Whether `owner` asks for a channel that can be answered, other than
+    /// the request `seen` by the holder: what would open is not what they
+    /// read.
+    pub fn asks_another(&self, owner: &Hash256, seen: Option<u64>) -> bool {
+        self.asks()
+            .iter()
+            .any(|a| a.owner == *owner && a.in_time && Some(a.id) != seen)
+    }
+
+    /// The holder confirmed the words of `owner`, with the request `seen` on
+    /// screen: that opening, and no other, is answered as if it had just
+    /// come. `None`: there was none, on screen or here. False: it came too
+    /// long ago for its answer to be taken, it is gone, or a limit was
+    /// reached since; they have to ask again, and are then accepted.
     ///
     /// Never called with the wallet held: answering draws an address from it.
-    pub fn answer_asks(&self, owner: &Hash256) -> Option<bool> {
+    pub fn answer_ask(&self, owner: &Hash256, seen: Option<u64>) -> Option<bool> {
         let (peer, ask) = {
             let mut g = self.inner.lock().unwrap();
             g.expire_asks();
             g.refused_asks.retain(|(o, _)| o != owner);
-            let peer = *g.asks.iter().find(|(_, a)| a.owner == *owner)?.0;
+            let found = g.asks.iter().find(|(_, a)| a.owner == *owner);
+            let Some((peer, id)) = found.map(|(p, a)| (*p, a.id)) else {
+                return seen.map(|_| false);
+            };
             let ask = g.asks.remove(&peer)?;
+            if seen != Some(id) {
+                return Some(false);
+            }
             // The connection is still theirs: a later session on it may be
             // somebody else's.
             let same = g
                 .links
                 .get(&peer)
                 .is_some_and(|l| l.owner == Some(*owner) && l.identity == ask.peer_identity);
-            if !same || ask.since.elapsed() >= g.ask_answer_for {
+            if !same || ask.since.elapsed() >= ASK_ANSWER_FOR {
                 return Some(false);
             }
             (peer, ask)
@@ -2179,11 +2250,12 @@ impl ChannelManager {
         true
     }
 
-    /// Shortens how long a request kept aside can be answered (see
-    /// [`ASK_ANSWER_FOR`]), for tests.
+    /// Makes the requests kept aside `by` older, for tests.
     #[doc(hidden)]
-    pub fn set_ask_answer_for(&self, within: std::time::Duration) {
-        self.inner.lock().unwrap().ask_answer_for = within;
+    pub fn age_asks(&self, by: std::time::Duration) {
+        for a in self.inner.lock().unwrap().asks.values_mut() {
+            a.since = a.since.checked_sub(by).expect("a clock that old");
+        }
     }
 
     /// The node's chain: its real tip, and whether it is still catching up.
