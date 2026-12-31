@@ -236,6 +236,7 @@ fn channel_transaction_weights() {
         funding: [fk.pubkey_hash(), ak.pubkey_hash()],
         capacity: crate::amount::Amount::from_units(CAP),
         delay: DELAY,
+        seal: None,
     };
     let w = |tx: &crate::tx::Transaction| tx.weight(WITNESS_DISCOUNT);
 
@@ -364,6 +365,7 @@ fn dust_trimming_is_exact() {
         funding: [Hash256([1u8; 32]), Hash256([2u8; 32])],
         capacity: crate::amount::Amount::from_units(CAP),
         delay: DELAY,
+        seal: None,
     };
     // Acceptor just below dust: trimmed into fee, funder output only.
     let c = params.commitment(FUNDER, 1, [CAP - 9_999, 9_999], 0, Hash256([3u8; 32]));
@@ -2703,6 +2705,7 @@ fn the_opener_can_send_all_but_its_close_reserve_and_the_reserve_is_announced_ex
             funding: [Hash256([1; 32]), Hash256([2; 32])],
             capacity: crate::amount::Amount::from_units(CAP),
             delay,
+            seal: None,
         };
         assert_eq!(
             txbuild::commitment_fee(&p, txbuild::tier_rate(RATE, FeeTier::High)),

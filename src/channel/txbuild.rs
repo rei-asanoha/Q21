@@ -5,6 +5,10 @@
 //! sides of a channel — and the watcher — compute byte-for-byte the same
 //! transactions. Nothing in this file touches the chain: it builds and weighs,
 //! and leaves broadcasting to a caller.
+//!
+//! A channel is classic or sealed ([`ChannelParams::seal`], [`crate::seal`]).
+//! The two differ in their conditions, in the number a commitment carries and
+//! in the penalty; everything here reads the kind from the parameters.
 
 use crate::amount::Amount;
 use crate::channel::keys::{Signer, CHANNEL_SCHEME};
@@ -128,6 +132,9 @@ pub struct ChannelParams {
     pub capacity: Amount,
     /// The `Older(D)` delay on a holder's own output.
     pub delay: u16,
+    /// Of a sealed channel, the starts of both sides' chains of secrets,
+    /// `[FUNDER, ACCEPTOR]` ([`crate::seal`]); `None`, a classic one.
+    pub seal: Option<[Hash256; 2]>,
 }
 
 /// A built commitment: the transaction, the `to_local` policy a holder (or a
@@ -141,9 +148,42 @@ pub struct Commitment {
 }
 
 impl ChannelParams {
-    /// The 2-of-2 funding policy, `All[Key F, Key A]`.
+    /// The 2-of-2 funding policy, `All[Key F, Key A]`. In a sealed channel,
+    ///
+    /// ```text
+    /// Any[ All[Key F, Key A],
+    ///      All[Key F, Key A, Preimage(x_F[0]), Preimage(x_A[0]), Older(D)] ]
+    /// ```
+    ///
+    /// Only branch 0 is ever used. Branch 1 carries, under the lock of the
+    /// output, what a seal is checked with: the start of each chain and the
+    /// delay. It cannot be satisfied: a start is a hash of 48 bytes, never of
+    /// the 32 a `Preimage` takes, and a side that made its own start from 32
+    /// bytes would still need the other's, and both keys.
     pub fn funding_policy(&self) -> Policy {
-        Policy::All(vec![key_leaf(self.funding[0]), key_leaf(self.funding[1])])
+        let keys = || vec![key_leaf(self.funding[0]), key_leaf(self.funding[1])];
+        let Some(starts) = self.seal else {
+            return Policy::All(keys());
+        };
+        let mut carried = keys();
+        carried.extend(starts.map(Policy::Preimage));
+        carried.push(Policy::Older(self.delay));
+        Policy::Any(vec![Policy::All(keys()), Policy::All(carried)])
+    }
+
+    /// The branches a spend of the funding output takes, which its signatures
+    /// cover: none in the classic condition, the first in a sealed one.
+    pub fn funding_choices(&self) -> &'static [u8] {
+        match self.seal {
+            None => &[],
+            Some(_) => &[0],
+        }
+    }
+
+    /// The number a commitment of state `n` carries. In a sealed channel,
+    /// that of its secret in the chain, which starts at 1.
+    fn number(&self, n: u64) -> u64 {
+        n + u64::from(self.seal.is_some())
     }
 
     /// The funding output, locked to the funding policy.
@@ -160,9 +200,14 @@ impl ChannelParams {
         u64::from_le_bytes(h[..8].try_into().unwrap()) & crate::shachain::MAX_INDEX
     }
 
-    /// The state number carried, obscured, by a commitment's `lock_time`.
+    /// The state whose number a commitment's `lock_time` carries, obscured.
+    /// Number 0 is no state of a sealed channel: read as one that never is.
     pub fn state_of(&self, tx: &Transaction) -> u64 {
-        tx.lock_time ^ self.obscurer()
+        let number = tx.lock_time ^ self.obscurer();
+        match self.seal {
+            None => number,
+            Some(_) => number.checked_sub(1).unwrap_or(crate::shachain::MAX_INDEX),
+        }
     }
 
     /// The `to_local` policy of `holder`'s commitment at revocation point
@@ -171,10 +216,20 @@ impl ChannelParams {
     ///
     /// Branch 0 is the revocation path (the counterparty, with the secret);
     /// branch 1 is the delayed path (the holder, after `D` blocks).
+    ///
+    /// In a sealed channel branch 0 is `Forfeit(rev, key other)`: whoever has
+    /// the secret pays the counterparty.
     pub fn to_local_policy(&self, holder: usize, rev: Hash256) -> Policy {
         let other = 1 - holder;
+        let revoked = match self.seal {
+            None => Policy::All(vec![key_leaf(self.funding[other]), Policy::Preimage(rev)]),
+            Some(_) => Policy::Forfeit {
+                rev,
+                to: self.funding[other],
+            },
+        };
         Policy::Any(vec![
-            Policy::All(vec![key_leaf(self.funding[other]), Policy::Preimage(rev)]),
+            revoked,
             Policy::All(vec![
                 key_leaf(self.funding[holder]),
                 Policy::Older(self.delay),
@@ -224,7 +279,7 @@ impl ChannelParams {
             trimmed_outputs += 1;
         }
 
-        let lock_time = n ^ self.obscurer();
+        let lock_time = self.number(n) ^ self.obscurer();
         let tx = one_input(self.funding_outpoint_placeholder(), outs, lock_time);
         Commitment {
             tx,
@@ -245,8 +300,8 @@ impl ChannelParams {
     }
 
     /// The message the key at funding leaf `signer` signs over a spend of the
-    /// funding output (a commitment or a cooperative close). The funding
-    /// policy has no `Any`, so there are no choices.
+    /// funding output (a commitment or a cooperative close), by the branch of
+    /// [`ChannelParams::funding_choices`].
     pub fn funding_sighash(
         &self,
         tx: &Transaction,
@@ -272,7 +327,7 @@ impl ChannelParams {
             &self.funding_output(),
             &self.funding_policy(),
             signer as u8,
-            &[],
+            self.funding_choices(),
         )
     }
 
@@ -294,15 +349,11 @@ impl ChannelParams {
         sigs: [&[u8]; 2],
         pubkeys: [&[u8]; 2],
     ) {
-        let s = Satisfaction::All(
-            (0..2)
-                .map(|i| Satisfaction::Key {
-                    pubkey: pubkeys[i].to_vec(),
-                    signature: sigs[i].to_vec(),
-                })
-                .collect(),
-        );
-        tx.inputs[input].witness = policy::witness(&self.funding_policy(), &s);
+        let keys = [0, 1].map(|i| Satisfaction::Key {
+            pubkey: pubkeys[i].to_vec(),
+            signature: sigs[i].to_vec(),
+        });
+        tx.inputs[input].witness = funding_witness(&self.funding_policy(), keys);
     }
 
     /// A cooperative close paying each party its final balance, the side of
@@ -346,6 +397,20 @@ impl ChannelParams {
     }
 }
 
+/// The witness of a spend of the funding output under `policy`: both keys, by
+/// the first branch where the condition has several.
+fn funding_witness(policy: &Policy, keys: [Satisfaction; 2]) -> Witness {
+    let both = Satisfaction::All(keys.into());
+    let s = match policy {
+        Policy::Any(_) => Satisfaction::Any {
+            index: 0,
+            branch: Box::new(both),
+        },
+        _ => both,
+    };
+    policy::witness(policy, &s)
+}
+
 /// The witness size of a spend is counted from both witness fields; a
 /// commitment or close spends the funding output under the 2-of-2 policy. This
 /// fills a *representative* witness of the right sizes so a fee can be
@@ -355,8 +420,7 @@ pub fn dummy_funding_witness(policy: &Policy) -> Witness {
         pubkey: vec![0u8; CHANNEL_SCHEME.pubkey_len()],
         signature: vec![0u8; CHANNEL_SCHEME.sig_len()],
     };
-    let s = Satisfaction::All(vec![key.clone(), key]);
-    policy::witness(policy, &s)
+    funding_witness(policy, [key.clone(), key])
 }
 
 /// The weight of a two-output commitment once fully witnessed: the figure the
@@ -433,12 +497,22 @@ pub fn commitment_fee(params: &ChannelParams, rate: u64) -> u64 {
 /// [`crate::channel::MIN_CAPACITY`] rules out): only on their sizes and on
 /// the delay.
 pub fn close_reserve(delay: u16, base_rate: u64) -> u64 {
+    reserve(delay, base_rate, None)
+}
+
+/// The same in a sealed channel: its condition is 142 units heavier to show.
+pub fn sealed_close_reserve(delay: u16, base_rate: u64) -> u64 {
+    reserve(delay, base_rate, Some([Hash256::ZERO; 2]))
+}
+
+fn reserve(delay: u16, base_rate: u64, seal: Option<[Hash256; 2]>) -> u64 {
     let params = ChannelParams {
         funding: [Hash256::ZERO, Hash256::ZERO],
         // Large enough that no output of the representative commitment is
         // trimmed: the weight is that of a commitment with both outputs.
         capacity: Amount::from_units(crate::consensus::UNITS_PER_COIN),
         delay,
+        seal,
     };
     commitment_fee(&params, tier_rate(base_rate, FeeTier::High))
 }
@@ -479,6 +553,63 @@ pub fn penalty_tx(
     tx
 }
 
+/// The penalty of a sealed channel: the counterparty broadcast a revoked
+/// commitment, and whoever has its secret pays the person cheated.
+///
+/// No key signs it. It pays the channel key that the condition names, and the
+/// rule fixes everything else of it but the fee ([`crate::forfeit`]): held
+/// here to what the rule lets a miner have.
+pub fn forfeit_tx(
+    to_local_outpoint: OutPoint,
+    to_local_output: &TxOut,
+    to_local_policy: &Policy,
+    secret: [u8; 32],
+    to: Hash256,
+    fee: u64,
+) -> Transaction {
+    let value = to_local_output.value.units();
+    let left = value
+        .saturating_sub(fee)
+        .max(crate::forfeit::least_output(value));
+    let mut tx = Transaction {
+        version: crate::forfeit::VERSION,
+        inputs: vec![TxIn {
+            prev_out: to_local_outpoint,
+            witness: Witness::default(),
+            sequence: crate::forfeit::SEQUENCE,
+        }],
+        outputs: vec![key_output(to, left)],
+        lock_time: crate::forfeit::LOCK_TIME,
+    };
+    let s = Satisfaction::Any {
+        index: 0,
+        branch: Box::new(Satisfaction::Forfeit(secret)),
+    };
+    tx.inputs[0].witness = policy::witness(to_local_policy, &s);
+    tx
+}
+
+/// The fee of the penalty of a revoked output of `value` that has waited
+/// `blocks` blocks since the first one that could take it.
+///
+/// It starts where the penalty of a classic channel does, at the highest rate
+/// a commitment may pay: a thousand times what a pool asks, and still less
+/// than ten thousand units, for it weighs little. It can be raised, unlike a
+/// signed one: once a block by the step the pools ask
+/// ([`crate::mempool::forfeit_replace_step`]), up to the most the rule
+/// allows. Computed from the blocks waited, so that a restart goes on.
+pub fn forfeit_fee(penalty: &Transaction, value: u64, blocks: u64) -> u64 {
+    let most = crate::forfeit::most_fee(value);
+    let mut fee = MAX_COMMIT_FEE_RATE.saturating_mul(penalty.weight(WITNESS_DISCOUNT)) / 1000;
+    for _ in 0..blocks {
+        if fee >= most {
+            break;
+        }
+        fee = fee.saturating_add(crate::mempool::forfeit_replace_step(fee));
+    }
+    fee.min(most)
+}
+
 /// A local sweep: we broadcast our own commitment, and after the delay we take
 /// our `to_local` output through the delayed branch, which needs only our key.
 ///
@@ -497,8 +628,12 @@ pub fn local_sweep_tx(
     let value = to_local_output.value.units().saturating_sub(fee);
     let mut tx = one_input(to_local_outpoint, vec![key_output(sweep_to, value)], 0);
     // Delayed path: choice 1 of the `Any`, leaf is the holder's key (leaf 2
-    // in the whole tree: other-key=0, preimage=1, holder-key=2).
-    let holder_leaf = 2u8;
+    // in the whole tree: other-key=0, preimage=1, holder-key=2; leaf 1 in a
+    // sealed channel, whose branch 0 is one leaf).
+    let holder_leaf = match to_local_policy {
+        Policy::Any(b) if matches!(b.first(), Some(Policy::Forfeit { .. })) => 1u8,
+        _ => 2u8,
+    };
     let m = policy::sighash(
         &tx,
         0,

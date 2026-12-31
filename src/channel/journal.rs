@@ -500,6 +500,7 @@ impl Record {
                 funding: *funding,
                 capacity: crate::amount::Amount::from_units(*capacity),
                 delay: *delay,
+                seal: None,
             })
         } else {
             None

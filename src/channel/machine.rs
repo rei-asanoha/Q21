@@ -507,6 +507,7 @@ impl Machine {
             funding,
             capacity: crate::amount::Amount::from_units(capacity),
             delay,
+            seal: None,
         };
         // Funder is index 0, acceptor index 1.
         let payout = [our_payout, their_payout];
@@ -586,6 +587,7 @@ impl Machine {
             funding,
             capacity: crate::amount::Amount::from_units(*capacity),
             delay: *delay,
+            seal: None,
         };
         // Acceptor is index 1; the funder's payout is index 0.
         let payout = [their_payout, our_payout];
@@ -2886,6 +2888,7 @@ impl Machine {
             funding,
             capacity: crate::amount::Amount::from_units(capacity),
             delay,
+            seal: None,
         };
         let revocation_seed =
             salted_revocation_root(signer.revocation_root(&cid), revocation_salt.as_ref());
