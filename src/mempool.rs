@@ -1357,7 +1357,14 @@ impl Mempool {
         network: Network,
         height: u64,
     ) -> Result<Hash256, MempoolError> {
-        self.accept_with(tx, utxo, network, height, false, false)
+        let accepted = self.accept_with(tx, utxo, network, height, false, false)?;
+        // In place of a penalty of this node's own, raised by someone else:
+        // it is kept as the node's own, on disk too. After the one it
+        // replaces, so that a start reads them in that order.
+        if self.entries.get(&accepted).is_some_and(|e| e.local) {
+            self.hand_to_sink(vec![tx.clone()], false);
+        }
+        Ok(accepted)
     }
 
     /// Accepts a transaction of this node's own wallet.

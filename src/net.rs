@@ -6027,7 +6027,16 @@ impl Node {
     }
 
     /// Handles a message. Returns `false` if the connection must be dropped.
+    ///
+    /// What the message makes the pool hand to the wallet's file of pending
+    /// payments (a stranger raised the fee of a penalty of this node's) is
+    /// written once the node's lock is let go, before this returns: see
+    /// [`crate::mempool::writing_after_unlock`].
     fn handle(&self, id: u64, msg: Message) -> bool {
+        crate::mempool::writing_after_unlock(|| self.handle_message(id, msg))
+    }
+
+    fn handle_message(&self, id: u64, msg: Message) -> bool {
         // Read before the lock: whether our `Version` may advertise channels.
         let channels_enabled = self.channels_enabled();
         let mut outgoing: Vec<Outgoing> = Vec::new();
@@ -11519,6 +11528,49 @@ mod tests_hardening {
         for next in [0, 1, 20_000, u64::MAX - 1, u64::MAX] {
             assert!(!a_little_before(next, u64::MAX), "no height at all");
         }
+    }
+
+    /// The node's own penalty, raised by a stranger, is still its own, on disk
+    /// too: after a crash it is the better one that comes back. Written once
+    /// the lock is let go, as every payment of the wallet.
+    #[test]
+    fn a_penalty_a_stranger_raised_is_written_with_the_node_s_own() {
+        use crate::forfeit::testing::{output, penalty};
+        let b = Arc::new(node_pair().1);
+        let _p = established_peer(&b, 7);
+        connect_block(&b);
+        let (op, entry) = output(9);
+        b.with_chain(|c| c.utxo.insert(op, entry));
+        type Written = Arc<Mutex<Vec<(Vec<Transaction>, bool)>>>;
+        let written: Written = Arc::default();
+        let (to, node) = (written.clone(), Arc::downgrade(&b));
+        b.with_mempool(|m| {
+            m.set_local_sink(Box::new(move |_, new| {
+                let free = node.upgrade().is_some_and(|n| n.shared.try_lock().is_ok());
+                to.lock().unwrap().push((new, free));
+                false
+            }))
+        });
+        let (own, raised) = (penalty(op, 100), penalty(op, 5_000));
+        let raised_id = raised.txid();
+        b.with_chain_and_mempool(|c, m| m.accept_local(&own, &c.utxo, NETWORK, c.height()))
+            .unwrap();
+        let _ = b.handle(7, Message::Tx(Box::new(raised.clone())));
+        assert!(b.shared.lock().unwrap().mempool.contains(&raised.txid()));
+        let written = std::mem::take(&mut *written.lock().unwrap());
+        assert_eq!(
+            written,
+            vec![(vec![own.clone()], true), (vec![raised.clone()], true)]
+        );
+        // What a crash leaves on disk, read back in that order.
+        b.with_chain_and_mempool(|c, m| {
+            let mut back = Mempool::new();
+            let saved = [own, raised.clone()];
+            back.restore_saved(&saved, &|_| true, &c.utxo, NETWORK, c.height());
+            assert_eq!(back.txids(), vec![raised.txid()]);
+            assert_eq!(back.ordered_local_transactions(), vec![raised]);
+            assert!(m.contains(&raised_id));
+        });
     }
 
     /// A transaction no longer in the pool is still judged by what it shows:
