@@ -538,6 +538,9 @@ enum CloseTracker {
     /// is spent too: `swept` and `claimed` name the spends seen.
     Penalty {
         watch: Box<Watch>,
+        /// The height of the first block that held the revoked commitment:
+        /// the fee of a sealed channel's penalty rises from there.
+        since: u64,
         current: Transaction,
         claim: Option<Transaction>,
         swept: Option<Hash256>,
@@ -3647,13 +3650,14 @@ impl ChannelManager {
     /// sweep of our own commitment).
     pub fn on_funding_spend(&self, cid: Hash256, tx: &Transaction) -> Option<Transaction> {
         let mut g = self.inner.lock().unwrap();
+        let tip = g.tip;
         let chan = g.channels.get_mut(&cid)?;
         let funding = chan.machine.funding_outpoint()?;
         chan.spend = Some(tx.txid());
         let decision = classify_spend(chan, funding, tx);
         let sweep_to = (self.hooks.sweep_address)();
         match decision {
-            Watch::RevokedByPeer { .. } => self.start_penalty(chan, decision, sweep_to),
+            Watch::RevokedByPeer { .. } => self.start_penalty(chan, decision, sweep_to, tip),
             Watch::PeerLatest {
                 to_remote: Some(to_remote),
                 ..
@@ -4261,6 +4265,7 @@ impl ChannelManager {
     fn resume_after_restart(&self, tip: u64, depth_of: &DepthOf) {
         let mut pending: Vec<(Transaction, &'static str)> = Vec::new();
         let mut hold = Vec::new();
+        let mut punished = Vec::new();
         {
             let mut g = self.inner.lock().unwrap();
             for c in g.channels.values_mut() {
@@ -4355,7 +4360,7 @@ impl ChannelManager {
                         ..
                     }) => {
                         if swept.is_none() {
-                            pending.push((current.clone(), "penalty"));
+                            punished.push((c.machine.channel_id(), current.clone()));
                         }
                         if let (Some(claim), None) = (claim, claimed) {
                             pending.push((claim.clone(), "to_remote claim"));
@@ -4396,6 +4401,11 @@ impl ChannelManager {
         }
         for tx in hold {
             (self.hooks.reserve)(&tx, true);
+        }
+        for (cid, tx) in punished {
+            if let Some(c) = self.inner.lock().unwrap().channels.get(&cid) {
+                self.broadcast_penalty(c, &tx, tip);
+            }
         }
         for (tx, what) in pending {
             self.broadcast_or_warn(&tx, what);
@@ -4527,8 +4537,10 @@ impl ChannelManager {
         if chan.spend == Some(txid) {
             // The same spend again: a reorganization put it in a later block.
             // The clocks that count from its confirmation restart there.
-            if let Some(CloseTracker::DelayedSweep { commit_height, .. }) = &mut chan.close {
-                *commit_height = height;
+            match &mut chan.close {
+                Some(CloseTracker::DelayedSweep { commit_height, .. }) => *commit_height = height,
+                Some(CloseTracker::Penalty { since, .. }) => *since = height,
+                _ => {}
             }
             return;
         }
@@ -4560,7 +4572,7 @@ impl ChannelManager {
         let sweep_to = (self.hooks.sweep_address)();
         match decision {
             Watch::RevokedByPeer { .. } => {
-                let _ = self.start_penalty(chan, decision, sweep_to);
+                let _ = self.start_penalty(chan, decision, sweep_to, height);
             }
             Watch::PeerLatest { to_remote, .. } => {
                 let _ = chan.machine.mark_forcing();
@@ -4854,24 +4866,21 @@ impl ChannelManager {
         }
     }
 
-    /// Builds and broadcasts the penalty against a revoked commitment, at
-    /// [`txbuild::penalty_fee`], and the claim of our own `to_remote` there,
-    /// and keeps both to announce again until they settle.
+    /// Builds and broadcasts the penalty against a revoked commitment, seen
+    /// in the block at `height`, at [`txbuild::penalty_fee`], and the claim of
+    /// our own `to_remote` there, and keeps both to announce again until they
+    /// settle.
+    ///
+    /// The penalty of a sealed channel pays our channel key, and its fee
+    /// rises block by block ([`txbuild::forfeit_fee`]).
     fn start_penalty(
         &self,
         chan: &mut Chan,
         watch: Watch,
         sweep_to: Hash256,
+        height: u64,
     ) -> Option<Transaction> {
-        // The weight does not depend on the fee: build once to weigh it.
-        let draft = chan
-            .machine
-            .build_penalty(&watch, sweep_to, CLOSE_FEE)
-            .ok()?;
-        let penalty = chan
-            .machine
-            .build_penalty(&watch, sweep_to, txbuild::penalty_fee(&draft))
-            .ok()?;
+        let penalty = penalty_after(&chan.machine, &watch, sweep_to, 0)?;
         // Our own balance in the revoked state pays our channel key, as in
         // any commitment: claimed to the wallet like the peer's latest.
         let claim = match &watch {
@@ -4887,12 +4896,13 @@ impl ChannelManager {
         let _ = chan.machine.mark_penalised();
         chan.close = Some(CloseTracker::Penalty {
             watch: Box::new(watch),
+            since: height,
             current: penalty.clone(),
             claim: claim.clone(),
             swept: None,
             claimed: None,
         });
-        self.broadcast_or_warn(&penalty, "penalty");
+        self.broadcast_penalty(chan, &penalty, height);
         if let Some(claim) = &claim {
             self.broadcast_or_warn(claim, "to_remote claim");
         }
@@ -4907,6 +4917,7 @@ impl ChannelManager {
         let in_commitment_block = txs.iter().any(|t| Some(t.txid()) == chan.spend);
         let Some(CloseTracker::Penalty {
             watch,
+            since,
             current,
             claim,
             swept,
@@ -4960,15 +4971,61 @@ impl ChannelManager {
         if in_commitment_block {
             return;
         }
-        let mut again = Vec::new();
-        if swept.is_none() {
-            again.push((current.clone(), "penalty"));
+        if chan.machine.sealed() {
+            // One block more: what the pools ask more. It pays our channel
+            // key whatever it is given here. Before the height of the rule no
+            // block could take it: the count starts there.
+            let first = crate::forfeit::activation_height(self.network).saturating_sub(1);
+            let waited = height.saturating_sub((*since).max(first));
+            if let Some(p) = penalty_after(&chan.machine, watch, Hash256::ZERO, waited) {
+                *current = p;
+            }
         }
-        if let (Some(c), None) = (claim.as_ref(), *claimed) {
-            again.push((c.clone(), "to_remote claim"));
+        let penalty = swept.is_none().then(|| current.clone());
+        let claim = claim.clone().filter(|_| claimed.is_none());
+        if let Some(tx) = penalty {
+            self.broadcast_penalty(chan, &tx, height);
         }
-        for (tx, what) in again {
-            self.broadcast_or_warn(&tx, what);
+        if let Some(tx) = claim {
+            self.broadcast_or_warn(&tx, "to_remote claim");
+        }
+    }
+
+    /// Broadcasts `penalty`, the one the channel holds now.
+    ///
+    /// That of a sealed channel may be refused because the pool holds another
+    /// of the same output, made by anyone: a better one, or, twice between two
+    /// blocks, one it takes no other for but the best
+    /// ([`crate::mempool::FORFEIT_FREE_REPLACEMENTS`]). So the best is tried
+    /// at once. Refused as well, one as good is there: whichever is mined
+    /// pays us, and there is nothing to warn about.
+    fn broadcast_penalty(&self, chan: &Chan, penalty: &Transaction, height: u64) {
+        if !chan.machine.sealed() {
+            self.broadcast_or_warn(penalty, "penalty");
+            return;
+        }
+        if self.replaying.load(Ordering::SeqCst) {
+            return;
+        }
+        // A reorganization took the channel under the height of the rule: no
+        // pool takes the penalty before, and nobody can spend the output.
+        if !crate::forfeit::is_active(self.network, height.saturating_add(1)) {
+            return;
+        }
+        if (self.hooks.broadcast)(penalty).is_ok() {
+            return;
+        }
+        let Some(CloseTracker::Penalty { watch, .. }) = &chan.close else {
+            return;
+        };
+        let Some(best) = penalty_after(&chan.machine, watch, Hash256::ZERO, u64::MAX) else {
+            return;
+        };
+        match (self.hooks.broadcast)(&best) {
+            Err(e) if !e.starts_with("SpendConflict") => {
+                eprintln!("ALERT: channel penalty transaction could not be broadcast: {e}");
+            }
+            _ => {}
         }
     }
 
@@ -5028,9 +5085,10 @@ impl ChannelManager {
                         continue;
                     }
                     // Claimed already, and not yet long enough ago to try again.
+                    // Claimed above this height: on a branch that is gone.
                     if g.claimed
                         .get(&op)
-                        .is_some_and(|at| height < at.saturating_add(6))
+                        .is_some_and(|at| (*at..at.saturating_add(6)).contains(&height))
                     {
                         continue;
                     }
@@ -5271,6 +5329,25 @@ impl Drop for ChannelManager {
     fn drop(&mut self) {
         crate::kdf::wipe(&mut self.wallet_seed);
     }
+}
+
+/// The penalty of the revoked commitment `watch`, once it has waited `blocks`
+/// blocks: always the same in a classic channel, whose pools take no other.
+fn penalty_after(
+    m: &Machine,
+    watch: &Watch,
+    sweep_to: Hash256,
+    blocks: u64,
+) -> Option<Transaction> {
+    // The weight does not depend on the fee: built once to weigh it.
+    let draft = m.build_penalty(watch, sweep_to, CLOSE_FEE).ok()?;
+    let fee = match watch {
+        Watch::RevokedByPeer { to_local, .. } if m.sealed() => {
+            txbuild::forfeit_fee(&draft, to_local.output.value.units(), blocks)
+        }
+        _ => txbuild::penalty_fee(&draft),
+    };
+    m.build_penalty(watch, sweep_to, fee).ok()
 }
 
 /// Classifies a funding-output spend for `chan`, robust to the single-output
