@@ -67,6 +67,49 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.9 to 0.6.10
+
+0.6.10 changes no rule of the chain and no peer-to-peer or channel message: a
+0.6.9 node and a 0.6.10 node accept the same blocks, relay the same
+transactions and pay each other over the same channels. Mining does not need
+to stop, and there is no deadline. It changes three things in the **wallet**:
+who may open a private channel with you, the check of your backup code, and
+its reminder.
+
+The testnet schedule is unchanged: payment channels open since block 4,980,
+names since block 5,200, block timestamps strictly after their parent's from
+block 5,950, and the one-day maturity from block 7,000.
+
+## What changes
+
+| | 0.6.9 | 0.6.10 |
+|---|---|---|
+| For a wallet: someone opens a channel with you | Accepted by itself, from anyone | The first time, both of you compare the six words, and the channel opens once **you** confirmed them too. Afterwards that person is known, and it opens by itself, as before. You can refuse |
+| For a wallet: checking the backup code | Typed only | Typed or pasted, as you prefer. After pasting, the page reminds you that the computer may keep what you copy |
+| For a wallet: the reminder of the backup code on the simple screen | Always there | Gone for good once the check was right. The check itself stays in **Info** |
+| For a node with nobody in front of it that receives channels | — | `q21 node --accept-channels-from-anyone` keeps the former rule. Off by default; without it, such a node confirms the words over the RPC (`verifications`, `contactconfirm`) or opens nothing with people it does not know |
+| For test scripts | — | `channelasks`: the openings waiting for the holder; `channelrefuse`: refuse one. `contactconfirm` also says what became of the opening |
+
+## Who should upgrade, and when
+
+Every wallet, when its holder wants. The channels you have are not touched,
+and the people you share or shared one with stay known: they are not asked
+for words again. Someone still on 0.6.9 who opens a first channel with a
+0.6.10 wallet reads that your wallet has not answered yet: confirm the words
+on your side, and ask them to try again if the time ran out. A miner or an
+entry point sees no difference. All versions since 0.6.0 work together.
+
+The data directory needs no conversion, and 0.6.9 opens it again as it was:
+only the note that the backup code was checked is lost, and the reminder comes
+back once.
+
+## The servers
+
+Same steps as for 0.6.9. Nothing changes in the services, their ceilings or
+Caddy.
+
+---
+
 # Upgrading from 0.6.8 to 0.6.9
 
 0.6.9 changes no rule of the chain and no peer-to-peer or channel message: a
