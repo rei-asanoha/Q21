@@ -9011,6 +9011,17 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// The tests that write or read a wallet file take turns, without a
+    /// passphrase: the program remembers one wallet, its own (see
+    /// `CACHE_WRITTEN` and `PASSPHRASE`), and two of them at once would each
+    /// answer for the other.
+    fn one_wallet_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        remember_passphrase(None);
+        turn
+    }
+
     #[test]
     fn the_wallet_starts_its_node_with_the_index() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -9067,7 +9078,7 @@ mod tests {
     /// network value is an error, not regtest under another prefix.
     #[test]
     fn a_wallet_file_marked_mainnet_or_unknown_is_refused() {
-        remember_passphrase(None);
+        let _alone = one_wallet_at_a_time();
         let d = std::env::temp_dir().join(format!(
             "q21_mainnet_closed_{}_{}",
             std::process::id(),
@@ -9110,7 +9121,7 @@ mod tests {
         use q21_core::wallet::Wallet;
 
         // No passphrase kept for this session.
-        remember_passphrase(None);
+        let _alone = one_wallet_at_a_time();
 
         let base = std::env::temp_dir().join(format!(
             "q21_test_mainnet_{}_{}",
@@ -9156,7 +9167,7 @@ mod tests {
         assert!(!address_cache_due(255, 0) && address_cache_due(256, 0));
         assert!(!address_cache_due(43_000 + 2_686, 43_000));
         assert!(address_cache_due(43_000 + 2_687, 43_000));
-        remember_passphrase(None);
+        let _alone = one_wallet_at_a_time();
         let d = std::env::temp_dir().join(format!("q21_test_cache_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -9166,15 +9177,14 @@ mod tests {
             w.new_address();
         }
         write_wallet(&d, &w).unwrap();
-        // Another test may write a wallet of its own in between: again then.
-        let skipped = (0..50).any(|_| {
-            write_wallet(&d, &w).unwrap();
-            let before = std::fs::metadata(&cache).unwrap().len();
-            w.new_address();
-            write_wallet(&d, &w).unwrap();
-            std::fs::metadata(&cache).unwrap().len() == before
-        });
-        assert!(skipped, "written again at every address");
+        let before = std::fs::metadata(&cache).unwrap().len();
+        w.new_address();
+        write_wallet(&d, &w).unwrap();
+        assert_eq!(
+            std::fs::metadata(&cache).unwrap().len(),
+            before,
+            "written again at every address"
+        );
         // Killed here: `wallet.dat` counts addresses the cache lacks.
         write_address_cache(&d, &w, true);
         let short = std::fs::read(&cache).unwrap();
@@ -9217,7 +9227,7 @@ mod tests {
     fn a_checked_backup_stays_with_its_own_wallet() {
         use q21_core::wallet::Wallet;
 
-        remember_passphrase(None);
+        let _alone = one_wallet_at_a_time();
         let base = std::env::temp_dir().join(format!("q21_test_checked_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let d = base.join("one");
@@ -9278,7 +9288,7 @@ mod tests {
     fn a_wallet_naming_the_policy_scheme_is_unreadable() {
         use q21_core::wallet::Wallet;
 
-        remember_passphrase(None);
+        let _alone = one_wallet_at_a_time();
         let d = std::env::temp_dir().join(format!(
             "q21_test_policy_scheme_{}_{}",
             std::process::id(),
