@@ -325,10 +325,12 @@ jobs:
           set -eu
           NAME="tor-expert-bundle-${{ matrix.tor }}-${TOR_BUNDLE_VERSION}.tar.gz"
           mkdir -p tor-download && cd tor-download
+          # A server that does not answer is asked again before giving up.
+          get() { curl -fsSL --connect-timeout 20 --retry 4 --retry-all-errors --retry-delay 10 "$@"; }
           fetched=0
           for BASE in "https://dist.torproject.org/torbrowser/${TOR_BUNDLE_VERSION}" \
                       "https://archive.torproject.org/tor-package-archive/torbrowser/${TOR_BUNDLE_VERSION}"; do
-            if curl -fsSL -o "$NAME" "$BASE/$NAME" && curl -fsSL -o "$NAME.asc" "$BASE/$NAME.asc"; then
+            if get -o "$NAME" "$BASE/$NAME" && get -o "$NAME.asc" "$BASE/$NAME.asc"; then
               fetched=1; echo "downloaded from $BASE"; break
             fi
           done
@@ -337,7 +339,7 @@ jobs:
           export GNUPGHOME="$PWD/gnupg"
           mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
           gpg --batch --auto-key-locate nodefault,wkd --locate-keys torbrowser@torproject.org >/dev/null 2>&1 \
-            || curl -fsSL "https://keys.openpgp.org/vks/v1/by-fingerprint/${TOR_SIGNING_KEY}" | gpg --batch --import
+            || get "https://keys.openpgp.org/vks/v1/by-fingerprint/${TOR_SIGNING_KEY}" | gpg --batch --import
           STATUS=$(gpg --batch --status-fd 1 --verify "$NAME.asc" "$NAME" 2>/dev/null || true)
           printf '%s\n' "$STATUS" | grep -E '^\[GNUPG:\] (GOODSIG|VALIDSIG|ERRSIG|BADSIG|EXPKEYSIG)' || true
           if ! printf '%s\n' "$STATUS" | grep -q '^\[GNUPG:\] GOODSIG ' \
@@ -360,8 +362,15 @@ jobs:
           V=$(LD_LIBRARY_PATH=tor "$EXE" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
           [ -n "$V" ] || V="$TOR_VERSION"
           echo "tor $V"
-          curl -fsSL -o TOR-LICENSE.txt "https://gitlab.torproject.org/tpo/core/tor/-/raw/tor-${V}/LICENSE" \
-            || { echo "::error::the license of tor $V could not be downloaded"; exit 1; }
+          # The bundle carries it, under the signature just verified. It is
+          # downloaded only if a later bundle stops carrying it: on
+          # 2026-12-31 a release stopped there, the server not answering.
+          if grep -q "Copyright (c) .*Roger Dingledine" docs/tor.txt 2>/dev/null; then
+            cp docs/tor.txt TOR-LICENSE.txt; echo "license: docs/tor.txt of the bundle"
+          else
+            get -o TOR-LICENSE.txt "https://gitlab.torproject.org/tpo/core/tor/-/raw/tor-${V}/LICENSE" \
+              || { echo "::error::the license of tor $V could not be downloaded"; exit 1; }
+          fi
           echo "$V" > TOR-VERSION.txt
 
       - name: Assemble
