@@ -1335,7 +1335,7 @@ fn write_wallet(d: &Path, w: &Wallet) -> Result<(), String> {
     // read under either, and this write converts it. The conversion cannot
     // happen at startup, since the file is sealed by the passphrase.
     let content = Secret(format!(
-        "seed={}\nnext_index={}\nnetwork={}\nscheme={}\nserial={}\nverified_up_to={}\nconsumed={}\nlabels={}\nrequested={}\nreserved={}\ncontacts={}\naddress_book={}\nname_txs={}\n",
+        "seed={}\nnext_index={}\nnetwork={}\nscheme={}\nserial={}\nverified_up_to={}\nconsumed={}\nlabels={}\nrequested={}\nreserved={}\ncontacts={}\naddress_book={}\nname_txs={}\nbackup_checked={}\n",
         w.seed_hex(),
         w.next_index(),
         network,
@@ -1348,7 +1348,8 @@ fn write_wallet(d: &Path, w: &Wallet) -> Result<(), String> {
         reserved.join(","),
         w.contacts().to_line(),
         w.address_book().to_line(),
-        w.name_txs_line()
+        w.name_txs_line(),
+        u8::from(w.backup_checked())
     ));
     // The wallet is sealed if a passphrase is known to this session. The seed
     // must never touch the disk in plaintext when the user asked otherwise.
@@ -1772,6 +1773,7 @@ fn read_wallet(d: &Path) -> Result<Wallet, String> {
     let mut contacts = q21_core::contacts::ContactBook::default();
     let mut address_book = String::new();
     let mut name_txs = String::new();
+    let mut backup_checked = false;
     let mut requested: Vec<u32> = Vec::new();
     let mut verified_up_to = 0u64;
     let mut network = Network::Regtest;
@@ -1827,6 +1829,9 @@ fn read_wallet(d: &Path) -> Result<Wallet, String> {
             "address_book" => address_book = value.to_string(),
             // Absent before 0.5.0, and only a label of the history.
             "name_txs" => name_txs = value.to_string(),
+            // Absent from earlier wallets, and dropped by an earlier version:
+            // the page then asks for the check once more.
+            "backup_checked" => backup_checked = value == "1",
             // Absent from earlier wallets: their addresses all count as
             // derived by mining, which is only a display order.
             "requested" => {
@@ -1950,6 +1955,7 @@ fn read_wallet(d: &Path) -> Result<Wallet, String> {
         },
     ));
     w.load_name_txs(&name_txs);
+    w.set_backup_checked(backup_checked);
     w.load_requested(&requested);
     w.record_verification(verified_up_to);
     if held < next_index {
@@ -3438,6 +3444,9 @@ fn write_new_chain(
             _ => format!("scheme unavailable: {}", scheme.name()),
         })?,
     };
+    // Restored: the code was given back a moment ago, and this wallet is what
+    // it says.
+    wallet.set_backup_checked(given_seed.is_some());
     let payee = wallet.new_address();
     let genesis = genesis_block(network);
 
@@ -9224,6 +9233,52 @@ mod tests {
         std::fs::remove_file(&cache).unwrap();
         assert_eq!(read_wallet(&d).unwrap().known_hashes(), w.known_hashes());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The check of the backup code is remembered in the wallet file: it is
+    /// still there at the next start, a file of before says that it is to be
+    /// done, and so does another wallet put in the same folder. A wallet
+    /// restored from its code counts as checked, a new one does not.
+    #[test]
+    fn a_checked_backup_stays_with_its_own_wallet() {
+        use q21_core::wallet::Wallet;
+
+        remember_passphrase(None);
+        let base = std::env::temp_dir().join(format!("q21_test_checked_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let d = base.join("one");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut w = Wallet::from_seed([0x61; 32], Network::Regtest);
+        write_wallet(&d, &w).unwrap();
+        assert!(!read_wallet(&d).unwrap().backup_checked());
+        w.set_backup_checked(true);
+        write_wallet(&d, &w).unwrap();
+        assert!(read_wallet(&d).unwrap().backup_checked());
+        // Nothing beside the wallet file says it.
+        let text = std::fs::read_to_string(wallet_path(&d)).unwrap();
+        assert_eq!(text.matches("backup_checked=1\n").count(), 1);
+        // A file written by an earlier version.
+        std::fs::write(wallet_path(&d), text.replace("backup_checked=1\n", "")).unwrap();
+        assert!(!read_wallet(&d).unwrap().backup_checked());
+        // Made new, then restored, each in its folder.
+        for (name, seed) in [("new", None), ("restored", Some([0x62; 32]))] {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let (made, _, _) =
+                write_new_chain(&d, Network::Regtest, SchemeId::LamportOts, seed).unwrap();
+            assert_eq!(made.backup_checked(), seed.is_some(), "{name}");
+            assert_eq!(
+                read_wallet(&d).unwrap().backup_checked(),
+                seed.is_some(),
+                "{name}"
+            );
+        }
+        // The new one put in the folder of the restored one.
+        let d = base.join("restored");
+        std::fs::copy(wallet_path(&base.join("new")), wallet_path(&d)).unwrap();
+        std::fs::remove_file(anchor_path(&d)).unwrap();
+        assert!(!read_wallet(&d).unwrap().backup_checked());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A chain set aside takes the wallet's pending payments with it, both

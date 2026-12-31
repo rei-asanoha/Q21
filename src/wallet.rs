@@ -232,6 +232,11 @@ pub struct Wallet {
     /// to tell them apart in the history from an ordinary payment to that
     /// address; the most recent [`MAX_NAME_TXS`] are kept.
     name_txs: Vec<Hash256>,
+    /// Whether the holder once gave back the backup code of this wallet: by
+    /// the check of the wallet page, or by restoring the wallet from it. Kept
+    /// in the wallet file, sealed with the rest: it belongs to this wallet
+    /// and to no other put in the same folder, and says nothing of the code.
+    backup_checked: bool,
 }
 
 /// Most name transactions a wallet remembers ([`Wallet::record_name_tx`]).
@@ -288,6 +293,7 @@ impl Wallet {
             contacts: crate::contacts::ContactBook::default(),
             address_book: crate::address_book::AddressBook::default(),
             name_txs: Vec::new(),
+            backup_checked: false,
         }
     }
 
@@ -326,6 +332,7 @@ impl Wallet {
             contacts: crate::contacts::ContactBook::default(),
             address_book: crate::address_book::AddressBook::default(),
             name_txs: Vec::new(),
+            backup_checked: false,
         })
     }
 
@@ -1098,6 +1105,16 @@ impl Wallet {
     /// Restores the labels read from the file.
     pub fn load_labels(&mut self, e: HashMap<u32, String>) {
         self.labels = e;
+    }
+
+    /// Whether the backup code of this wallet was given back once.
+    pub fn backup_checked(&self) -> bool {
+        self.backup_checked
+    }
+
+    /// Records it, or restores what the file says.
+    pub fn set_backup_checked(&mut self, checked: bool) {
+        self.backup_checked = checked;
     }
 
     /// The contact book.

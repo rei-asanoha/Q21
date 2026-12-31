@@ -99,10 +99,14 @@ against the wallet at any time, long before the day it is needed. Since
   read it (the code without its spaces, then in lowercase) and the bytes
   decoded from it are wiped once compared; the request itself, as the RPC
   server received and parsed it, is not;
-- on the page, the code is typed from the sheet: pasting and dropping are
-  refused, nothing can be copied out of the field, and the field shows only
-  the prefix (`tq21seed1` on testnet), the next four characters and the last
-  four, a dot for each of the others. A character once shown as a dot stays
+- on the page, the code is typed or pasted, as its holder prefers (until
+  0.6.9 it could only be typed). What is pasted or dropped is cleaned of its
+  spaces, line breaks and invisible characters, as what is typed is, and
+  masked at once. The page cannot empty the clipboard of the computer, which
+  may keep a copy: it says so after a paste. Nothing can be copied out of the
+  field, and the field shows only the prefix (`tq21seed1` on testnet), the
+  next four characters and the last four, a dot for each of the others. A
+  character once shown as a dot stays
   a dot, even when the characters after it are erased: only characters typed
   since show again. A keyboard that composes characters (an input method,
   as for Japanese) shows what it is composing in clear until it is done;
@@ -110,7 +114,13 @@ against the wallet at any time, long before the day it is needed. Since
   the field, and forgets it as soon as the check is sent, after two minutes
   without a keystroke, when the tab changes, when the section is folded and
   when the page is hidden or left. The answer goes away after thirty
-  seconds.
+  seconds;
+- the simple screen reminds you of this check until it was done once. A good
+  answer is then written in `wallet.dat`, with the rest of the wallet: the
+  reminder does not come back, and another wallet put in the same folder has
+  its own. A wallet restored from its code counts as checked. What is written
+  is a yes or a no, nothing of the code; if the file cannot be written, the
+  reminder is there again at the next start.
 
 ## What the data directory remembers
 

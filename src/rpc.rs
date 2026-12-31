@@ -6141,10 +6141,16 @@ impl RpcContext {
                 "too many attempts: wait a minute before checking a backup code again",
             ));
         }
-        let g = w
+        let mut g = w
             .lock()
             .map_err(|_| rpc_error(ERR_INTERNAL, "wallet locked"))?;
         let matches = matches!(g.backup_matches(code), Ok(true));
+        if matches && !g.backup_checked() {
+            g.set_backup_checked(true);
+            if self.save_wallet(&g).is_err() {
+                eprintln!("warning: the check of the backup code was not written: it is asked for again next time");
+            }
+        }
         Ok(Json::obj()
             .set(
                 "status",
@@ -6172,6 +6178,7 @@ impl RpcContext {
             .set("scheme_id", Json::u64(u64::from(scheme.as_u8())))
             .set("one_time", Json::Bool(scheme.is_one_time()))
             .set("derived_addresses", Json::u64(u64::from(g.next_index())))
+            .set("backup_checked", Json::Bool(g.backup_checked()))
             .set("keys_consumed", Json::u64(consumed))
             .set("public_key_bytes", Json::u64(scheme.pubkey_len() as u64))
             .set("signature_bytes", Json::u64(scheme.sig_len() as u64))
@@ -10255,6 +10262,38 @@ mod tests {
         // Through the dispatcher too.
         let r = call_ok(&c, "checkbackup", &format!(r#"{{"code":"{code}"}}"#));
         assert_eq!(r.get("status").and_then(|v| v.as_str()), Some("matches"));
+    }
+
+    /// A good check is remembered by the wallet, written once, and said by
+    /// `getwalletinfo`; a wrong code writes nothing. A wallet file that cannot
+    /// be written takes nothing from the answer.
+    #[test]
+    fn a_good_backup_check_is_remembered_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut c = context(true);
+        let written = Arc::new(AtomicUsize::new(0));
+        let count = written.clone();
+        c.on_change = Some(Arc::new(move |w: &Wallet| {
+            assert!(w.backup_checked(), "written before it is known");
+            count.fetch_add(1, Ordering::SeqCst);
+            Err("the disk is full".to_string())
+        }));
+        let checked = |c: &RpcContext| match call_ok(c, "getwalletinfo", "{}").get("backup_checked")
+        {
+            Some(Json::Bool(checked)) => Some(*checked),
+            _ => None,
+        };
+        let code = c.wallet.as_ref().unwrap().lock().unwrap().backup_code();
+        assert_eq!(checked(&c), Some(false));
+        call_ok(&c, "checkbackup", r#"{"code":"not a code at all"}"#);
+        assert_eq!(checked(&c), Some(false));
+        assert_eq!(written.load(Ordering::SeqCst), 0);
+        for _ in 0..2 {
+            let r = call_ok(&c, "checkbackup", &format!(r#"{{"code":"{code}"}}"#));
+            assert_eq!(r.get("status").and_then(|v| v.as_str()), Some("matches"));
+            assert_eq!(checked(&c), Some(true));
+        }
+        assert_eq!(written.load(Ordering::SeqCst), 1, "written each time");
     }
 
     /// Five checks a minute, for the whole wallet: a sixth is refused and
