@@ -11,7 +11,10 @@
 //! - `Older(n)`: the spent output is at least `n` blocks old;
 //! - `After(h)`: the spending block is at height `h` or above;
 //! - `All[..]`: every child is satisfied;
-//! - `Any[..]`: the witness names one child, and that child is satisfied.
+//! - `Any[..]`: the witness names one child, and that child is satisfied;
+//! - `Forfeit(rev, to)`: a 32-byte secret whose SHA-256 is `rev` is revealed,
+//!   and the transaction does nothing but pay `to` (see [`crate::forfeit`],
+//!   which also says from which height).
 //!
 //! No loop, no arithmetic, no stack: the cost of evaluating a policy is
 //! bounded by its size, and its size is bounded by consensus.
@@ -34,12 +37,16 @@
 //! the policy, which dictates every field; anything left over is refused. The
 //! only freedom left to a third party is the one a plain spend already has —
 //! the bytes of a signature — and the witness is outside the `txid`.
+//!
+//! A spend by `Forfeit` has no signature: its witness has one form only, and
+//! it is the transaction that anyone can rewrite, within what the rule fixes.
 
 use crate::address::Network;
 use crate::consensus::{
     MAX_POLICY_DEPTH, MAX_POLICY_LEAVES, MAX_POLICY_SIZE, POLICY_ACTIVATION_MAINNET,
     POLICY_ACTIVATION_REGTEST, POLICY_ACTIVATION_TESTNET,
 };
+use crate::forfeit;
 use crate::hash::{tagged_hash, tags, Hash256};
 use crate::ser::{ReadError, Reader, Writer};
 use crate::sha256::sha256;
@@ -55,6 +62,8 @@ const NODE_OLDER: u8 = 0x03;
 const NODE_ALL: u8 = 0x04;
 const NODE_ANY: u8 = 0x05;
 const NODE_AFTER: u8 = 0x06;
+/// Read only from the activation of the rule on: see [`Nodes`].
+const NODE_FORFEIT: u8 = 0x07;
 
 /// A spending policy.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -73,6 +82,37 @@ pub enum Policy {
     After(u32),
     All(Vec<Policy>),
     Any(Vec<Policy>),
+    /// The penalty that needs no signature: whoever reveals the 32 bytes
+    /// whose SHA-256 is `rev` may publish the spend, and the spend can only
+    /// pay the key hash `to`. Only directly under the top `Any`, once. See
+    /// [`crate::forfeit`].
+    Forfeit {
+        rev: Hash256,
+        to: Hash256,
+    },
+}
+
+/// Which nodes a reader of a policy takes.
+///
+/// Named at each reading rather than guessed: below the activation of
+/// `Forfeit` its tag is an unknown node, and the bytes after it are nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Nodes {
+    /// The six nodes every network has read since policies opened.
+    Original,
+    /// Those, and [`Policy::Forfeit`].
+    WithForfeit,
+}
+
+impl Nodes {
+    /// What a block at `height` on `network` reads.
+    pub fn at(network: Network, height: u64) -> Nodes {
+        if forfeit::is_active(network, height) {
+            Nodes::WithForfeit
+        } else {
+            Nodes::Original
+        }
+    }
 }
 
 /// How a policy is satisfied: mirrors the tree, along the chosen branches.
@@ -92,6 +132,8 @@ pub enum Satisfaction {
         index: u8,
         branch: Box<Satisfaction>,
     },
+    /// The secret. The rest of what the rule asks for is in the transaction.
+    Forfeit([u8; 32]),
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -145,6 +187,21 @@ pub enum PolicyError {
     /// preimage is public, or its time lock past, anyone could spend it, and
     /// anyone relaying the spend could redirect it.
     Unsigned,
+    /// A `Forfeit` anywhere but directly under the top `Any`, or a second
+    /// one in the same policy.
+    MisplacedForfeit,
+    /// A spend by `Forfeit` with more or less than one input and one output.
+    ForfeitShape {
+        inputs: usize,
+        outputs: usize,
+    },
+    /// A spend by `Forfeit` whose output is not a key output to its `to`.
+    ForfeitPaysAnother,
+    /// A spend by `Forfeit` that leaves too much to the miner.
+    ForfeitPaysTooLittle {
+        minimum: u64,
+        received: u64,
+    },
 }
 
 impl From<ReadError> for PolicyError {
@@ -347,6 +404,11 @@ impl Policy {
             Policy::After(h) => {
                 w.u8(NODE_AFTER).u32(*h);
             }
+            Policy::Forfeit { rev, to } => {
+                w.u8(NODE_FORFEIT)
+                    .bytes(rev.as_bytes())
+                    .bytes(to.as_bytes());
+            }
             Policy::All(children) | Policy::Any(children) => {
                 let tag = if matches!(self, Policy::All(_)) {
                     NODE_ALL
@@ -364,29 +426,52 @@ impl Policy {
         }
     }
 
-    /// Decodes a policy, refusing every non-canonical or out-of-bounds form.
+    /// Decodes a policy of the original nodes, refusing every non-canonical
+    /// or out-of-bounds form. A `Forfeit` is an unknown node here: whoever
+    /// reads one says so, with [`Policy::decode_with`].
     pub fn decode(data: &[u8]) -> Result<Policy, PolicyError> {
+        Self::decode_with(data, Nodes::Original)
+    }
+
+    /// [`Policy::decode`] for a reader that takes `nodes`.
+    pub fn decode_with(data: &[u8], nodes: Nodes) -> Result<Policy, PolicyError> {
         if data.len() > MAX_POLICY_SIZE {
             return Err(PolicyError::TooLarge { size: data.len() });
         }
         let mut r = Reader::new(data);
-        let mut leaves = 0usize;
-        let p = Self::read(&mut r, 1, &mut leaves)?;
+        let mut seen = Seen {
+            nodes,
+            leaves: 0,
+            forfeit: false,
+        };
+        let p = Self::read(&mut r, 1, Place::Top, &mut seen)?;
         if r.remaining() != 0 {
             return Err(PolicyError::TrailingPolicyBytes(r.remaining()));
         }
-        if !p.always_signed() {
+        // The one branch without a key a policy may have: a lone `Forfeit`,
+        // whose rule fixes who is paid in place of a signature.
+        let held = match &p {
+            Policy::Any(c) => c
+                .iter()
+                .all(|b| matches!(b, Policy::Forfeit { .. }) || b.always_signed()),
+            _ => p.always_signed(),
+        };
+        if !held {
             return Err(PolicyError::Unsigned);
         }
         Ok(p)
     }
 
     /// Does every way of satisfying this policy require a signature? An
-    /// `All` needs one of its children to; an `Any`, every child.
+    /// `All` needs one of its children to; an `Any`, every child. A policy
+    /// with a `Forfeit` does not: [`Policy::decode_with`] takes that one
+    /// branch as it is.
     pub fn always_signed(&self) -> bool {
         match self {
             Policy::Key { .. } => true,
-            Policy::Preimage(_) | Policy::Older(_) | Policy::After(_) => false,
+            Policy::Preimage(_) | Policy::Older(_) | Policy::After(_) | Policy::Forfeit { .. } => {
+                false
+            }
             Policy::All(c) => c.iter().any(Policy::always_signed),
             Policy::Any(c) => c.iter().all(Policy::always_signed),
         }
@@ -422,15 +507,20 @@ impl Policy {
         out
     }
 
-    fn read(r: &mut Reader<'_>, depth: usize, leaves: &mut usize) -> Result<Policy, PolicyError> {
+    fn read(
+        r: &mut Reader<'_>,
+        depth: usize,
+        place: Place,
+        seen: &mut Seen,
+    ) -> Result<Policy, PolicyError> {
         // Checked before reading the node: the recursion never goes one level
         // past the bound, whatever the input.
         if depth > MAX_POLICY_DEPTH {
             return Err(PolicyError::TooDeep);
         }
         let mut leaf = || {
-            *leaves += 1;
-            if *leaves > MAX_POLICY_LEAVES {
+            seen.leaves += 1;
+            if seen.leaves > MAX_POLICY_LEAVES {
                 Err(PolicyError::TooManyLeaves)
             } else {
                 Ok(())
@@ -475,15 +565,31 @@ impl Policy {
                 leaf()?;
                 Ok(Policy::After(h))
             }
+            // Below its activation the tag falls to the last arm, unknown.
+            NODE_FORFEIT if seen.nodes == Nodes::WithForfeit => {
+                if place != Place::UnderTopAny || seen.forfeit {
+                    return Err(PolicyError::MisplacedForfeit);
+                }
+                let rev = Hash256(r.array32()?);
+                let to = Hash256(r.array32()?);
+                leaf()?;
+                seen.forfeit = true;
+                Ok(Policy::Forfeit { rev, to })
+            }
             tag @ (NODE_ALL | NODE_ANY) => {
                 let n = r.u8()? as usize;
                 // A single child is the child itself, spelled differently.
                 if !(2..=MAX_POLICY_LEAVES).contains(&n) {
                     return Err(PolicyError::BadArity(n));
                 }
+                let under = if place == Place::Top && tag == NODE_ANY {
+                    Place::UnderTopAny
+                } else {
+                    Place::Deeper
+                };
                 let mut children = Vec::with_capacity(n);
                 for _ in 0..n {
-                    children.push(Self::read(r, depth + 1, leaves)?);
+                    children.push(Self::read(r, depth + 1, under, seen)?);
                 }
                 Ok(if tag == NODE_ALL {
                     Policy::All(children)
@@ -540,6 +646,24 @@ impl Policy {
     }
 }
 
+/// Where a node stands in the tree: what decides whether it may be a
+/// [`Policy::Forfeit`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Top,
+    /// A direct child of the `Any` at the top.
+    UnderTopAny,
+    Deeper,
+}
+
+/// What a decoding carries from node to node.
+struct Seen {
+    nodes: Nodes,
+    leaves: usize,
+    /// A `Forfeit` was read: a policy holds one at most.
+    forfeit: bool,
+}
+
 fn lock_hash_of(policy_bytes: &[u8]) -> Hash256 {
     tagged_hash(tags::POLICY, policy_bytes)
 }
@@ -589,6 +713,7 @@ impl Satisfaction {
                 Policy::Preimage(_) => Satisfaction::Preimage(r.array32()?),
                 Policy::Older(_) => Satisfaction::Older,
                 Policy::After(_) => Satisfaction::After,
+                Policy::Forfeit { .. } => Satisfaction::Forfeit(r.array32()?),
                 Policy::All(children) => Satisfaction::All(
                     children
                         .iter()
@@ -623,7 +748,7 @@ impl Satisfaction {
             Satisfaction::Key { pubkey, signature } => {
                 w.var_bytes(pubkey).var_bytes(signature);
             }
-            Satisfaction::Preimage(p) => {
+            Satisfaction::Preimage(p) | Satisfaction::Forfeit(p) => {
                 w.bytes(p);
             }
             Satisfaction::Older | Satisfaction::After => {}
@@ -677,6 +802,9 @@ struct Path<'a> {
     min_height: u64,
     /// Every `Any` choice, in the order the satisfaction states them.
     choices: Vec<u8>,
+    /// Who the transaction must pay, when the path is a `Forfeit`: alone on
+    /// it, with no key and no time lock.
+    forfeit_to: Option<Hash256>,
     /// Whether preimages are hashed and checked. Not when only counting the
     /// keys for the relay budget, which is charged before anything costly
     /// (red-team campaign 8).
@@ -740,6 +868,14 @@ fn walk<'a>(
             path.min_height = path.min_height.max(u64::from(*h));
             *leaf += 1;
         }
+        Policy::Forfeit { rev, to } => {
+            let secret = r.array32()?;
+            if path.check_preimages && sha256(&secret) != rev.0 {
+                return Err(PolicyError::WrongPreimage);
+            }
+            path.forfeit_to = Some(*to);
+            *leaf += 1;
+        }
         Policy::All(children) => {
             for c in children {
                 walk(c, r, leaf, path)?;
@@ -768,9 +904,13 @@ fn walk<'a>(
     Ok(())
 }
 
-/// Decodes the revealed policy and reads the satisfaction along it, with no
-/// reference to the chain.
-fn read_spend<'a>(spent: &TxOut, witness: &'a Witness) -> Result<(Policy, Path<'a>), PolicyError> {
+/// Decodes the revealed policy, of the given `nodes`, and reads the
+/// satisfaction along it, with no reference to the chain.
+fn read_spend<'a>(
+    spent: &TxOut,
+    witness: &'a Witness,
+    nodes: Nodes,
+) -> Result<(Policy, Path<'a>), PolicyError> {
     if witness.pubkey.len() > MAX_POLICY_SIZE {
         return Err(PolicyError::TooLarge {
             size: witness.pubkey.len(),
@@ -781,13 +921,14 @@ fn read_spend<'a>(spent: &TxOut, witness: &'a Witness) -> Result<(Policy, Path<'
     if lock_hash_of(&witness.pubkey) != spent.pubkey_hash {
         return Err(PolicyError::DoesNotMatchLock);
     }
-    let policy = Policy::decode(&witness.pubkey)?;
+    let policy = Policy::decode_with(&witness.pubkey, nodes)?;
     let mut r = Reader::new(&witness.signature);
     let mut path = Path {
         keys: Vec::new(),
         min_age: 0,
         min_height: 0,
         choices: Vec::new(),
+        forfeit_to: None,
         check_preimages: true,
     };
     walk(&policy, &mut r, &mut 0, &mut path)?;
@@ -813,14 +954,20 @@ fn read_spend<'a>(spent: &TxOut, witness: &'a Witness) -> Result<(Policy, Path<'
 /// includes the spend. The transaction's own `lock_time` plays no part: it
 /// stays unenforced, as it always was.
 ///
+/// # Forfeit
+///
+/// A spend by [`Policy::Forfeit`] verifies no signature: what it demands of
+/// the transaction itself is [`crate::forfeit::check`].
+///
 /// The mempool passes the height of the next block for both, as for
 /// coinbase maturity, and rechecks them after a reorganization
 /// ([`available_at`]).
 ///
 /// # Order
 ///
-/// Everything cheap — size, lock, structure, preimages, age, key hashes,
-/// schemes — is refused before the first signature is verified.
+/// Everything cheap — size, lock, structure, preimages, age, the shape a
+/// `Forfeit` demands, key hashes, schemes — is refused before the first
+/// signature is verified.
 pub fn check_spend(
     tx: &Transaction,
     input_index: u32,
@@ -829,7 +976,7 @@ pub fn check_spend(
     height: u64,
     witness: &Witness,
 ) -> Result<(), ValidationError> {
-    let path = precheck(network, spent, height, witness)?;
+    let path = precheck(tx, network, spent, height, witness)?;
 
     // The stripped transaction is the bulk of every message: encoded once
     // for all the keys of this input, not once per key.
@@ -851,25 +998,33 @@ pub fn check_spend(
 }
 
 /// Everything [`check_spend`] checks short of the signatures: lock,
-/// decoding, branches, preimages, time locks, schemes, key hashes. A
-/// validator runs it on every policy input before verifying any signature,
-/// so that a transaction whose last input is malformed costs nothing.
+/// decoding, branches, preimages, time locks, what a `Forfeit` demands of
+/// `tx`, schemes, key hashes. A validator runs it on every policy input
+/// before verifying any signature, so that a transaction whose last input is
+/// malformed costs nothing.
 pub fn precheck_spend(
+    tx: &Transaction,
     network: Network,
     spent: &UtxoEntry,
     height: u64,
     witness: &Witness,
 ) -> Result<(), ValidationError> {
-    precheck(network, spent, height, witness).map(|_| ())
+    precheck(tx, network, spent, height, witness).map(|_| ())
 }
 
 fn precheck<'a>(
+    tx: &Transaction,
     network: Network,
     spent: &UtxoEntry,
     height: u64,
     witness: &'a Witness,
 ) -> Result<Path<'a>, ValidationError> {
-    let (_, path) = read_spend(&spent.output, witness).map_err(ValidationError::Policy)?;
+    let (_, path) = read_spend(&spent.output, witness, Nodes::at(network, height))
+        .map_err(ValidationError::Policy)?;
+
+    if let Some(to) = &path.forfeit_to {
+        forfeit::check(tx, spent.output.value.units(), to).map_err(ValidationError::Policy)?;
+    }
 
     let available_at = path.available_at(spent.height);
     if height < available_at {
@@ -921,7 +1076,12 @@ pub fn check_signature(
     if lock_hash_of(policy) != spent.pubkey_hash {
         return Err(p(PolicyError::DoesNotMatchLock));
     }
-    let decoded = Policy::decode(policy).map_err(p)?;
+    let nodes = if forfeit::may_appear_on(network) {
+        Nodes::WithForfeit
+    } else {
+        Nodes::Original
+    };
+    let decoded = Policy::decode_with(policy, nodes).map_err(p)?;
     let (_, scheme, hash) = decoded
         .key_leaves()
         .into_iter()
@@ -948,10 +1108,42 @@ pub fn check_signature(
 /// itself unconfirmed: its age is zero until the parent is in a block, and
 /// the block that would carry both would be invalid.
 pub fn relative_lock(spent: &TxOut, witness: &Witness) -> u64 {
+    relative_lock_with(spent, witness, Nodes::WithForfeit)
+}
+
+/// [`relative_lock`] for a reader that takes `nodes`: the mempool, which must
+/// refuse an unknown node as such, not as a spend that comes too early.
+pub fn relative_lock_with(spent: &TxOut, witness: &Witness, nodes: Nodes) -> u64 {
     if spent.scheme != SchemeId::Policy {
         return 0;
     }
-    read_spend(spent, witness).map_or(0, |(_, path)| path.min_age)
+    read_spend(spent, witness, nodes).map_or(0, |(_, path)| path.min_age)
+}
+
+/// Does this witness show a policy that holds a [`Policy::Forfeit`], whatever
+/// branch it takes? Only a node that knows the rule can read it.
+///
+/// Read from the witness alone. A key is far longer than any policy, so a
+/// plain spend costs a comparison.
+pub fn reveals_forfeit(witness: &Witness) -> bool {
+    matches!(
+        Policy::decode_with(&witness.pubkey, Nodes::WithForfeit),
+        Ok(Policy::Any(c)) if c.iter().any(|b| matches!(b, Policy::Forfeit { .. }))
+    )
+}
+
+/// Is `e` the refusal of a [`Policy::Forfeit`] by a reader that does not take
+/// one yet?
+pub fn is_unread_forfeit(e: &PolicyError) -> bool {
+    *e == PolicyError::UnknownNode(NODE_FORFEIT)
+}
+
+/// Does this witness spend `spent` by its [`Policy::Forfeit`], with the right
+/// secret? What the mempool asks before it trades one penalty for another;
+/// what the rule demands of the transaction is not looked at here.
+pub fn spends_by_forfeit(spent: &TxOut, witness: &Witness, nodes: Nodes) -> bool {
+    spent.scheme == SchemeId::Policy
+        && read_spend(spent, witness, nodes).is_ok_and(|(_, path)| path.forfeit_to.is_some())
 }
 
 /// How many signature verifications this witness can make a validator do:
@@ -965,7 +1157,7 @@ pub fn verifications_claimed(witness: &Witness) -> u64 {
     if witness.pubkey.len() > MAX_POLICY_SIZE {
         return 1;
     }
-    let Ok(policy) = Policy::decode(&witness.pubkey) else {
+    let Ok(policy) = Policy::decode_with(&witness.pubkey, Nodes::WithForfeit) else {
         return 1;
     };
     let mut r = Reader::new(&witness.signature);
@@ -974,6 +1166,7 @@ pub fn verifications_claimed(witness: &Witness) -> u64 {
         min_age: 0,
         min_height: 0,
         choices: Vec::new(),
+        forfeit_to: None,
         check_preimages: false,
     };
     if walk(&policy, &mut r, &mut 0, &mut path).is_err() {
@@ -992,7 +1185,8 @@ pub fn available_at(spent: &UtxoEntry, witness: &Witness) -> u64 {
     if spent.output.scheme != SchemeId::Policy {
         return 0;
     }
-    read_spend(&spent.output, witness).map_or(0, |(_, path)| path.available_at(spent.height))
+    read_spend(&spent.output, witness, Nodes::WithForfeit)
+        .map_or(0, |(_, path)| path.available_at(spent.height))
 }
 
 #[cfg(test)]

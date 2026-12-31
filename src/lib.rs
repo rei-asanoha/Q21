@@ -56,6 +56,7 @@ pub mod dialog;
 pub mod emission;
 pub mod explorer;
 pub mod fast_sync;
+pub mod forfeit;
 pub mod hash;
 pub mod held;
 pub mod http;

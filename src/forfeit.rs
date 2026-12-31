@@ -1,0 +1,290 @@
+//! `Forfeit`: the penalty of a payment channel that needs no signature.
+//!
+//! A person who publishes a balance he gave up loses what that old balance
+//! left him: the other side takes it, with the secret received when the
+//! balance was given up. Until this rule, the taking needed the **signature**
+//! of the person cheated, hence that person's own program, awake in time.
+//! [`Policy::Forfeit`] replaces the signature by a rule: whoever knows the
+//! secret may publish the spend, and the spend can do nothing but pay the
+//! person cheated.
+//!
+//! # What the rule demands
+//!
+//! `Forfeit { rev, to }` is satisfied by 32 bytes whose SHA-256 is `rev`, in
+//! a transaction that ([`check`]):
+//!
+//! 1. has exactly one input and one output;
+//! 2. pays that output to the key hash `to`, under [`SCHEME`];
+//! 3. for at least [`least_output`]: the value spent minus
+//!    [`FORFEIT_FEE_MOST`], and never less than the dust floor.
+//!
+//! No time lock and no age: the spend is valid as soon as the output exists,
+//! in the same block too.
+//!
+//! # What anyone can change in it
+//!
+//! With no signature, anyone who sees the spend can rewrite it: its fee, up
+//! to [`FORFEIT_FEE_MOST`]; and its version, sequence and lock time, which
+//! no rule reads and which change its id. Not who is paid. A miner that
+//! rewrites it to keep the whole fee is expected, and is the reward for
+//! publishing it. **Nothing may be built on the id of such a spend before it
+//! is in a block.** The mempool holds one per output, and trades it for one
+//! that pays clearly more ([`crate::mempool::FORFEIT_REPLACE_STEP`]).
+//!
+//! # Where it may stand
+//!
+//! Directly under the `Any` at the top of a policy, once: see
+//! [`Policy::decode_with`]. Inside an `All` its transaction shape would bind
+//! conditions it was not written for; deeper, or twice, it adds nothing a
+//! channel needs.
+//!
+//! # When
+//!
+//! From [`activation_height`] on. Below it, in a block and in the mempool,
+//! the tag is an unknown node, as it was before this rule existed. A policy
+//! is only revealed by the spend: an output locked to one that holds a
+//! `Forfeit` looks like any other, and one made below the height is stuck
+//! until the height, whatever branch its owner wants.
+//!
+//! [`Policy::Forfeit`]: crate::policy::Policy::Forfeit
+//! [`Policy::decode_with`]: crate::policy::Policy::decode_with
+
+use crate::address::Network;
+use crate::consensus::{
+    FORFEIT_ACTIVATION_MAINNET, FORFEIT_ACTIVATION_REGTEST, FORFEIT_ACTIVATION_TESTNET,
+    FORFEIT_FEE_MOST, MIN_OUTPUT_VALUE,
+};
+use crate::hash::Hash256;
+use crate::policy::PolicyError;
+use crate::sig::SchemeId;
+use crate::tx::Transaction;
+
+/// The scheme of the output a `Forfeit` pays: the only one the keys of a
+/// channel use. Part of consensus: `to` is a key hash and says nothing of its
+/// scheme, and under another one the same 32 bytes could be nobody's.
+pub const SCHEME: SchemeId = SchemeId::MlDsa87;
+
+/// The least an output of a `Forfeit` spend may hold, for a spent output of
+/// `value` units.
+///
+/// The dust floor wins for a small output: one of 25,000 units may leave
+/// 15,000 to the miner, not 20,000.
+pub const fn least_output(value: u64) -> u64 {
+    let least = value.saturating_sub(FORFEIT_FEE_MOST);
+    if least > MIN_OUTPUT_VALUE {
+        least
+    } else {
+        MIN_OUTPUT_VALUE
+    }
+}
+
+/// Does `tx` do nothing but pay `to`, for a spent output of `value` units?
+///
+/// Everything a `Forfeit` demands of the transaction. The secret is checked
+/// where it is read, in the policy.
+pub fn check(tx: &Transaction, value: u64, to: &Hash256) -> Result<(), PolicyError> {
+    let ([_], [output]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else {
+        return Err(PolicyError::ForfeitShape {
+            inputs: tx.inputs.len(),
+            outputs: tx.outputs.len(),
+        });
+    };
+    if output.scheme != SCHEME || output.pubkey_hash != *to {
+        return Err(PolicyError::ForfeitPaysAnother);
+    }
+    let minimum = least_output(value);
+    let received = output.value.units();
+    if received < minimum {
+        return Err(PolicyError::ForfeitPaysTooLittle { minimum, received });
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Activation
+// ---------------------------------------------------------------------------
+
+/// Is the rule in force at `height` on `network`? `height` is that of the
+/// block that would contain the spend: its own in block validation, the tip
+/// plus one in the mempool.
+pub fn is_active(network: Network, height: u64) -> bool {
+    height >= activation_height(network)
+}
+
+/// Has `network` a height for the rule? False on mainnet, and on testnet
+/// until the height is decided.
+pub fn may_appear_on(network: Network) -> bool {
+    activation_height(network) != u64::MAX
+}
+
+/// Height from which the rule is in force; `u64::MAX` means never. The
+/// compiled-in [`scheduled_activation`], except in an audit build whose tests
+/// moved it with `audit_set_activation_height`.
+pub fn activation_height(network: Network) -> u64 {
+    #[cfg(feature = "audit")]
+    if let Some(h) = audit_activation::get(network) {
+        return h;
+    }
+    scheduled_activation(network)
+}
+
+/// The activation height compiled into this binary for `network`.
+pub const fn scheduled_activation(network: Network) -> u64 {
+    match network {
+        Network::Mainnet => FORFEIT_ACTIVATION_MAINNET,
+        Network::Testnet => FORFEIT_ACTIVATION_TESTNET,
+        Network::Regtest => FORFEIT_ACTIVATION_REGTEST,
+    }
+}
+
+/// Does `network` have a height before which the rule is closed and after
+/// which it is open? False on regtest, open from block 1, and where it never
+/// opens. Only where there is one must the peers be told apart: see
+/// [`crate::net::reads_forfeits`].
+pub fn has_transition(network: Network) -> bool {
+    let h = activation_height(network);
+    h > 1 && h != u64::MAX
+}
+
+/// Moves the activation height of `network` for this process. Audit builds
+/// only, never mainnet; set once per process and network, exactly as
+/// [`crate::policy::audit_set_activation_height`].
+#[cfg(feature = "audit")]
+pub fn audit_set_activation_height(network: Network, height: u64) {
+    audit_activation::set(network, height);
+}
+
+#[cfg(feature = "audit")]
+mod audit_activation {
+    use crate::address::Network;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Zero means not moved: the genesis holds no transaction.
+    static MAINNET: AtomicU64 = AtomicU64::new(0);
+    static TESTNET: AtomicU64 = AtomicU64::new(0);
+    static REGTEST: AtomicU64 = AtomicU64::new(0);
+
+    fn slot(network: Network) -> &'static AtomicU64 {
+        match network {
+            Network::Mainnet => &MAINNET,
+            Network::Testnet => &TESTNET,
+            Network::Regtest => &REGTEST,
+        }
+    }
+
+    pub fn get(network: Network) -> Option<u64> {
+        match slot(network).load(Ordering::SeqCst) {
+            0 => None,
+            h => Some(h),
+        }
+    }
+
+    pub fn set(network: Network, height: u64) {
+        assert!(height >= 1, "the genesis cannot carry a spend");
+        assert!(network != Network::Mainnet, "mainnet never opens the rule");
+        match slot(network).compare_exchange(0, height, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => {}
+            Err(h) if h == height => {}
+            Err(h) => panic!("{network:?} forfeit activation already moved to {h}, not {height}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::amount::Amount;
+    use crate::tx::{OutPoint, TxIn, TxOut, Witness};
+
+    const TO: Hash256 = Hash256([7; 32]);
+
+    fn tx(inputs: usize, outputs: Vec<TxOut>) -> Transaction {
+        Transaction {
+            version: 1,
+            inputs: (0..inputs)
+                .map(|i| TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256([1; 32]),
+                        index: i as u32,
+                    },
+                    witness: Witness::default(),
+                    sequence: u32::MAX,
+                })
+                .collect(),
+            outputs,
+            lock_time: 0,
+        }
+    }
+
+    fn pays(value: u64) -> TxOut {
+        TxOut {
+            value: Amount::from_units(value),
+            scheme: SCHEME,
+            pubkey_hash: TO,
+        }
+    }
+
+    #[test]
+    fn the_least_output_is_the_value_minus_the_fee_and_never_dust() {
+        assert_eq!(least_output(1_000_000), 980_000);
+        assert_eq!(least_output(30_001), 10_001);
+        assert_eq!(least_output(30_000), 10_000);
+        assert_eq!(least_output(29_999), 10_000);
+        assert_eq!(least_output(10_000), 10_000);
+        assert_eq!(least_output(0), 10_000);
+        assert_eq!(least_output(u64::MAX), u64::MAX - 20_000);
+    }
+
+    #[test]
+    fn the_spend_does_nothing_but_pay_the_person_cheated() {
+        let v = 1_000_000;
+        assert_eq!(check(&tx(1, vec![pays(980_000)]), v, &TO), Ok(()));
+        assert_eq!(check(&tx(1, vec![pays(v)]), v, &TO), Ok(()));
+        for (i, o) in [(0, 1), (1, 0), (2, 1), (1, 2), (2, 2)] {
+            assert_eq!(
+                check(&tx(i, vec![pays(980_000); o]), v, &TO),
+                Err(PolicyError::ForfeitShape {
+                    inputs: i,
+                    outputs: o
+                })
+            );
+        }
+        assert_eq!(
+            check(&tx(1, vec![pays(979_999)]), v, &TO),
+            Err(PolicyError::ForfeitPaysTooLittle {
+                minimum: 980_000,
+                received: 979_999
+            })
+        );
+        let mut other = pays(980_000);
+        other.pubkey_hash.0[31] ^= 1;
+        assert_eq!(
+            check(&tx(1, vec![other]), v, &TO),
+            Err(PolicyError::ForfeitPaysAnother)
+        );
+        for scheme in (0..=u8::MAX).filter_map(SchemeId::from_u8) {
+            let mut o = pays(980_000);
+            o.scheme = scheme;
+            assert_eq!(
+                check(&tx(1, vec![o]), v, &TO).is_ok(),
+                scheme == SCHEME,
+                "{scheme:?}"
+            );
+        }
+    }
+
+    /// Closed on the two public networks, open from block 1 on regtest. The
+    /// testnet line changes in the release that schedules the height.
+    #[test]
+    fn no_public_network_has_the_rule_yet() {
+        for h in [0, 1, 1_000_000, u64::MAX - 1] {
+            assert!(!is_active(Network::Mainnet, h));
+        }
+        assert_eq!(scheduled_activation(Network::Mainnet), u64::MAX);
+        assert_eq!(scheduled_activation(Network::Testnet), u64::MAX);
+        assert!(!is_active(Network::Regtest, 0));
+        assert!(is_active(Network::Regtest, 1));
+        assert!(!has_transition(Network::Mainnet));
+        assert!(!has_transition(Network::Regtest));
+    }
+}

@@ -21,6 +21,15 @@
 //! - `check_signature` accepts only a signature that was really made for
 //!   that policy, leaf and choices.
 //!
+//! And for `Forfeit`, the one branch without a key (last section):
+//!
+//! - a reader that takes it and one that does not agree on every other byte
+//!   string, result and error alike: a policy of before reads as before;
+//! - a tree decodes exactly when an independent statement of the bounds says
+//!   it may, a `Forfeit` directly under the top `Any` and once;
+//! - a penalty is accepted exactly when an independent statement of the rule
+//!   says it may, whatever was changed in it.
+//!
 //! Rounds: `Q21_POLICY_FUZZ_ROUNDS` (defaults below).
 
 #![cfg(feature = "mldsa")]
@@ -30,7 +39,7 @@ use q21_core::amount::Amount;
 use q21_core::channel::{ChannelKey, Signer};
 use q21_core::consensus::{MAX_POLICY_DEPTH, MAX_POLICY_LEAVES, MAX_POLICY_SIZE};
 use q21_core::hash::Hash256;
-use q21_core::policy::{self, Policy, Satisfaction};
+use q21_core::policy::{self, Nodes, Policy, PolicyError, Satisfaction};
 use q21_core::sha256::sha256;
 use q21_core::sig::{self, SchemeId};
 use q21_core::tx::{OutPoint, Transaction, TxIn, TxOut, Witness};
@@ -339,6 +348,10 @@ fn satisfy(
             *leaf += 1;
             Satisfaction::After
         }
+        Policy::Forfeit { .. } => {
+            *leaf += 1;
+            Satisfaction::Forfeit(k.secret)
+        }
         Policy::All(c) => {
             Satisfaction::All(c.iter().map(|x| satisfy(x, k, rng, leaf, uses)).collect())
         }
@@ -500,7 +513,7 @@ fn satisfaction_reading_never_panics_and_is_not_malleable() {
     for (p, s) in &spends {
         let r = policy::check_spend(&s.tx, 0, NET, &s.entry, HEIGHT, &s.witness);
         assert!(r.is_ok(), "honest spend of {p:?} refused: {r:?}");
-        assert!(policy::precheck_spend(NET, &s.entry, HEIGHT, &s.witness).is_ok());
+        assert!(policy::precheck_spend(&s.tx, NET, &s.entry, HEIGHT, &s.witness).is_ok());
         assert_eq!(
             policy::verifications_claimed(&s.witness),
             s.sigs.len().max(1) as u64
@@ -553,7 +566,7 @@ fn satisfaction_reading_never_panics_and_is_not_malleable() {
             let claimed = policy::verifications_claimed(&w);
             let lock = policy::relative_lock(&entry.output, &w);
             let avail = policy::available_at(&entry, &w);
-            let pre = policy::precheck_spend(NET, &entry, height, &w).is_ok();
+            let pre = policy::precheck_spend(&s.tx, NET, &entry, height, &w).is_ok();
             (claimed, lock, avail, pre)
         });
         let (claimed, lock, avail, pre) = match outcome {
@@ -661,5 +674,323 @@ fn rng_index(round: u64) -> u32 {
         8 => 1,
         16 => u32::MAX,
         _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Forfeit
+// ---------------------------------------------------------------------------
+
+fn is_forfeit(p: &Policy) -> bool {
+    matches!(p, Policy::Forfeit { .. })
+}
+
+fn count_forfeits(p: &Policy) -> usize {
+    match p {
+        Policy::Forfeit { .. } => 1,
+        Policy::All(c) | Policy::Any(c) => c.iter().map(count_forfeits).sum(),
+        _ => 0,
+    }
+}
+
+/// The bounds of a policy, stated on the tree and not on its bytes, without a
+/// line of the decoder.
+fn lawful(p: &Policy) -> bool {
+    fn nodes_ok(p: &Policy) -> bool {
+        match p {
+            Policy::Key { scheme, .. } => SchemeId::ALL.contains(scheme) && !scheme.is_one_time(),
+            Policy::Preimage(_) | Policy::Forfeit { .. } => true,
+            Policy::Older(n) => *n != 0,
+            Policy::After(h) => *h != 0,
+            Policy::All(c) | Policy::Any(c) => {
+                (2..=MAX_POLICY_LEAVES).contains(&c.len()) && c.iter().all(nodes_ok)
+            }
+        }
+    }
+    fn signed(p: &Policy) -> bool {
+        match p {
+            Policy::Key { .. } => true,
+            Policy::All(c) => c.iter().any(signed),
+            Policy::Any(c) => c.iter().all(signed),
+            _ => false,
+        }
+    }
+    // The branches of the policy: those of a top `Any`, or the whole.
+    let whole = std::slice::from_ref(p);
+    let branches: &[Policy] = match p {
+        Policy::Any(c) => c,
+        _ => whole,
+    };
+    let in_place = match p {
+        Policy::Any(c) => c.iter().filter(|b| is_forfeit(b)).count(),
+        _ => 0,
+    };
+    nodes_ok(p)
+        && depth(p) <= MAX_POLICY_DEPTH
+        && p.leaf_count() <= MAX_POLICY_LEAVES
+        && in_place <= 1
+        && count_forfeits(p) == in_place
+        && branches
+            .iter()
+            .all(|b| (is_forfeit(b) && in_place == 1) || signed(b))
+}
+
+/// Puts a `Forfeit` in place of a few nodes of `p`, anywhere.
+fn sprinkle(rng: &mut Rng, p: &mut Policy, k: &Keys, one_in: u64) {
+    if rng.one_in(one_in) {
+        *p = Policy::Forfeit {
+            rev: k.hash,
+            to: k.hashes[1],
+        };
+        return;
+    }
+    if let Policy::All(c) | Policy::Any(c) = p {
+        c.iter_mut().for_each(|x| sprinkle(rng, x, k, one_in));
+    }
+}
+
+/// The corpus, each policy also with a `Forfeit` as one more branch.
+fn corpus_with_forfeits(k: &Keys) -> Vec<Policy> {
+    let forfeit = || Policy::Forfeit {
+        rev: k.hash,
+        to: k.hashes[1],
+    };
+    let mut v = vec![
+        // The revocable output of a sealed channel.
+        Policy::Any(vec![
+            forfeit(),
+            Policy::All(vec![k.key(0), Policy::Older(12)]),
+        ]),
+        Policy::Any(vec![k.key(0), forfeit(), k.key(2)]),
+    ];
+    for p in corpus(k) {
+        match p {
+            Policy::Any(mut c) => {
+                c.push(forfeit());
+                v.push(Policy::Any(c));
+            }
+            p if p.leaf_count() < MAX_POLICY_LEAVES && depth(&p) < MAX_POLICY_DEPTH => {
+                v.push(Policy::Any(vec![forfeit(), p]));
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+/// What the two readers must say of the same bytes.
+fn two_readers(bytes: &[u8], ctx: &str) -> Option<Policy> {
+    let both = std::panic::catch_unwind(|| {
+        (
+            Policy::decode_with(bytes, Nodes::Original),
+            Policy::decode_with(bytes, Nodes::WithForfeit),
+        )
+    });
+    let Ok((before, now)) = both else {
+        panic!("PANIC in Policy::decode_with, {ctx}: {}", hex(bytes));
+    };
+    assert_eq!(
+        Policy::decode(bytes),
+        before,
+        "{ctx}: decode is the original"
+    );
+    if before == Err(PolicyError::UnknownNode(7)) {
+        // The one place where they may differ, and then for a `Forfeit`.
+        if let Ok(p) = &now {
+            assert_eq!(count_forfeits(p), 1, "{ctx}: {}", hex(bytes));
+        }
+    } else {
+        assert_eq!(now, before, "{ctx}: {}", hex(bytes));
+    }
+    if let Ok(p) = &now {
+        assert_eq!(p.encode(), bytes, "{ctx}: not canonical");
+        assert!(lawful(p), "{ctx}: decoded against the rule: {p:?}");
+    }
+    now.ok()
+}
+
+#[test]
+fn a_forfeit_decodes_in_its_place_and_changes_no_other_reading() {
+    let k = Keys::new();
+    let mut rng = Rng(0x5150_2131_9011_0007);
+    let mut seeds: Vec<Vec<u8>> = corpus(&k).iter().map(Policy::encode).collect();
+    for p in corpus_with_forfeits(&k) {
+        assert!(lawful(&p), "{p:?}");
+        assert_eq!(two_readers(&p.encode(), "corpus"), Some(p.clone()));
+        seeds.push(p.encode());
+    }
+    let total = rounds(100_000);
+    let (mut held, mut trees, mut refused) = (0u64, 0u64, 0u64);
+    for round in 0..total {
+        let mut v = seeds[rng.below(seeds.len() as u64) as usize].clone();
+        for _ in 0..=rng.below(3) {
+            mutate(&mut rng, &mut v);
+        }
+        if two_readers(&v, &format!("mutated round {round}"))
+            .is_some_and(|p| count_forfeits(&p) > 0)
+        {
+            held += 1;
+        }
+        // Whole trees, both ways: lawful ones decode, the others never.
+        let mut t = if rng.one_in(2) {
+            random_policy(&mut rng, 1, &k.hashes, k.hash)
+        } else {
+            let c = corpus_with_forfeits(&k);
+            c[rng.below(c.len() as u64) as usize].clone()
+        };
+        sprinkle(&mut rng, &mut t, &k, 6);
+        let read = two_readers(&t.encode(), &format!("tree round {round}"));
+        assert_eq!(
+            read,
+            lawful(&t).then(|| t.clone()),
+            "round {round}: the decoder and the rule disagree on {t:?}"
+        );
+        if count_forfeits(&t) > 0 {
+            match read {
+                Some(_) => trees += 1,
+                None => refused += 1,
+            }
+        }
+    }
+    eprintln!(
+        "forfeit decoding: {total} rounds, {held} mutated and {trees} random encodings \
+         holding one decoded, {refused} trees refused"
+    );
+    if total >= 10_000 {
+        assert!(held > 100 && trees > 100 && refused > 100, "too weak a run");
+    }
+}
+
+#[test]
+fn a_penalty_is_accepted_exactly_when_the_rule_says_so() {
+    let k = Keys::new();
+    let mut rng = Rng(0x5150_2131_9011_0008);
+    let to = k.hashes[1];
+    let policies: Vec<(u8, Policy)> = corpus_with_forfeits(&k)
+        .into_iter()
+        .map(|p| {
+            let Policy::Any(c) = &p else {
+                unreachable!("a forfeit stands under an Any")
+            };
+            let at = c.iter().position(is_forfeit).expect("one") as u8;
+            (at, p)
+        })
+        .collect();
+    let total = rounds(100_000);
+    let (mut good, mut bad) = (0u64, 0u64);
+    for round in 0..total {
+        let (at, p) = &policies[rng.below(policies.len() as u64) as usize];
+        let value = match rng.below(4) {
+            0 => 10_000 + rng.below(25_000),
+            1 => 10_000,
+            _ => 1_000_000,
+        };
+        let honest = policy::witness(
+            p,
+            &Satisfaction::Any {
+                index: *at,
+                branch: Box::new(Satisfaction::Forfeit(k.secret)),
+            },
+        );
+        let entry = UtxoEntry {
+            output: p.output(Amount::from_units(value)),
+            height: BORN,
+            is_coinbase: false,
+        };
+        let mut tx = Transaction {
+            version: 1,
+            inputs: vec![TxIn {
+                prev_out: OutPoint {
+                    txid: Hash256(rng.bytes32()),
+                    index: 0,
+                },
+                witness: Witness::default(),
+                sequence: u32::MAX,
+            }],
+            outputs: vec![TxOut {
+                value: Amount::from_units(value.saturating_sub(rng.below(20_001)).max(10_000)),
+                scheme: SchemeId::MlDsa87,
+                pubkey_hash: to,
+            }],
+            lock_time: 0,
+        };
+        let mut w = honest.clone();
+        for _ in 0..rng.below(3) {
+            match rng.below(12) {
+                // What no rule reads.
+                0 => tx.version = rng.next() as u32,
+                1 => tx.lock_time = rng.next(),
+                2 => tx.inputs[0].sequence = rng.next() as u32,
+                // The value, around the least.
+                3..=5 => {
+                    let v = (value.saturating_sub(20_000) + rng.below(5)).saturating_sub(2);
+                    if let Some(o) = tx.outputs.first_mut() {
+                        o.value = Amount::from_units(v);
+                    }
+                }
+                6 => {
+                    if let Some(o) = tx.outputs.first_mut() {
+                        let i = rng.below(32) as usize;
+                        o.pubkey_hash.0[i] ^= 1 << rng.below(8);
+                    }
+                }
+                7 => {
+                    if let Some(o) = tx.outputs.first_mut() {
+                        o.scheme = random_scheme(&mut rng);
+                    }
+                }
+                8 => {
+                    let i = tx.inputs[0].clone();
+                    tx.inputs.push(i);
+                }
+                9 => {
+                    if rng.one_in(2) {
+                        tx.outputs.clear();
+                    } else {
+                        let o = tx.outputs.first().copied();
+                        tx.outputs.extend(o);
+                    }
+                }
+                10 => mutate(&mut rng, &mut w.pubkey),
+                _ => mutate(&mut rng, &mut w.signature),
+            }
+        }
+        // The rule, said another way.
+        let expected = w == honest
+            && tx.inputs.len() == 1
+            && tx.outputs.len() == 1
+            && tx.outputs[0].scheme == SchemeId::MlDsa87
+            && tx.outputs[0].pubkey_hash == to
+            && tx.outputs[0].value.units() >= 10_000
+            && tx.outputs[0].value.units() + 20_000 >= value;
+        let r = std::panic::catch_unwind(|| {
+            (
+                policy::check_spend(&tx, 0, NET, &entry, BORN, &w),
+                policy::precheck_spend(&tx, NET, &entry, BORN, &w),
+                policy::spends_by_forfeit(&entry.output, &w, Nodes::WithForfeit),
+                policy::check_spend(&tx, 0, Network::Testnet, &entry, u64::MAX - 1, &w),
+            )
+        });
+        let Ok((full, pre, claims, closed)) = r else {
+            panic!("PANIC on a penalty at round {round}: {tx:?} {w:?}");
+        };
+        assert_eq!(
+            full.is_ok(),
+            expected,
+            "round {round}: {full:?} for {value} spent by {tx:?}"
+        );
+        // No signature anywhere: the cheap checks are the whole of it.
+        assert_eq!(pre, full);
+        assert_eq!(claims, w == honest, "round {round}");
+        assert!(closed.is_err(), "round {round}: open where it never opens");
+        if expected {
+            good += 1;
+        } else {
+            bad += 1;
+        }
+    }
+    eprintln!("penalties: {total} rounds, {good} accepted, {bad} refused");
+    if total >= 10_000 {
+        assert!(good > 100 && bad > 100, "too weak a run");
     }
 }

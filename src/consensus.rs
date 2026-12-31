@@ -751,6 +751,52 @@ pub const STRICT_TIME_ACTIVATION_MAINNET: u64 = 1;
 pub const STRICT_TIME_ACTIVATION_TESTNET: u64 = 5_950;
 pub const STRICT_TIME_ACTIVATION_REGTEST: u64 = u64::MAX;
 
+// ---------------------------------------------------------------------------
+// Forfeit: the penalty that needs no signature (see `src/forfeit.rs`)
+// ---------------------------------------------------------------------------
+
+/// First height at which a block may reveal a policy that holds a
+/// [`Forfeit`](crate::policy::Policy::Forfeit), per network: a block at
+/// `height - 1` refuses it as an unknown node, a block at `height` reads it.
+///
+/// It loosens the rules, a hard fork: a node without it stops at the first
+/// block that spends an output under such a policy, by whichever branch. An
+/// output shows only the hash of its policy: one made below the height is
+/// refused by nobody, and cannot be spent by any branch until the height.
+///
+/// Mainnet: never. Regtest: block 1, as policy outputs and names.
+///
+/// Testnet: **not decided**, hence never. The height is set in a release of
+/// its own, once every node can be upgraded before it, and in the same
+/// change as [`crate::wire::PROTOCOL_VERSION`], by which a node tells the
+/// peers that follow the height from those that would take a penalty for a
+/// malformed spend: the build refuses the one without the other.
+pub const FORFEIT_ACTIVATION_MAINNET: u64 = u64::MAX;
+pub const FORFEIT_ACTIVATION_TESTNET: u64 = u64::MAX;
+pub const FORFEIT_ACTIVATION_REGTEST: u64 = 1;
+
+/// Most that a `Forfeit` spend may leave to the miner, in units: its one
+/// output holds at least the value spent minus this, and never less than
+/// [`MIN_OUTPUT_VALUE`].
+///
+/// # Why a bound, and why this one
+///
+/// The spend carries no signature: whoever relays it can rewrite it. The
+/// rule fixes where the money goes, so what is left to take is the fee, and
+/// this is the most of it.
+///
+/// 20,000 units is what a channel penalty has always paid
+/// ([`crate::channel::txbuild::SWEEP_FEE`]), and it is never too little:
+/// without a key nor a signature the spend weighs 919 units, some twenty
+/// thousand per thousand weight units, twice the highest rate a channel
+/// commitment may pay ([`crate::channel::txbuild::MAX_COMMIT_FEE_RATE`]).
+/// Measured on a real one in `tests/forfeit.rs`.
+///
+/// A channel makes no revocable output under
+/// [`crate::channel::txbuild::TO_LOCAL_DUST`], 30,000 units: whatever the
+/// miner takes, the person cheated gets at least a valid output of 10,000.
+pub const FORFEIT_FEE_MOST: u64 = 20_000;
+
 /// What a name costs, in units: 0.5 Q21, destroyed. The output that carries
 /// it can never be spent, so the miner cannot collect it either: a miner who
 /// was paid the price could register names in its own blocks for nothing.
@@ -776,9 +822,9 @@ pub const MAX_POLICY_DEPTH: usize = 4;
 pub const MAX_POLICY_LEAVES: usize = 8;
 
 /// Largest serialized policy, in bytes. Eight key leaves take 8 * 34 bytes
-/// plus their combinators: 512 leaves room without ever being reached by a
-/// policy that respects the two bounds above, so it is a belt, not a rule
-/// anyone should hit.
+/// plus their combinators, and the one `Forfeit` a policy may hold 65: 512
+/// leaves room without ever being reached by a policy that respects the two
+/// bounds above, so it is a belt, not a rule anyone should hit.
 pub const MAX_POLICY_SIZE: usize = 512;
 
 /// Largest relative time lock, in blocks: about three months at the target
@@ -824,8 +870,9 @@ const _: () = {
     assert!(TAIL_REWARD < INITIAL_REWARD / 1000);
 
     // A policy within the depth and leaf bounds always fits the size bound:
-    // each leaf takes at most 34 bytes, each combinator two.
-    assert!(MAX_POLICY_LEAVES * 34 + (MAX_POLICY_LEAVES - 1) * 2 <= MAX_POLICY_SIZE);
+    // each leaf takes at most 34 bytes, each combinator two, and one leaf
+    // may be a `Forfeit`, of 65.
+    assert!(65 + (MAX_POLICY_LEAVES - 1) * (34 + 2) <= MAX_POLICY_SIZE);
     // `Older` is encoded on two bytes: the bound is the encoding.
     assert!(MAX_POLICY_OLDER == u16::MAX as u64);
     // Mainnet never opens the rule.
@@ -835,6 +882,12 @@ const _: () = {
     assert!(POLICY_ACTIVATION_TESTNET > 4_890);
     // Regtest opens it at its first block, as 0.4.10 did.
     assert!(POLICY_ACTIVATION_REGTEST == 1);
+
+    // Forfeit: never on mainnet yet, at block 1 on regtest, and on testnet
+    // not before what it stands on, whatever height is chosen.
+    assert!(FORFEIT_ACTIVATION_MAINNET == u64::MAX);
+    assert!(FORFEIT_ACTIVATION_REGTEST == POLICY_ACTIVATION_REGTEST);
+    assert!(FORFEIT_ACTIVATION_TESTNET > MATURITY_ACTIVATION_TESTNET);
 
     // Strict block time: from the first block of mainnet, never on regtest,
     // and on testnet past the tip it was scheduled at and after the names.

@@ -611,7 +611,8 @@ pub fn check_transaction<V: UtxoView + ?Sized>(
     let mut total_inputs: u64 = 0;
 
     // --- Rule: every policy input passes its cheap checks — lock,
-    //     decoding, branches, preimages, time locks, keys — before any
+    //     decoding, branches, preimages, time locks, the shape a forfeit
+    //     demands of the transaction, keys — before any
     //     signature of the transaction is verified. Otherwise a malformed
     //     last input made a node verify every signature before it.
     for input in &tx.inputs {
@@ -619,7 +620,7 @@ pub fn check_transaction<V: UtxoView + ?Sized>(
             if e.output.scheme == SchemeId::Policy
                 && policy::scheme_allowed(e.output.scheme, network, height)
             {
-                policy::precheck_spend(network, &e, height, &input.witness)?;
+                policy::precheck_spend(tx, network, &e, height, &input.witness)?;
             }
         }
     }

@@ -69,6 +69,10 @@ pub const SWEEP_FEE: u64 = 20_000;
 /// amount on a tiny channel.
 pub const TO_LOCAL_DUST: u64 = MIN_OUTPUT_VALUE + SWEEP_FEE;
 
+// Whatever a miner takes of a penalty by `Forfeit`, the smallest revocable
+// output a channel makes leaves the person cheated a valid one.
+const _: () = assert!(TO_LOCAL_DUST >= MIN_OUTPUT_VALUE + crate::consensus::FORFEIT_FEE_MOST);
+
 /// The fee to charge a sweep of `value`, capped so the swept output stays at or
 /// above the dust floor. With `TO_LOCAL_DUST` trimming, a created to_local pays
 /// the full `SWEEP_FEE`; a smaller *revoked* output (shape chosen by a cheater)
