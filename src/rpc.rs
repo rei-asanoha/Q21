@@ -4754,6 +4754,25 @@ impl RpcContext {
                     )
                     .build()
             })
+            // The penalty of a channel that needs no signature: the same two
+            // answers, for the same reason. `null` where no height is set.
+            .set(
+                "forfeit_rule",
+                Json::obj()
+                    .set(
+                        "activation_height",
+                        if crate::forfeit::may_appear_on(self.network) {
+                            Json::u64(crate::forfeit::activation_height(self.network))
+                        } else {
+                            Json::Null
+                        },
+                    )
+                    .set(
+                        "active",
+                        Json::Bool(crate::forfeit::is_active(self.network, height + 1)),
+                    )
+                    .build(),
+            )
             .set(
                 "clock_behind_seconds",
                 crate::net::clock_behind()
