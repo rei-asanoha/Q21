@@ -13623,6 +13623,90 @@ mod tests {
         assert_eq!(c.node.with_mempool(|m| m.len()), 1);
     }
 
+    /// A penalty by `Forfeit` that pays this wallet, still pending, is not
+    /// spent either: a better one may take its place at any time, and what
+    /// hung on it would hold the poor one in the pool. In a block, it is a
+    /// coin like any other.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_pending_penalty_is_not_spent() {
+        use crate::policy::{self, Policy, Satisfaction};
+        let c = context_with_coins(crate::sig::SchemeId::MlDsa87, 1);
+        let ours = c.wallet.as_ref().unwrap().lock().unwrap().new_address();
+        assert_eq!(ours.scheme, crate::forfeit::SCHEME);
+        let secret = [7u8; 32];
+        let p = Policy::Any(vec![
+            Policy::Forfeit {
+                rev: Hash256(crate::sha256::sha256(&secret)),
+                to: ours.hash,
+            },
+            Policy::All(vec![
+                Policy::Key {
+                    scheme: crate::sig::SchemeId::MlDsa87,
+                    pubkey_hash: Hash256([9; 32]),
+                },
+                Policy::Older(5),
+            ]),
+        ]);
+        let op = crate::tx::OutPoint {
+            txid: Hash256([8; 32]),
+            index: 0,
+        };
+        let value = 50_000_000;
+        let s = Satisfaction::Any {
+            index: 0,
+            branch: Box::new(Satisfaction::Forfeit(secret)),
+        };
+        let penalty = Transaction {
+            version: 1,
+            inputs: vec![crate::tx::TxIn {
+                prev_out: op,
+                witness: policy::witness(&p, &s),
+                sequence: u32::MAX,
+            }],
+            outputs: vec![crate::tx::TxOut {
+                value: Amount::from_units(value - 5_000),
+                scheme: ours.scheme,
+                pubkey_hash: ours.hash,
+            }],
+            lock_time: 0,
+        };
+        c.node.with_chain_and_mempool(|ch, m| {
+            ch.utxo.insert(
+                op,
+                crate::utxo::UtxoEntry {
+                    output: p.output(Amount::from_units(value)),
+                    height: ch.height(),
+                    is_coinbase: false,
+                },
+            );
+            // The wallet's own node makes the penalty: that changes nothing.
+            m.accept_local(&penalty, &ch.utxo, NETWORK, ch.height())
+                .expect("the penalty");
+        });
+        let mut other = Wallet::from_seed([0x18; 32], NETWORK);
+        let to = other.new_address().to_string_bech32();
+        // More than the wallet's own coin: only the penalty could pay it.
+        let send = format!(r#"{{"address":"{to}","units":40000000}}"#);
+        let r = call(&c, "sendtoaddress", &send);
+        assert!(r.get("error").is_some(), "{}", r.encode());
+        // What the wallet can pay without it, it does, and not with it.
+        let small = call_ok(
+            &c,
+            "sendtoaddress",
+            &format!(r#"{{"address":"{to}","units":200000}}"#),
+        );
+        let id = penalty.txid();
+        assert!(inputs_of(&small)
+            .iter()
+            .all(|i| !i.starts_with(&id.to_hex())));
+        assert_eq!(c.node.with_mempool(|m| m.child_count(&id)), 0);
+
+        assert_eq!(mine_pending(&c), 2);
+        let r = call_ok(&c, "sendtoaddress", &send);
+        assert!(inputs_of(&r).iter().any(|i| i.starts_with(&id.to_hex())));
+    }
+
     /// A child paying a higher rate than its parent goes in the same block,
     /// right after it. Before 0.4.5 it was met first, skipped, and waited for
     /// the next block: a chain of ten payments took ten blocks.
