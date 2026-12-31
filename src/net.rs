@@ -12082,6 +12082,31 @@ mod tests_hardening {
         assert_eq!(line.matches("protocol 4").count(), ACTIVATION_WARNING_NAMES);
     }
 
+    /// A peer is named once for its link, however often the peers are gone
+    /// over, and the next one in the next line, ten minutes later at least.
+    #[test]
+    fn an_older_peer_is_named_once_for_its_link() {
+        let (a, _) = node_pair();
+        let _e = established_peer(&a, 7);
+        a.shared.lock().unwrap().peers.get_mut(&7).unwrap().version = 6;
+        let warned = Mutex::new(Warned::default());
+        let named =
+            || a.warn_older_peers(&warned, |_, version| version >= 7, |_| 10, forfeit_warning);
+        assert_eq!(named(), 1);
+        let ten_minutes_later = || warned.lock().unwrap().at = None;
+        ten_minutes_later();
+        assert_eq!(named(), 0, "the same link");
+        let _f = established_peer(&a, 8);
+        a.shared.lock().unwrap().peers.get_mut(&8).unwrap().version = 5;
+        let _g = established_peer(&a, 9);
+        a.shared.lock().unwrap().peers.get_mut(&9).unwrap().version = 7;
+        assert_eq!(named(), 1, "the new one alone");
+        a.shared.lock().unwrap().peers.remove(&7);
+        ten_minutes_later();
+        assert_eq!(named(), 0);
+        assert_eq!(warned.lock().unwrap().links, HashSet::from([8]));
+    }
+
     /// Without a transition there is nothing to warn about, whatever the
     /// versions connected.
     #[test]

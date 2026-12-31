@@ -633,6 +633,14 @@ mod relay {
             .and_then(|r| r.get("peers_predating_activation").and_then(|n| n.as_u64()));
         assert_eq!(told, Some(2));
         node.shutdown();
+
+        // A node looks by itself, with the rest of its maintenance.
+        let node = Node::new(NET, at_h_minus_2().0);
+        let addr = node.listen("127.0.0.1:0").expect("listen");
+        let _old = peer(&node, addr, OLD);
+        node.maintain_peers();
+        assert_eq!(node.warn_peers_predating_forfeit(), 0, "already named");
+        node.shutdown();
     }
 
     /// The line says from which block, what an older node does, and what its
