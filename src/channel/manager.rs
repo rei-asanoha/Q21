@@ -748,6 +748,56 @@ pub const MAX_PENDING_OPENS: usize = 16;
 /// sent a `Hello` and vanished must not hold a slot forever.
 pub const PENDING_OPEN_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long after its `Hello` an opening kept aside may still be answered
+/// ([`ChannelManager::answer_asks`]). The opener forgets its request after
+/// [`PENDING_OPEN_TTL`] and holds a later answer against its peer: this
+/// leaves the way there and back.
+pub const ASK_ANSWER_FOR: std::time::Duration = std::time::Duration::from_secs(100);
+/// How long the holder is told of a request, answered in time or not.
+pub const ASK_SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+/// How long a refused identity is not shown again.
+pub const ASK_REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+/// Requests kept aside at once, one for each identity; and refusals
+/// remembered.
+pub const MAX_ASKS: usize = 16;
+const MAX_REFUSED: usize = 64;
+
+/// An opening asked for by someone this wallet does not know, kept aside
+/// until its holder has compared the words with them. Nothing is spent on
+/// it: no key, no address, no place among the openings under way.
+struct Ask {
+    /// Counts the requests since the start: a second one is another.
+    id: u64,
+    since: std::time::Instant,
+    /// The identity address the session proved.
+    owner: Hash256,
+    peer_identity: String,
+    capacity: u64,
+    delay: u16,
+    /// The `Hello` as it came, to be answered as if it had just come.
+    hello: Vec<u8>,
+}
+
+/// An [`Ask`], for the holder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskSummary {
+    /// This request, and no other of this session of the program.
+    pub id: u64,
+    pub connection: u64,
+    pub owner: Hash256,
+    pub capacity: u64,
+    /// The delay they ask for, in blocks: half of it is how long this wallet
+    /// could stay closed while the channel is open.
+    pub delay: u16,
+    /// Whether the words confirmed now would open the channel by themselves:
+    /// past [`ASK_ANSWER_FOR`], the other side has to ask again.
+    pub in_time: bool,
+}
+
+/// Whether the holder of this wallet confirmed the words of the person behind
+/// an identity address.
+pub type KnownFn = dyn Fn(&Hash256) -> bool + Send + Sync;
+
 struct PendingFunder {
     since: std::time::Instant,
     index: u32,
@@ -798,8 +848,16 @@ struct Inner {
     /// Sessions established so far ([`Link::seq`]).
     session_seq: u64,
     pending_funder: HashMap<u64, PendingFunder>,
+    /// Openings kept aside for the holder's answer, by connection.
+    asks: HashMap<u64, Ask>,
+    /// The number of the last of them.
+    last_ask: u64,
+    /// The identities refused lately.
+    refused_asks: Vec<(Hash256, std::time::Instant)>,
     pending_acceptor: HashMap<u64, PendingAcceptor>,
     next_index: u32,
+    /// See [`ASK_ANSWER_FOR`]; shortened by tests.
+    ask_answer_for: std::time::Duration,
     /// See [`PENDING_OPEN_TTL`]; shortened by tests.
     pending_ttl: std::time::Duration,
     /// See [`UNFUNDED_TTL`]; shortened by tests.
@@ -875,6 +933,13 @@ impl Inner {
             keep
         });
         self.free_counted(freed);
+    }
+
+    /// Forgets the requests nobody answered, and the refusals of a while ago.
+    fn expire_asks(&mut self) {
+        self.asks.retain(|_, a| a.since.elapsed() < ASK_SHOWN_FOR);
+        self.refused_asks
+            .retain(|(_, at)| at.elapsed() < ASK_REFUSED_FOR);
     }
 
     /// Gives counted acceptor indices back, for the next Hello.
@@ -977,6 +1042,11 @@ pub struct ChannelManager {
     /// a wallet whose addresses are not of [`CHANNEL_SCHEME`] would be paid
     /// by every close an output no key of it can ever spend.
     opens_refused: std::sync::OnceLock<String>,
+    /// Whom an opening is accepted from by itself (see
+    /// [`ChannelManager::set_known`]). Not set: from everybody.
+    known: std::sync::OnceLock<Box<KnownFn>>,
+    /// The notice of a request kept aside was printed.
+    ask_said: std::sync::atomic::AtomicBool,
     /// See [`ChannelManager::note_chain`].
     catching_up: std::sync::atomic::AtomicBool,
     /// The notice of a refused opening while catching up was printed.
@@ -1015,6 +1085,8 @@ impl ChannelManager {
             replaying: AtomicBool::new(false),
             rescan_unread: std::sync::atomic::AtomicU64::new(0),
             opens_refused: std::sync::OnceLock::new(),
+            known: std::sync::OnceLock::new(),
+            ask_said: std::sync::atomic::AtomicBool::new(false),
             catching_up: std::sync::atomic::AtomicBool::new(false),
             catching_up_said: std::sync::atomic::AtomicBool::new(false),
             inner: Mutex::new(Inner {
@@ -1024,6 +1096,10 @@ impl ChannelManager {
                 pending_funder: HashMap::new(),
                 pending_acceptor: HashMap::new(),
                 next_index: 0,
+                asks: HashMap::new(),
+                last_ask: 0,
+                refused_asks: Vec::new(),
+                ask_answer_for: ASK_ANSWER_FOR,
                 pending_ttl: PENDING_OPEN_TTL,
                 spare_payout: None,
                 unfunded_ttl: UNFUNDED_TTL,
@@ -1934,6 +2010,162 @@ impl ChannelManager {
         let _ = self.opens_refused.set(reason.to_string());
     }
 
+    /// From now on, an opening is accepted by itself only from someone this
+    /// wallet knows: `known` tells it of an identity address (its holder
+    /// confirmed the words of that person), and the other side of a channel
+    /// this wallet has or had is known too, as reopenings always were. Any
+    /// other is kept aside for the holder: see [`ChannelManager::asks`].
+    ///
+    /// Without it, every opening is accepted, as until 0.6.9: a node with
+    /// nobody in front of it.
+    ///
+    /// `known` is called with no lock of the manager held.
+    pub fn set_known(&self, known: Box<KnownFn>) {
+        let _ = self.known.set(known);
+    }
+
+    fn accepts_by_itself(&self, owner: Option<Hash256>) -> bool {
+        let Some(known) = self.known.get() else {
+            return true;
+        };
+        let Some(owner) = owner else {
+            return false;
+        };
+        if known(&owner) {
+            return true;
+        }
+        let hex = owner.to_hex();
+        let g = self.inner.lock().unwrap();
+        g.channels.values().any(|c| c.peer_owner == Some(owner))
+            || g.archived.iter().any(|a| a.peer_owner == hex)
+    }
+
+    /// Keeps an opening aside until the holder has compared the words with
+    /// whoever asks for it. The last one of each identity; none of an
+    /// identity refused a moment ago.
+    fn keep_aside(
+        &self,
+        peer: u64,
+        peer_identity: &str,
+        (capacity, delay): (u64, u16),
+        hello: &[u8],
+    ) {
+        if !(crate::channel::MIN_CAPACITY..=crate::channel::MAX_CAPACITY).contains(&capacity) {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap();
+        g.expire_asks();
+        let Some(owner) = g.links.get(&peer).and_then(|l| l.owner) else {
+            return;
+        };
+        g.asks.retain(|p, a| *p != peer && a.owner != owner);
+        if g.refused_asks.iter().any(|(o, _)| *o == owner) || g.asks.len() >= MAX_ASKS {
+            return;
+        }
+        g.last_ask += 1;
+        let id = g.last_ask;
+        g.asks.insert(
+            peer,
+            Ask {
+                id,
+                since: std::time::Instant::now(),
+                owner,
+                peer_identity: peer_identity.to_string(),
+                capacity,
+                delay,
+                hello: hello.to_vec(),
+            },
+        );
+        drop(g);
+        if !self
+            .ask_said
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            eprintln!(
+                "notice: someone this wallet does not know asks to open a channel with it. \
+                 Nothing opens until the words are compared: see the wallet page, or \
+                 `channelasks`. A node with nobody in front of it can be started with \
+                 --accept-channels-from-anyone"
+            );
+        }
+    }
+
+    /// The openings kept aside for the holder, by connection.
+    pub fn asks(&self) -> Vec<AskSummary> {
+        let mut g = self.inner.lock().unwrap();
+        g.expire_asks();
+        let within = g.ask_answer_for;
+        let mut v: Vec<AskSummary> = g
+            .asks
+            .iter()
+            .map(|(p, a)| AskSummary {
+                id: a.id,
+                connection: *p,
+                owner: a.owner,
+                capacity: a.capacity,
+                delay: a.delay,
+                in_time: a.since.elapsed() < within,
+            })
+            .collect();
+        v.sort_by_key(|a| a.connection);
+        v
+    }
+
+    /// The holder confirmed the words of `owner`: the opening they asked for,
+    /// if there is one, is answered as if it had just come. `None`: they
+    /// asked for none. False: it came too long ago for its answer to be
+    /// taken, or a limit was reached since; they have to ask again, and are
+    /// then accepted.
+    ///
+    /// Never called with the wallet held: answering draws an address from it.
+    pub fn answer_asks(&self, owner: &Hash256) -> Option<bool> {
+        let (peer, ask) = {
+            let mut g = self.inner.lock().unwrap();
+            g.expire_asks();
+            g.refused_asks.retain(|(o, _)| o != owner);
+            let peer = *g.asks.iter().find(|(_, a)| a.owner == *owner)?.0;
+            let ask = g.asks.remove(&peer)?;
+            // The connection is still theirs: a later session on it may be
+            // somebody else's.
+            let same = g
+                .links
+                .get(&peer)
+                .is_some_and(|l| l.owner == Some(*owner) && l.identity == ask.peer_identity);
+            if !same || ask.since.elapsed() >= g.ask_answer_for {
+                return Some(false);
+            }
+            (peer, ask)
+        };
+        let frames = self
+            .answer_hello(peer, &ask.peer_identity, &ask.hello)
+            .unwrap_or_default();
+        Some(!frames.is_empty() && frames.into_iter().all(|f| self.send(peer, f)))
+    }
+
+    /// The holder refuses the opening asked for on `connection`: forgotten,
+    /// and nothing of this identity is shown for [`ASK_REFUSED_FOR`]. The
+    /// other side is told nothing, as for any opening not answered. Whether
+    /// there was one.
+    pub fn refuse_ask(&self, connection: u64) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        g.expire_asks();
+        let Some(ask) = g.asks.remove(&connection) else {
+            return false;
+        };
+        if g.refused_asks.len() >= MAX_REFUSED {
+            g.refused_asks.remove(0);
+        }
+        g.refused_asks.push((ask.owner, std::time::Instant::now()));
+        true
+    }
+
+    /// Shortens how long a request kept aside can be answered (see
+    /// [`ASK_ANSWER_FOR`]), for tests.
+    #[doc(hidden)]
+    pub fn set_ask_answer_for(&self, within: std::time::Duration) {
+        self.inner.lock().unwrap().ask_answer_for = within;
+    }
+
     /// The node's chain: its real tip, and whether it is still catching up.
     /// While it is, no new channel is accepted and no first funding signed:
     /// a node that has not caught up cannot tell an output that already
@@ -2380,6 +2612,7 @@ impl ChannelManager {
         g.verify_waiting.remove(&peer);
         g.pending_funder.remove(&peer);
         g.pending_acceptor.remove(&peer);
+        g.asks.remove(&peer);
         for c in g.channels.values_mut() {
             if c.peer == peer {
                 c.synced = false;
@@ -2520,6 +2753,26 @@ impl ChannelManager {
         peer_identity: &str,
         body: &[u8],
     ) -> Result<Vec<Vec<u8>>, String> {
+        self.hello(peer, peer_identity, body, false)
+    }
+
+    /// Answers an opening its holder agreed to, under every other condition.
+    fn answer_hello(
+        &self,
+        peer: u64,
+        peer_identity: &str,
+        body: &[u8],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        self.hello(peer, peer_identity, body, true)
+    }
+
+    fn hello(
+        &self,
+        peer: u64,
+        peer_identity: &str,
+        body: &[u8],
+        agreed: bool,
+    ) -> Result<Vec<Vec<u8>>, String> {
         let mut r = Reader::new(body);
         let funder_pubkey = r.var_bytes().map_err(|_| "pubkey")?.to_vec();
         if funder_pubkey.len() != CHANNEL_SCHEME.pubkey_len() {
@@ -2581,6 +2834,14 @@ impl ChannelManager {
                 && g.inbound_room(peer, peer_identity)
         };
         if !admitted(&mut self.inner.lock().unwrap()) {
+            return Ok(Vec::new());
+        }
+        // Not answered either when this wallet does not know who asks: its
+        // holder compares the words with them first. Everything else was
+        // looked at before: what is shown to the holder is an opening that
+        // would be accepted.
+        if !agreed && !self.accepts_by_itself(self.peer_owner(peer)) {
+            self.keep_aside(peer, peer_identity, (capacity, delay), body);
             return Ok(Vec::new());
         }
         let our_payout = self.spare_payout();

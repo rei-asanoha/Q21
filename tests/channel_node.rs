@@ -5157,3 +5157,238 @@ fn a_share_that_cannot_pay_the_close_fee_is_said_so() {
     assert!(err.contains("cannot pay the closing fee"), "{err}");
     assert!(p.funder.close(cid).unwrap().is_some());
 }
+
+/// Two managers whose sessions proved an identity address to each other, the
+/// acceptor accepting by itself only from those its holder knows. What the
+/// acceptor sends by itself goes to `sent`.
+struct Strangers {
+    p: Pair,
+    capacity: u64,
+    known: Arc<Mutex<Vec<Hash256>>>,
+    sent: Arc<Mutex<Vec<(u64, Vec<u8>)>>>,
+}
+
+fn strangers(seed: u8, tag: &str) -> Strangers {
+    let (wallet, chain) = setup([seed; 32]);
+    let p = managers(
+        [seed; 32],
+        [seed + 1; 32],
+        wallet,
+        chain,
+        Hash256([0x5e; 32]),
+        &tmpdir(tag),
+    );
+    let known = Arc::new(Mutex::new(Vec::new()));
+    let book = known.clone();
+    p.acceptor
+        .set_known(Box::new(move |owner| book.lock().unwrap().contains(owner)));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let to = sent.clone();
+    p.acceptor.set_outbound(Box::new(move |peer, frame| {
+        to.lock().unwrap().push((peer, frame));
+        true
+    }));
+    p.acceptor.set_session_owner(F_PEER, p.funder.own_owner());
+    p.funder.set_session_owner(A_PEER, p.acceptor.own_owner());
+    Strangers {
+        p,
+        capacity: 4 * MIN_OUTPUT_VALUE,
+        known,
+        sent,
+    }
+}
+
+impl Strangers {
+    /// The funder asks for a channel; what the acceptor answers at once.
+    fn ask(&self) -> Vec<Vec<u8>> {
+        let hello = self
+            .p
+            .funder
+            .open(A_PEER, self.capacity, None, None)
+            .unwrap();
+        let r = self.p.acceptor.deliver(F_PEER, &hello);
+        assert_eq!(r.penalize, 0, "asking is no misconduct");
+        r.frames
+    }
+
+    fn owner(&self) -> Hash256 {
+        self.p.funder.own_owner()
+    }
+
+    /// The holder confirmed the words: written in the book, then said.
+    fn confirm(&self) -> Option<bool> {
+        self.known.lock().unwrap().push(self.owner());
+        self.p.acceptor.answer_asks(&self.owner())
+    }
+
+    /// What the acceptor sent reaches the funder, and the rest follows.
+    fn deliver_sent(&mut self) {
+        for (peer, frame) in self.sent.lock().unwrap().drain(..) {
+            assert_eq!(peer, F_PEER);
+            self.p.queue.push_back((0, frame));
+        }
+        self.p.pump();
+    }
+}
+
+/// Someone the holder does not know: nothing opens, nothing is spent, and the
+/// request is shown. The words confirmed, the channel opens by itself, with
+/// nothing asked again; the next one is accepted at once.
+#[test]
+fn a_channel_from_a_stranger_opens_once_its_words_are_confirmed() {
+    let mut s = strangers(0x31, "asks-confirm");
+    assert!(s.ask().is_empty(), "accepted from someone unknown");
+    assert_eq!(s.p.acceptor.pending_opens().1, 0, "a place is taken");
+    let asks = s.p.acceptor.asks();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(
+        (asks[0].connection, asks[0].owner, asks[0].capacity),
+        (F_PEER, s.owner(), s.capacity)
+    );
+    assert!(asks[0].in_time);
+    assert!(s.p.funder.list().is_empty() && s.p.acceptor.list().is_empty());
+    // Asked again meanwhile: one request, not two.
+    assert!(s.ask().is_empty());
+    assert_eq!(s.p.acceptor.asks().len(), 1);
+
+    assert_eq!(s.confirm(), Some(true));
+    assert!(s.p.acceptor.asks().is_empty());
+    s.deliver_sent();
+    assert_eq!(s.p.funder.list().len(), 1, "it did not open");
+    assert_eq!(s.p.acceptor.list().len(), 1);
+    assert_eq!(s.confirm(), None, "answered twice");
+
+    // Known from now on.
+    assert!(!s.ask().is_empty(), "a known person has to wait");
+    assert!(s.p.acceptor.asks().is_empty());
+}
+
+/// Confirmed after the opener stopped waiting: nothing is sent, since a late
+/// answer counts against its sender; the opener asks again and is accepted.
+#[test]
+fn words_confirmed_too_late_are_for_the_next_request() {
+    use q21_core::channel::manager::{ASK_ANSWER_FOR, PENDING_OPEN_TTL};
+    assert!(ASK_ANSWER_FOR + std::time::Duration::from_secs(20) <= PENDING_OPEN_TTL);
+    let mut s = strangers(0x33, "asks-late");
+    assert!(s.ask().is_empty());
+    s.p.acceptor.set_ask_answer_for(std::time::Duration::ZERO);
+    assert!(!s.p.acceptor.asks()[0].in_time, "said to be in time");
+    assert_eq!(s.confirm(), Some(false));
+    assert!(s.sent.lock().unwrap().is_empty(), "answered too late");
+    let back = s.ask();
+    assert_eq!(back.len(), 1);
+    for f in back {
+        s.p.queue.push_back((0, f));
+    }
+    s.p.pump();
+    assert_eq!(s.p.funder.list().len(), 1);
+}
+
+/// Refused: forgotten, not shown again for a while, and not a word to the
+/// other side; the words confirmed after all lift the refusal. A connection
+/// that ends takes its request with it.
+#[test]
+fn a_refused_request_is_not_shown_again() {
+    let s = strangers(0x35, "asks-refused");
+    assert!(s.ask().is_empty());
+    assert!(!s.p.acceptor.refuse_ask(F_PEER + 7), "another connection");
+    assert!(s.p.acceptor.refuse_ask(F_PEER));
+    assert!(!s.p.acceptor.refuse_ask(F_PEER));
+    assert!(s.p.acceptor.asks().is_empty());
+    assert!(s.ask().is_empty(), "a refusal opens a channel");
+    assert!(s.p.acceptor.asks().is_empty(), "shown again");
+    assert!(s.sent.lock().unwrap().is_empty());
+    assert_eq!(s.confirm(), None);
+    assert!(!s.ask().is_empty(), "refused for good");
+
+    let s = strangers(0x37, "asks-gone");
+    assert!(s.ask().is_empty());
+    s.p.acceptor.on_session_closed(F_PEER);
+    assert!(s.p.acceptor.asks().is_empty(), "kept without a connection");
+}
+
+/// The words confirmed for one person open nothing for another, on the same
+/// connection or not; and a session of somebody else on that connection does
+/// not receive the answer.
+#[test]
+fn a_confirmation_answers_that_person_alone() {
+    let s = strangers(0x39, "asks-other");
+    assert!(s.ask().is_empty());
+    let other = Hash256([0x77; 32]);
+    s.known.lock().unwrap().push(other);
+    assert_eq!(s.p.acceptor.answer_asks(&other), None);
+    assert_eq!(s.p.acceptor.asks().len(), 1);
+    s.p.acceptor.set_session_owner(F_PEER, other);
+    assert_eq!(s.confirm(), Some(false));
+    assert!(s.sent.lock().unwrap().is_empty(), "sent to somebody else");
+}
+
+/// A person this wallet already has or had a channel with is known, as it
+/// always was: an opening with them is accepted by itself, whatever the book.
+#[test]
+fn whoever_had_a_channel_here_is_not_asked_for_words() {
+    let (mut p, wallet, chain, dir, cid, capacity) =
+        open_channel([0x3b; 32], [0x3c; 32], "asks-again");
+    p.acceptor.set_known(Box::new(|_| false));
+    p.acceptor.set_session_owner(F_PEER, p.funder.own_owner());
+    let owner = p.acceptor.own_owner();
+    p.funder.set_session_owner(A_PEER, owner);
+    let ask = |p: &Pair| {
+        let hello = p.funder.open(A_PEER, capacity / 2, None, None).unwrap();
+        p.acceptor.deliver(F_PEER, &hello).frames
+    };
+    assert!(!ask(&p).is_empty(), "with a channel open");
+    // The channel in use goes on without a word.
+    let pay = p.funder.pay(cid, 1_000_000).unwrap();
+    p.queue.push_back((1, pay));
+    p.pump();
+    assert_eq!(p.acceptor.history(cid).len(), 1);
+    // Closed: still known.
+    let close = p.funder.close(cid).unwrap().expect("a close frame");
+    p.queue.push_back((1, close));
+    p.pump();
+    drive(&p.funder, &chain);
+    drive(&p.acceptor, &chain);
+    bury(&[&p.funder, &p.acceptor], &chain);
+    assert_eq!(p.acceptor.info(cid).unwrap().phase, Phase::Closed);
+    assert!(!ask(&p).is_empty(), "with a channel closed");
+    // After a restart, when only the archives have it. Someone else on that
+    // connection is not taken for them.
+    let hello = p.acceptor.open(F_PEER, capacity / 2, None, None).unwrap();
+    drop(p);
+    let reloaded = one_manager([0x3b; 32], wallet, chain, &dir.join("funder"));
+    reloaded.set_known(Box::new(|_| false));
+    assert!(reloaded.info(cid).is_none() && reloaded.archived().len() == 1);
+    session(&reloaded, A_PEER, &id_of(A_PEER));
+    reloaded.set_session_owner(A_PEER, Hash256([0x55; 32]));
+    assert!(reloaded.deliver(A_PEER, &hello).frames.is_empty());
+    reloaded.set_session_owner(A_PEER, owner);
+    assert!(
+        !reloaded.deliver(A_PEER, &hello).frames.is_empty(),
+        "with a channel of the archives"
+    );
+}
+
+/// Requests are bounded, one for each identity; one out of the bounds of a
+/// channel is not shown.
+#[test]
+fn requests_of_strangers_are_bounded() {
+    use q21_core::channel::manager::MAX_ASKS;
+    let s = strangers(0x3d, "asks-bounds");
+    let hello = s.p.funder.open(A_PEER, s.capacity, None, None).unwrap();
+    for n in 0..MAX_ASKS as u64 + 4 {
+        session(&s.p.acceptor, 100 + n, &id_of(100 + n));
+        // Two connections of one identity count once.
+        s.p.acceptor
+            .set_session_owner(100 + n, Hash256([(n / 2) as u8 + 1; 32]));
+        assert!(s.p.acceptor.deliver(100 + n, &hello).frames.is_empty());
+    }
+    assert_eq!(s.p.acceptor.asks().len(), MAX_ASKS / 2 + 2);
+    for n in 0..MAX_ASKS as u64 + 4 {
+        session(&s.p.acceptor, 200 + n, &id_of(200 + n));
+        s.p.acceptor
+            .set_session_owner(200 + n, Hash256([n as u8 + 100; 32]));
+        s.p.acceptor.deliver(200 + n, &hello);
+    }
+    assert_eq!(s.p.acceptor.asks().len(), MAX_ASKS);
+}
