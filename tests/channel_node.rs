@@ -1464,6 +1464,55 @@ fn an_unconfirmed_penalty_pays_the_top_fee_at_once_and_is_announced_again() {
     );
 }
 
+/// A channel makes its other side known, but for one where they put an old
+/// balance on the chain and were punished for it: from then on, and once it
+/// is in the archives, they compare the words like anybody else.
+#[test]
+#[cfg(feature = "audit")]
+fn whoever_was_punished_for_an_old_balance_is_not_known() {
+    use q21_core::channel::manager::ClosedHow;
+    let (acceptor_seed, h) = ([0x4e; 32], 1_000u64);
+    let (mut p, _wallet, _chain, dir, cid, capacity) =
+        open_channel([0x4d; 32], acceptor_seed, "asks-punished");
+    let owner = p.funder.own_owner();
+    p.acceptor.set_session_owner(F_PEER, owner);
+    for amt in [700_000u64, 700_000] {
+        let m = p.funder.pay(cid, amt).unwrap();
+        p.queue.push_back((1, m));
+        p.pump();
+    }
+    let state = p.funder.info(cid).unwrap().state_number;
+    let revoked = p.funder.signed_commitment(cid, state - 1).unwrap();
+    let hello = p.funder.open(A_PEER, capacity / 2, None, None).unwrap();
+    drop(p);
+    let start = || {
+        let (m, sent) = relaying_manager(acceptor_seed, &dir.join("acceptor"), Hash256([0x7b; 32]));
+        m.set_known(Box::new(|_| false));
+        session(&m, F_PEER, &id_of(F_PEER));
+        m.set_session_owner(F_PEER, owner);
+        (m, sent)
+    };
+    let known = |m: &ChannelManager| !m.deliver(F_PEER, &hello).frames.is_empty();
+    let (victim, sent) = start();
+    assert!(known(&victim), "with a channel open");
+    let no_depth = |_: &OutPoint| None;
+    victim.on_connected_block(std::slice::from_ref(&revoked), h, &no_depth);
+    assert_eq!(victim.info(cid).unwrap().phase, Phase::Penalised);
+    assert!(!known(&victim), "while they are punished");
+    let txs = sent.lock().unwrap().clone();
+    victim.on_connected_block(&txs, h + 1, &no_depth);
+    for k in 2..=u64::from(DEPTH) + 1 {
+        victim.on_connected_block(&[], h + k, &no_depth);
+    }
+    assert_eq!(victim.info(cid).unwrap().phase, Phase::Closed);
+    assert!(!known(&victim), "once it is over");
+    drop(victim);
+    let (victim, _) = start();
+    assert_eq!(victim.archived()[0].how, ClosedHow::Penalty);
+    assert!(victim.info(cid).is_none());
+    assert!(!known(&victim), "from the archives");
+}
+
 /// M5: the block holding the counterparty's latest commitment is disconnected
 /// and a revoked commitment confirms in its place. The watcher, which had
 /// started claiming from the first, reclassifies the spend and punishes the

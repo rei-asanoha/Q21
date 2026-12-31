@@ -2013,8 +2013,8 @@ impl ChannelManager {
     /// From now on, an opening is accepted by itself only from someone this
     /// wallet knows: `known` tells it of an identity address (its holder
     /// confirmed the words of that person), and the other side of a channel
-    /// this wallet has or had is known too, as reopenings always were. Any
-    /// other is kept aside for the holder: see [`ChannelManager::asks`].
+    /// this wallet has or had is known too, as reopenings always were, unless
+    /// it ended by a penalty against them. Any other is kept aside for the holder: see [`ChannelManager::asks`].
     ///
     /// Without it, every opening is accepted, as until 0.6.9: a node with
     /// nobody in front of it.
@@ -2036,8 +2036,28 @@ impl ChannelManager {
         }
         let hex = owner.to_hex();
         let g = self.inner.lock().unwrap();
-        g.channels.values().any(|c| c.peer_owner == Some(owner))
-            || g.archived.iter().any(|a| a.peer_owner == hex)
+        // A channel that ended by a penalty is one where they put an old
+        // balance on the chain: it makes nobody known.
+        g.channels
+            .values()
+            .any(|c| c.peer_owner == Some(owner) && !self.penalised(c))
+            || g.archived
+                .iter()
+                .any(|a| a.peer_owner == hex && a.how != ClosedHow::Penalty)
+    }
+
+    /// Whether the other side of `c` was punished for an old balance, or is
+    /// being. What is recorded once it is over is a penalty of ours alone: a
+    /// balance taken from us ends a channel as forced.
+    fn penalised(&self, c: &Chan) -> bool {
+        match c.machine.phase() {
+            Phase::Penalised => true,
+            Phase::Closed => std::fs::read_to_string(self.end_path(c.machine.channel_id()))
+                .is_ok_and(|end| {
+                    end.split_ascii_whitespace().nth(2) == Some(ClosedHow::Penalty.as_str())
+                }),
+            _ => false,
+        }
     }
 
     /// Keeps an opening aside until the holder has compared the words with
