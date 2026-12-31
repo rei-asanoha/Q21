@@ -601,6 +601,63 @@ mod relay {
         node.shutdown();
     }
 
+    /// From the notice before the height on — here from the start, `H` being
+    /// closer — the peers of a version that does not know the rule are
+    /// counted in `getinfo`, and named in the log once for each link.
+    #[test]
+    fn the_peers_that_predate_the_height_are_counted_and_named_once() {
+        let (c, _) = at_h_minus_2();
+        let node = Node::new(NET, c);
+        let addr = node.listen("127.0.0.1:0").expect("listen");
+        let _new = peer(&node, addr, FORFEIT_VERSION);
+        assert_eq!(node.peers_predating_forfeit(), 0);
+        assert_eq!(node.warn_peers_predating_forfeit(), 0);
+        let _old = peer(&node, addr, OLD);
+        assert_eq!(node.peers_predating_forfeit(), 1);
+        assert_eq!(node.warn_peers_predating_forfeit(), 1);
+        assert_eq!(node.warn_peers_predating_forfeit(), 0, "once per link");
+        // It follows the policies: that other warning is not for it.
+        assert_eq!(node.peers_predating_activation(), 0);
+        // Another right after waits for the next line.
+        let _older = peer(&node, addr, OLD - 1);
+        assert_eq!(node.warn_peers_predating_forfeit(), 0, "one line at a time");
+        let ctx = q21_core::rpc::RpcContext::read_only(std::sync::Arc::new(node.clone()), NET);
+        let raw = ctx.handle(r#"{"jsonrpc":"2.0","id":1,"method":"getinfo"}"#);
+        let told = q21_core::json::parse(&raw)
+            .ok()
+            .and_then(|i| i.get("result").cloned())
+            .and_then(|r| r.get("forfeit_rule").cloned())
+            .and_then(|r| r.get("peers_predating_activation").and_then(|n| n.as_u64()));
+        assert_eq!(told, Some(2));
+        node.shutdown();
+    }
+
+    /// The line says from which block, what an older node does, and what its
+    /// operator installs; a user agent is shown as in any other.
+    #[test]
+    fn the_warning_says_what_an_older_node_does() {
+        let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let evil = "q21:0.6\nwarning: forged".to_string();
+        let old = [
+            (addr, OLD, "q21:0.6.10+chanv3".to_string()),
+            (addr, OLD, evil),
+        ];
+        let line = q21_core::net::forfeit_warning(20_000, 18_560, &old);
+        for part in [
+            "warning: 2 peer(s)",
+            "at block 20000, 1440 blocks from now",
+            "stop following the chain at the first block that spends an output under it",
+            "0.6.11 or later",
+            "\"q21:0.6.10+chanv3\", protocol 6",
+            "not shown",
+        ] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        assert!(!line.contains('\n'), "{line}");
+        let line = q21_core::net::forfeit_warning(20_000, 20_000, &old);
+        assert!(line.contains("since block 20000"), "{line}");
+    }
+
     /// Announced, then replaced before the neighbors asked for it: they are
     /// still answered. Unanswered, each request held one of their slots for a
     /// minute, and a few outputs raised to the end in one breath stopped what
@@ -679,8 +736,9 @@ mod relay {
     }
 }
 
-/// What an operator asks before the height: from which block, and whether the
-/// next one is under it.
+/// What an operator asks before the height: from which block, how many
+/// remain, and whether the next one is under it. The peers that do not know
+/// the rule: `the_peers_that_predate_the_height_are_counted_and_named_once`.
 #[test]
 fn getinfo_says_from_which_height() {
     use q21_core::json::{parse, Json};
@@ -699,19 +757,28 @@ fn getinfo_says_from_which_height() {
             .cloned()
             .expect("forfeit_rule")
     };
-    let said = |height: Json, active: bool| {
+    let said = |height: Json, active: bool, left: Json| {
         Json::obj()
             .set("activation_height", height)
             .set("active", Json::Bool(active))
+            .set("blocks_remaining", left)
+            .set("peers_predating_activation", Json::u64(0))
             .build()
     };
     let (c2, _) = at_h_minus_2();
     assert_eq!(c2.height(), closed);
-    assert_eq!(ask(c2, NET), said(Json::u64(H), false));
+    assert_eq!(ask(c2, NET), said(Json::u64(H), false, Json::u64(2)));
     connect(&mut c, &next).unwrap();
-    assert_eq!(ask(c, NET), said(Json::u64(H), true), "the next block is H");
+    assert_eq!(
+        ask(c, NET),
+        said(Json::u64(H), true, Json::u64(0)),
+        "the next block is H"
+    );
     let testnet = Chain::new(Network::Testnet, genesis_block(Network::Testnet));
-    assert_eq!(ask(testnet, Network::Testnet), said(Json::Null, false));
+    assert_eq!(
+        ask(testnet, Network::Testnet),
+        said(Json::Null, false, Json::Null)
+    );
 }
 
 /// The option by which a lab gives a real process its height: an audit build

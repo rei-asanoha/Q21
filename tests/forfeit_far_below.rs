@@ -146,6 +146,10 @@ impl Peer {
 
 /// An honest peer of protocol 7, far ahead, that completed the handshake.
 fn peer(node: &Node, addr: SocketAddr, nonce: u64) -> Peer {
+    peer_of(node, addr, nonce, FORFEIT_VERSION)
+}
+
+fn peer_of(node: &Node, addr: SocketAddr, nonce: u64, version: u32) -> Peer {
     let before = node.peer_count_established();
     let link = TcpStream::connect(addr).expect("connect");
     let _ = link.set_read_timeout(Some(Duration::from_millis(200)));
@@ -154,7 +158,7 @@ fn peer(node: &Node, addr: SocketAddr, nonce: u64) -> Peer {
         unread: Vec::new(),
     };
     let hello = Message::Version {
-        version: FORFEIT_VERSION,
+        version,
         timestamp: 0,
         nonce,
         user_agent: "q21:test".into(),
@@ -234,6 +238,14 @@ fn a_new_node_keeps_the_honest_peers_that_relay_penalties_far_above_it() {
 
     let new = Node::new(NET, chain(&blocks[..TIP as usize]));
     let addr = new.listen("127.0.0.1:0").expect("listen");
+
+    // A peer that does not know the rule: counted for whoever asks, not
+    // named in the log so long before.
+    let old = peer_of(&new, addr, 9, FORFEIT_VERSION - 1);
+    assert_eq!(new.peers_predating_forfeit(), 1);
+    assert_eq!(new.warn_peers_predating_forfeit(), 0);
+    drop(old);
+    wait("the old peer gone", || new.peer_count() == 0);
 
     // Three honest peers, ten penalties each: twice what cuts a link.
     let mut honest: Vec<Peer> = (1..=3).map(|n| peer(&new, addr, n)).collect();

@@ -1418,16 +1418,44 @@ fn shown_agent(agent: &str) -> String {
 }
 
 /// The warning about `peers` (address, protocol version, user agent), which
-/// predate an activation at height `h`, our tip being at `tip`. One line:
-/// each user agent is what the peer chose to send, so it is escaped — a
+/// predate the policy activation at height `h`, our tip being at `tip`. One
+/// line: each user agent is what the peer chose to send, so it is escaped — a
 /// newline or a terminal escape in it reaches the log as text, never as a
 /// line of its own or a command to the terminal.
 pub fn activation_warning(h: u64, tip: u64, peers: &[(SocketAddr, u32, String)]) -> String {
-    let when = if tip < h {
+    format!(
+        "warning: {} peer(s) predate the activation of policy outputs {}, and stop \
+         at the first block carrying one; their operators must upgrade them to 0.4.11 or \
+         later: {}",
+        peers.len(),
+        when_activated(h, tip),
+        named_peers(peers)
+    )
+}
+
+/// The same about peers that predate the height of `Forfeit`
+/// ([`crate::forfeit`]).
+pub fn forfeit_warning(h: u64, tip: u64, peers: &[(SocketAddr, u32, String)]) -> String {
+    format!(
+        "warning: {} peer(s) do not know the penalty rule that holds {}, and stop \
+         following the chain at the first block that spends an output under it; their \
+         operators must upgrade them to 0.6.11 or later: {}",
+        peers.len(),
+        when_activated(h, tip),
+        named_peers(peers)
+    )
+}
+
+fn when_activated(h: u64, tip: u64) -> String {
+    if tip < h {
         format!("at block {h}, {} blocks from now", h - tip)
     } else {
         format!("since block {h}")
-    };
+    }
+}
+
+/// The first [`ACTIVATION_WARNING_NAMES`] of `peers`, and how many more.
+fn named_peers(peers: &[(SocketAddr, u32, String)]) -> String {
     let mut named: Vec<String> = peers
         .iter()
         .take(ACTIVATION_WARNING_NAMES)
@@ -1441,13 +1469,7 @@ pub fn activation_warning(h: u64, tip: u64, peers: &[(SocketAddr, u32, String)])
             peers.len() - ACTIVATION_WARNING_NAMES
         ));
     }
-    format!(
-        "warning: {} peer(s) predate the activation of policy outputs {when}, and stop \
-         at the first block carrying one; their operators must upgrade them to 0.4.11 or \
-         later: {}",
-        peers.len(),
-        named.join(", ")
-    )
+    named.join(", ")
 }
 
 /// Does a peer that announced protocol `version` follow the policy
@@ -3416,12 +3438,21 @@ pub struct Node {
     /// accept channel messages; without it, channel frames are never sent and a
     /// received one is ignored.
     channel_sink: Arc<std::sync::RwLock<Option<Arc<dyn ChannelSink>>>>,
-    /// The links already warned about as predating the policy activation:
-    /// see [`Node::warn_peers_predating_activation`].
-    activation_warned: Arc<Mutex<HashSet<u64>>>,
-    /// When the last of those warnings was logged: see
-    /// [`ACTIVATION_WARNING_INTERVAL`].
-    activation_warned_at: Arc<Mutex<Option<Instant>>>,
+    /// The peers warned about as predating the policy activation: see
+    /// [`Node::warn_peers_predating_activation`].
+    activation_warned: Arc<Mutex<Warned>>,
+    /// The same for the height of `Forfeit`: see
+    /// [`Node::warn_peers_predating_forfeit`].
+    forfeit_warned: Arc<Mutex<Warned>>,
+}
+
+/// What was logged about the peers that predate the height of one rule.
+#[derive(Default)]
+struct Warned {
+    /// The links already named.
+    links: HashSet<u64>,
+    /// When the last line was logged: see [`ACTIVATION_WARNING_INTERVAL`].
+    at: Option<Instant>,
 }
 
 #[derive(Default, Debug)]
@@ -3577,8 +3608,8 @@ impl Node {
             configured: Arc::new(std::sync::RwLock::new(HashSet::new())),
             entry_points: Arc::new(std::sync::RwLock::new(HashSet::new())),
             channel_sink: Arc::new(std::sync::RwLock::new(None)),
-            activation_warned: Arc::new(Mutex::new(HashSet::new())),
-            activation_warned_at: Arc::new(Mutex::new(None)),
+            activation_warned: Arc::default(),
+            forfeit_warned: Arc::default(),
         }
     }
 
@@ -5257,6 +5288,7 @@ impl Node {
             self.disconnect(id);
         }
         self.warn_peers_predating_activation();
+        self.warn_peers_predating_forfeit();
         // The channel component's timed work: a handshake to retry, one that
         // waited too long to forget.
         if let Some(sink) = self.channel_sink() {
@@ -5276,6 +5308,16 @@ impl Node {
             .count()
     }
 
+    /// The established peers that do not follow the height of `Forfeit` on
+    /// this network ([`reads_forfeits`]): zero where it has no transition.
+    pub fn peers_predating_forfeit(&self) -> usize {
+        let g = self.shared.lock().unwrap();
+        g.peers
+            .values()
+            .filter(|p| p.handshaked && !reads_forfeits(g.network, p.version))
+            .count()
+    }
+
     /// Logs a warning, once per link, for each established peer that predates
     /// the policy activation, from [`crate::consensus::POLICY_ACTIVATION_NOTICE`]
     /// blocks before the activation height on: one line for all the peers
@@ -5285,29 +5327,61 @@ impl Node {
     /// ours should know that this link will not last. Called at every
     /// maintenance round; returns how many peers were warned about now.
     pub fn warn_peers_predating_activation(&self) -> usize {
+        let count = self.warn_older_peers(
+            &self.activation_warned,
+            follows_activation,
+            crate::policy::activation_height,
+            activation_warning,
+        );
+        self.stats
+            .peers_predating_activation_warned
+            .fetch_add(count as u64, Ordering::Relaxed);
+        count
+    }
+
+    /// The same for the peers that predate the height of `Forfeit`
+    /// ([`forfeit_warning`]): such a node leaves the chain at the first block
+    /// that spends an output under the rule.
+    pub fn warn_peers_predating_forfeit(&self) -> usize {
+        self.warn_older_peers(
+            &self.forfeit_warned,
+            reads_forfeits,
+            crate::forfeit::activation_height,
+            forfeit_warning,
+        )
+    }
+
+    /// One line about the peers that do not follow a rule, by their protocol
+    /// version, from the notice before its height on.
+    fn warn_older_peers(
+        &self,
+        warned: &Mutex<Warned>,
+        follows: fn(Network, u32) -> bool,
+        activation_height: fn(Network) -> u64,
+        line: fn(u64, u64, &[(SocketAddr, u32, String)]) -> String,
+    ) -> usize {
         let (network, tip, peers, older) = {
             let g = self.shared.lock().unwrap();
             let older: Vec<(u64, SocketAddr, u32, String)> = g
                 .peers
                 .iter()
-                .filter(|(_, p)| p.handshaked && !follows_activation(g.network, p.version))
+                .filter(|(_, p)| p.handshaked && !follows(g.network, p.version))
                 .map(|(id, p)| (*id, p.addr, p.version, p.user_agent.clone()))
                 .collect();
             let peers: HashSet<u64> = g.peers.keys().copied().collect();
             (g.network, g.chain.height(), peers, older)
         };
-        let mut warned = self.activation_warned.lock().unwrap();
-        warned.retain(|id| peers.contains(id));
-        if !crate::policy::has_transition(network) {
-            return 0;
-        }
-        let h = crate::policy::activation_height(network);
+        let mut warned = warned.lock().unwrap();
+        warned.links.retain(|id| peers.contains(id));
+        // Where the rule has no height, or none before which it is closed,
+        // every peer follows it: nobody is left to name.
+        let h = activation_height(network);
         if tip.saturating_add(crate::consensus::POLICY_ACTIVATION_NOTICE) < h {
             return 0;
         }
         let fresh: Vec<(u64, SocketAddr, u32, String)> = older
             .into_iter()
-            .filter(|(id, ..)| !warned.contains(id))
+            .filter(|(id, ..)| !warned.links.contains(id))
             .collect();
         if fresh.is_empty() {
             return 0;
@@ -5316,24 +5390,22 @@ impl Node {
         // reconnects over and over, under a new link each time, must not
         // flood the log. The peers of a round held back stay unmarked, and
         // come in the next line.
-        let mut at = self.activation_warned_at.lock().unwrap();
-        if at.is_some_and(|t| t.elapsed() < ACTIVATION_WARNING_INTERVAL) {
+        if warned
+            .at
+            .is_some_and(|t| t.elapsed() < ACTIVATION_WARNING_INTERVAL)
+        {
             return 0;
         }
-        *at = Some(Instant::now());
+        warned.at = Some(Instant::now());
         let named: Vec<(SocketAddr, u32, String)> = fresh
             .into_iter()
             .map(|(id, addr, version, agent)| {
-                warned.insert(id);
+                warned.links.insert(id);
                 (addr, version, agent)
             })
             .collect();
-        eprintln!("{}", activation_warning(h, tip, &named));
-        let count = named.len();
-        self.stats
-            .peers_predating_activation_warned
-            .fetch_add(count as u64, Ordering::Relaxed);
-        count
+        eprintln!("{}", line(h, tip, &named));
+        named.len()
     }
 
     pub fn mempool_len(&self) -> usize {

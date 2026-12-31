@@ -4754,25 +4754,26 @@ impl RpcContext {
                     )
                     .build()
             })
-            // The penalty of a channel that needs no signature: the same two
-            // answers, for the same reason. `null` where no height is set.
-            .set(
-                "forfeit_rule",
+            // The penalty of a channel that needs no signature: the same
+            // answers, for the same reason, how many blocks remain, and how
+            // many of the peers connected now do not know it. `null` where no
+            // height is set.
+            .set("forfeit_rule", {
+                let from = crate::forfeit::may_appear_on(self.network)
+                    .then(|| crate::forfeit::activation_height(self.network));
+                let active = crate::forfeit::is_active(self.network, height + 1);
+                let left = from.map(|h| if active { 0 } else { h - height });
+                let opt = |v: Option<u64>| v.map(Json::u64).unwrap_or(Json::Null);
                 Json::obj()
+                    .set("activation_height", opt(from))
+                    .set("active", Json::Bool(active))
+                    .set("blocks_remaining", opt(left))
                     .set(
-                        "activation_height",
-                        if crate::forfeit::may_appear_on(self.network) {
-                            Json::u64(crate::forfeit::activation_height(self.network))
-                        } else {
-                            Json::Null
-                        },
+                        "peers_predating_activation",
+                        Json::u64(self.node.peers_predating_forfeit() as u64),
                     )
-                    .set(
-                        "active",
-                        Json::Bool(crate::forfeit::is_active(self.network, height + 1)),
-                    )
-                    .build(),
-            )
+                    .build()
+            })
             .set(
                 "clock_behind_seconds",
                 crate::net::clock_behind()
