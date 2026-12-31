@@ -12141,7 +12141,7 @@ function paintVerifications(list, asks){
   const same = new Set(panel.dataset.owners ? panel.dataset.owners.split(" ") : []);
   const owners = shown.map(v => String(v.connection) + ":" + String(v.owner));
   panel.dataset.owners = owners.join(" ");
-  const id = a => String(a.id), whose = a => String(a.owner);
+  const id = a => String(a.id), whose = a => String(a.owner), told = askFresh;
   askFresh = new Set(asked.filter(a => askFresh.has(id(a)) || (askShown.has(whose(a)) && askShown.get(whose(a)) !== id(a))).map(id));
   askShown = new Map(asked.map(a => [whose(a), id(a)]));
   panel.hidden = !seen.length && !askNote;
@@ -12152,6 +12152,10 @@ function paintVerifications(list, asks){
     const was = kept.find(k => k[0] === x.id && k[1] === x.dataset.verifyAck);
     if (was && owners.some(o => o.startsWith(conn + ":") && same.has(o))){ x.value = was[2]; x.checked = was[3]; }
   }
+  // Whoever had read down to the buttons is brought back to the new amount.
+  const news = asked.find(a => askFresh.has(id(a)) && !told.has(id(a)));
+  const card = news ? panel.querySelector(`[data-ask="${esc(askId(news))}"]`) : null;
+  if (card) panel.scrollTop = card.offsetTop;
 }
 
 // Every three seconds while the page is in view. A node that cannot verify
@@ -14813,7 +14817,7 @@ mod tests {
         assert!(s.contains("words.filter(v => !away(v) && "));
         assert!(s.contains(r#"data-verify-hide="${esc(verifyId(v))}""#));
         assert!(
-            s.contains(r#"data-verify-yes="${esc(conn)}" data-verify-id="${esc(verifyId(v))}""#)
+            s.contains(r#"data-verify-yes="${esc(conn)}" data-verify-ask="${esc(ask ? String(ask.id) : "")}" data-verify-id="${esc(verifyId(v))}""#)
         );
         assert!(s.contains("verifyHidden.add(String(yes.dataset.verifyId));"));
         // Never the bare connection number, which outlives a verification.
@@ -18236,6 +18240,8 @@ async function add(attr, value){
     });
   }});
   box.querySelectorAll = () => fields;
+  box.querySelector = q => { const at = markup.indexOf(q.slice(1, -1)); return at < 0 ? null : {offsetTop: at + 1}; };
+  const top = i => markup.indexOf('data-ask="ask:' + i + '"') + 1;
   document.getElementById = i => String(i).startsWith("verify-label-") ? fields.find(x => x.id === i) || null : el(i);
   document.querySelector = q => {
     const ack = q.match(/data-verify-ack="(\d+)"/), out = q.match(/data-verify-out="(\d+)"/);
@@ -18365,12 +18371,15 @@ async function add(attr, value){
   fields.find(x => x.id === "verify-label-7").value = "Sophie";
   const bigger = Object.assign({}, stranger, {id: 6, sendable: 7900000000});
   answers.contactconfirm = p => { asks = [bigger]; if (p.ask !== 6) throw new Error(refusal); asks = []; list = []; return {label: "Sophie", opening: "answered"}; };
+  box.scrollTop = 9999;
   await tap("verify-yes");
   await breathe();
+  check(box.scrollTop === top(6), "the new amount is out of sight: " + box.scrollTop);
   check(read().includes("This request has just come in: look at the amount before you confirm. | They would set aside 79.00 Q21") && !read().includes("is opening"), "the new amount is not shown: " + read());
   check(document.getElementById("verify-label-7").value === "Sophie" && fields.some(x => x.checked), "what was typed is lost");
-  list = [Object.assign({}, words, {initiator: true})];
+  list = [Object.assign({}, words, {initiator: true})]; box.scrollTop = 9999;
   await again();
+  check(box.scrollTop === 9999, "pulled up again while the words are read");
   check(!read().includes("You did not start") && read().includes("has just come in"), "said once only: " + read());
   await tap("verify-yes");
   check(sent("contactconfirm").length === 1 && JSON.parse(sent("contactconfirm")[0][1]).ask === 6 && read().includes("is opening"), "the second answer: " + JSON.stringify(sent("contactconfirm")) + read());
