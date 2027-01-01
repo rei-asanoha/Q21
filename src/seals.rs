@@ -50,6 +50,7 @@ use crate::utxo::{UtxoEntry, UtxoSet};
 pub mod desk;
 pub mod log;
 pub mod page;
+pub mod penalty;
 pub mod relay;
 pub mod round;
 pub mod table;
@@ -660,11 +661,18 @@ pub(crate) mod tests {
 
     /// An entry at these numbers, 0 for none.
     fn entry(funder: u32, acceptor: u32) -> Box<Entry> {
-        let mut e = Entry::read_condition(&condition(), Amount::from_units(VALUE)).unwrap();
-        for (side, k) in [(Side::Funder, funder), (Side::Acceptor, acceptor)] {
+        Box::new(entry_of(&condition(), VALUE, [funder, acceptor]))
+    }
+
+    /// The entry of a channel of this condition, whose sides gave up the
+    /// states `latest`, each with the secret [`x`].
+    pub(super) fn entry_of(condition: &[u8; CONDITION_LEN], value: u64, latest: [u32; 2]) -> Entry {
+        let mut e = Entry::read_condition(condition, Amount::from_units(value)).unwrap();
+        for side in Side::BOTH {
+            let k = latest[side.at()];
             e.latest[side.at()] = (k > 0).then(|| (k, x(side, k)));
         }
-        Box::new(e)
+        e
     }
 
     fn cost(lookups: u32, locks: u32, steps: u64) -> Cost {
