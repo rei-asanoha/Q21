@@ -5551,6 +5551,12 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     let effective_threads = state.chain.mining_threads();
     let last_tip = state.last_tip;
     let node = std::sync::Arc::new(Node::new(network, state.chain));
+    // The seals of the sealed channels of the network, kept and passed on by
+    // every node, whether its own wallet has such a channel or not. Nothing
+    // depends on them: a node that cannot start their threads runs without.
+    if let Err(e) = node.keep_seals(Some(datadir)) {
+        eprintln!("warning: this node keeps no seals: {e}");
+    }
     let wallet = std::sync::Arc::new(std::sync::Mutex::new(state.wallet));
     let archive = state.archive.clone();
     // The journal is plugged in before a single block can come in: every
@@ -7552,6 +7558,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     if !wallet_less {
         node.with_mempool(|m| m.write_all_local());
     }
+    node.close_seals(std::time::Duration::from_secs(2));
     // The tip the pool above was saved against: kept at the next start.
     write_active_tip(datadir, &node.with_chain(|c| c.tip_id()));
     if !wallet_less {

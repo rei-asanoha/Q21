@@ -62,7 +62,11 @@ use crate::tx::Transaction;
 /// [`crate::channel::messages::WIRE_VERSION`]). 0.4.11 ships both: protocol
 /// 5 and channels 3. A peer counts as a channel peer only if it announces
 /// both where the network has a transition ([`crate::net::channel_capable`]).
-pub const PROTOCOL_VERSION: u32 = 7;
+/// 8: keeps the seals of sealed channels and passes them on
+/// ([`crate::seals`]): three messages, `seal`, `getseals` and `seals`, sent
+/// only to peers that announced version 8. A version-7 peer stays welcome, and
+/// simply has no seals.
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// First version that understands `onionaddr`.
 pub const ONION_ADDR_VERSION: u32 = 4;
@@ -83,6 +87,11 @@ pub const NAME_ACTIVATION_VERSION: u32 = 6;
 /// offered one, where the rule has a height.
 pub const FORFEIT_VERSION: u32 = 7;
 
+/// First version that keeps the seals of channels and passes them on
+/// ([`crate::seals`]). An older node takes each of the three messages for a
+/// malformed frame: it is never sent one.
+pub const SEALS_VERSION: u32 = 8;
+
 // A version-5 node keeps the 0.4.10 nodes (version 4) as peers until the
 // activation, and the versions only grow.
 const _: () = {
@@ -98,6 +107,7 @@ const _: () = {
         crate::consensus::FORFEIT_ACTIVATION_TESTNET == u64::MAX
             || PROTOCOL_VERSION >= FORFEIT_VERSION
     );
+    assert!(FORFEIT_VERSION < SEALS_VERSION && SEALS_VERSION <= PROTOCOL_VERSION);
 };
 
 /// Length of a Tor v3 onion name, without `.onion`: 56 base32 characters.
@@ -357,6 +367,13 @@ pub enum Message {
     /// Asks for the [`Message::Reach`] of an identity address, if the peer
     /// holds one (protocol 6).
     GetReach(Hash256),
+    /// A state given up in a sealed channel (protocol 8). See
+    /// [`crate::seals`].
+    Seal(crate::seals::Seal),
+    /// Asks a peer for entries of its table of seals (protocol 8).
+    GetSeals(crate::seals::page::Question),
+    /// A page of that table (protocol 8).
+    Seals(crate::seals::page::Page),
 }
 
 /// Capability token a node appends to its user agent to advertise that it
@@ -450,6 +467,9 @@ impl Message {
             Message::Channel(_) => "channel",
             Message::Reach(_) => "reach",
             Message::GetReach(_) => "getreach",
+            Message::Seal(_) => "seal",
+            Message::GetSeals(_) => "getseals",
+            Message::Seals(_) => "seals",
         }
     }
 
@@ -581,6 +601,15 @@ impl Message {
             }
             Message::GetReach(owner) => {
                 w.bytes(owner.as_bytes());
+            }
+            Message::Seal(seal) => {
+                w.bytes(&seal.encode());
+            }
+            Message::GetSeals(question) => {
+                w.bytes(&question.encode());
+            }
+            Message::Seals(page) => {
+                w.bytes(&page.encode());
             }
         }
         w.finish()
@@ -927,6 +956,11 @@ impl Message {
                 r.expect_end()?;
                 Message::GetReach(owner)
             }
+            "seal" => Message::Seal(
+                crate::seals::Seal::decode(data).map_err(|_| WireError::InvalidContent("seal"))?,
+            ),
+            "getseals" => Message::GetSeals(crate::seals::page::Question::decode(data)?),
+            "seals" => Message::Seals(crate::seals::page::Page::decode(data)?),
             other => return Err(WireError::UnknownCommand(other.to_string())),
         };
         Ok(m)
@@ -1033,10 +1067,40 @@ mod tests {
     /// before the name activation height.
     #[test]
     fn this_version_reads_names_and_accepts_older_peers() {
-        assert_eq!(PROTOCOL_VERSION, FORFEIT_VERSION);
+        assert_eq!(PROTOCOL_VERSION, SEALS_VERSION);
+        assert_eq!(FORFEIT_VERSION, 7);
         assert_eq!(NAME_ACTIVATION_VERSION, 6);
         assert_eq!(POLICY_ACTIVATION_VERSION, 5);
         assert_eq!(MIN_PROTOCOL_VERSION, 3);
+    }
+
+    /// The three messages of the seals travel intact, and what does not
+    /// follow their format is a malformed frame.
+    #[test]
+    fn seal_messages_round_trip_and_refuse_bad_shapes() {
+        use crate::seals::page::{Page, Question};
+        use crate::seals::{Seal, Side, CONDITION_LEN};
+        let o = crate::tx::OutPoint {
+            txid: Hash256([9; 32]),
+            index: 1,
+        };
+        for condition in [None, Some([7; CONDITION_LEN])] {
+            let seal = Seal::new(o, Side::Acceptor, 5, [3; 32], condition).unwrap();
+            round_trip(Message::Seal(seal));
+        }
+        round_trip(Message::GetSeals(Question {
+            after: Some(o),
+            most: 500,
+        }));
+        round_trip(Message::Seals(Page {
+            after: None,
+            more: false,
+            entries: Vec::new(),
+        }));
+        for (command, payload) in [("seal", 74), ("getseals", 2), ("seals", 40)] {
+            let read = Message::decode_payload(command, &vec![0; payload]);
+            assert!(read.is_err(), "{command}");
+        }
     }
 
     /// The reach announcement of a name owner and its request travel

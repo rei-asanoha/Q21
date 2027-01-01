@@ -545,7 +545,7 @@ fn admit(seal: &Seal, above: u64, chain: &impl Outputs, cost: &mut Cost) -> Resu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::seal::Chain;
     use crate::tx::TxOut;
@@ -640,6 +640,12 @@ mod tests {
 
     fn funded() -> One {
         holding(&policy(), VALUE)
+    }
+
+    /// A channel, its entry, and a chain that holds its funding, for the
+    /// tests of other modules.
+    pub(crate) fn a_channel() -> (OutPoint, Box<Entry>, impl Outputs) {
+        (FUNDING, entry(3, 0), funded())
     }
 
     fn short(side: Side, k: u32) -> Seal {

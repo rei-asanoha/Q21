@@ -388,6 +388,41 @@ goes back to an older version keeps the file untouched, sees in the log that
 the channel is not loaded, and finds it again with the newer one; meanwhile
 nobody watches that channel.
 
+### Seals, kept by every node
+
+In a sealed channel, the latest secret a side has given up is enough, for
+anybody, to answer an old balance. A **seal** is that secret, told to the
+network: 73 bytes, or 286 the first time, with the condition of the channel.
+Every node from protocol 8 on keeps the seals of the channels it hears of,
+checks them against its own chain, and passes them on. In this version nothing
+is done with them yet, and no wallet sends one: what a node keeps is there for
+the next one.
+
+What it takes: at most 200,000 channels, 80 MB of memory; `seals.log` in the
+data folder, 50 MB at that size; and a quarter of one processor at the worst,
+however many peers flood the node ([`src/seals.rs`](src/seals.rs)). A full
+disk, a file that cannot be read, a crash in the middle of a write: the node
+goes on, and what is missing comes again from its peers. A file that is not
+one of seals is set aside as `seals.log.unread-1`.
+
+A node that starts asks three of the peers it has called for all they have,
+then again once a day. One that starts from a snapshot, or that is pruned,
+does the same: all it needs is the set of unspent outputs.
+
+A node of an earlier release is never sent a seal, and misses nothing else:
+going back to one is safe, and it leaves the file where it is.
+
+Who wants to look at it asks for `sealinfo`:
+
+```
+curl -s -H "Authorization: Bearer $(cat rpc.token)" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"sealinfo"}' http://127.0.0.1:21122/rpc
+```
+
+It answers how many channels are kept, the size of the file and when it was
+last written, what waits, and what was heard, dropped, checked and passed on
+since the start.
+
 ## The testnet entry points, today
 
 ```

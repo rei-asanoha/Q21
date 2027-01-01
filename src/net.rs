@@ -1581,6 +1581,12 @@ pub fn reads_forfeits(network: Network, version: u32) -> bool {
     !crate::forfeit::has_transition(network) || version >= crate::wire::FORFEIT_VERSION
 }
 
+/// Does a peer that announced protocol `version` keep seals and pass them on
+/// ([`crate::seals`])? An older one drops the link of whoever sends it one.
+pub fn reads_seals(version: u32) -> bool {
+    version >= crate::wire::SEALS_VERSION
+}
+
 /// Is `next`, the height of our next block, below the height `activation` of
 /// a rule and no more than [`crate::consensus::POLICY_ACTIVATION_NOTICE`]
 /// blocks from it? `u64::MAX` is no height at all.
@@ -1698,6 +1704,14 @@ fn for_peer(g: &Shared, peer: u64, m: &Message) -> ForPeer {
         },
         |p| Reads::of(g.network, p.version),
     );
+    // Three commands more of which an older node knows nothing.
+    if matches!(
+        m,
+        Message::Seal(_) | Message::GetSeals(_) | Message::Seals(_)
+    ) && !g.peers.get(&peer).is_some_and(|p| reads_seals(p.version))
+    {
+        return ForPeer::Withheld;
+    }
     if reads.everything() {
         return ForPeer::Unchanged;
     }
@@ -3457,6 +3471,8 @@ pub struct Node {
     /// The same for the height of `Forfeit`: see
     /// [`Node::warn_peers_predating_forfeit`].
     forfeit_warned: Arc<Mutex<Warned>>,
+    /// The seals of the sealed channels: see [`Node::keep_seals`].
+    seals: Arc<seals::Service>,
 }
 
 /// What was logged about the peers that predate the height of one rule.
@@ -3623,6 +3639,7 @@ impl Node {
             channel_sink: Arc::new(std::sync::RwLock::new(None)),
             activation_warned: Arc::default(),
             forfeit_warned: Arc::default(),
+            seals: Arc::default(),
         }
     }
 
@@ -5725,6 +5742,7 @@ impl Node {
         };
         // Its report, written now that the lock is let go.
         write_drop_reports(&self.stats);
+        self.seal_peer_left(id);
         if let Some((p, channel)) = removed {
             p.writer.close();
             if channel {
@@ -6162,6 +6180,10 @@ impl Node {
         let mut channel_peer_ready: Option<ChannelLink> = None;
         // A reach announcement to check off the lock.
         let mut reach_in: Option<Box<crate::wire::Reach>> = None;
+        // A message about seals, and a new peer that reads them: both for
+        // once the lock is released.
+        let mut seals_in: Option<Message> = None;
+        let mut seal_peer = false;
         // An older link to the same node that a configured onion link
         // replaces: closed once the lock is released.
         let mut replaced_peer: Option<u64> = None;
@@ -6365,6 +6387,7 @@ impl Node {
                             // (connection to oneself) is not bypassed.
                             Some(p) if p.version_received => {
                                 p.handshaked = true;
+                                seal_peer = reads_seals(p.version);
                                 // A node answered at an onion name we dialed:
                                 // the name is proven (red-team campaign 8,
                                 // third round: a SOCKS connection alone
@@ -7781,6 +7804,20 @@ impl Node {
                     }
                 }
 
+                // --- Seals of channels (protocol 8). Put on a desk of their
+                // own, off this lock: see `seals`. From a peer that did not
+                // announce it, they are what any unknown command is.
+                Message::Seal(_) | Message::GetSeals(_) | Message::Seals(_) => {
+                    if let Some(p) = g.peers.get_mut(&id).filter(|p| p.handshaked) {
+                        if reads_seals(p.version) {
+                            seals_in = Some(msg);
+                        } else {
+                            p.ban_score = p.ban_score.saturating_add(MISCONDUCT_MALFORMED);
+                            drop_peer = true;
+                        }
+                    }
+                }
+
                 // --- Fast sync: serving a snapshot.
                 //
                 // Like any expensive message, these replies require the
@@ -7968,6 +8005,20 @@ impl Node {
                     }
                 }
                 ReachVerdict::Kept | ReachVerdict::Ignored | ReachVerdict::Deferred => {}
+            }
+        }
+
+        if seal_peer {
+            self.seal_peer_joined(id);
+        }
+        if let Some(m) = seals_in {
+            match self.seal_message(id, m) {
+                Ok(answer) => outgoing.extend(answer.map(|message| Outgoing { peer: id, message })),
+                Err(points) => {
+                    if !self.penalize(id, points, "seals nobody asked for") {
+                        drop_peer = true;
+                    }
+                }
             }
         }
 
@@ -8879,6 +8930,9 @@ fn must_deliver(m: &Message) -> bool {
             | Message::VerAck
     )
 }
+
+mod seals;
+pub use seals::{SealInfo, MISCONDUCT_FALSE_SEAL, MISCONDUCT_UNASKED_SEALS};
 
 #[cfg(test)]
 mod tests {
@@ -11769,7 +11823,8 @@ mod tests_hardening {
             assert_eq!(excused, asked);
         }
         assert!(reads_forfeits(Network::Testnet, PROTOCOL_VERSION));
-        assert!(!reads_forfeits(Network::Testnet, PROTOCOL_VERSION - 1));
+        let before = crate::wire::FORFEIT_VERSION - 1;
+        assert!(!reads_forfeits(Network::Testnet, before));
         for net in [Network::Mainnet, Network::Regtest] {
             for asked in [false, true] {
                 assert!(!forfeit_too_soon(net, 8_000, asked, &unread), "{net:?}");

@@ -2407,6 +2407,7 @@ impl RpcContext {
             method,
             "getinfo"
                 | "channelstatus"
+                | "sealinfo"
                 | "getutxocommitment"
                 | "getpow"
                 | "getsupply"
@@ -2422,6 +2423,10 @@ impl RpcContext {
             (
                 "channelstatus",
                 "Activation of policy outputs and channels: height, whether reached, blocks and seconds to go",
+            ),
+            (
+                "sealinfo",
+                "Seals of sealed channels this node keeps and passes on: how many, their file, and what was done with them since the start",
             ),
             ("getblock", "Full block, by height or by id"),
             ("getblockheader", "Header only"),
@@ -4388,6 +4393,7 @@ impl RpcContext {
         match method {
             "getinfo" => Ok(self.getinfo()),
             "channelstatus" => Ok(self.channelstatus()),
+            "sealinfo" => Ok(self.sealinfo()),
             "getutxocommitment" => Ok(self.getutxocommitment()),
             "getblock" => {
                 let r = self.getblock(params, true);
@@ -4528,6 +4534,36 @@ impl RpcContext {
             .set("active", Json::Bool(st.active))
             .set("blocks_remaining", opt(st.blocks_remaining))
             .set("eta_seconds", opt(st.eta_seconds()))
+            .build()
+    }
+
+    /// What this node keeps of the sealed channels of the network, for
+    /// scripts ([`crate::seals`]). All zeros where it keeps none.
+    fn sealinfo(&self) -> Json {
+        let info = self.node.seal_info();
+        let state = info.map(|i| i.state);
+        let of = |f: fn(&crate::seals::desk::State) -> u64| Json::u64(state.as_ref().map_or(0, f));
+        let last = info.and_then(|i| i.last_write);
+        Json::obj()
+            .set("keeps_seals", Json::Bool(info.is_some()))
+            .set("channels", of(|s| s.channels as u64))
+            .set("limit", of(|s| s.limit as u64))
+            .set("file_bytes", Json::u64(info.map_or(0, |i| i.file_bytes)))
+            .set("last_write", last.map(Json::u64).unwrap_or(Json::Null))
+            .set("queued", of(|s| s.queued as u64))
+            .set("waiting_for_a_block", of(|s| s.waiting as u64))
+            .set("tables_read", of(|s| s.tables_read as u64))
+            .set("tables_being_read", of(|s| s.tables_going as u64))
+            .set("heard", of(|s| s.counts.heard))
+            .set("dropped", of(|s| s.counts.dropped))
+            .set("checked", of(|s| s.counts.checked))
+            .set("accepted", of(|s| s.counts.accepted))
+            .set("false", of(|s| s.counts.false_ones))
+            .set("hashes", of(|s| s.counts.steps))
+            .set("sent", of(|s| s.counts.sent))
+            .set("pages_told", of(|s| s.counts.pages_told))
+            .set("pages_read", of(|s| s.counts.pages_read))
+            .set("repaired", of(|s| s.counts.repaired))
             .build()
     }
 
@@ -11511,6 +11547,49 @@ mod tests {
         assert_eq!(r.get("active"), Some(&Json::Bool(true)));
         assert_eq!(r.get("blocks_remaining").and_then(|v| v.as_u64()), Some(0));
         assert_eq!(r.get("eta_seconds").and_then(|v| v.as_u64()), Some(0));
+    }
+
+    /// `sealinfo`, for scripts: the same fields whether the node keeps seals
+    /// or not, all zeros when it keeps none; and the file once it is written.
+    #[test]
+    fn sealinfo_tells_what_a_node_keeps() {
+        use crate::seals::table;
+        assert!(RpcContext::methods().iter().any(|(n, _)| *n == "sealinfo"));
+        let c = context(false);
+        let n = |r: &Json, k: &str| r.get(k).and_then(|v| v.as_u64());
+        let none = call_ok(&c, "sealinfo", "{}");
+        assert_eq!(none.get("keeps_seals"), Some(&Json::Bool(false)));
+        assert_eq!(
+            (n(&none, "limit"), n(&none, "channels")),
+            (Some(0), Some(0))
+        );
+        assert_eq!(none.get("last_write"), Some(&Json::Null));
+
+        let dir = std::env::temp_dir().join(format!("q21-sealinfo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        c.node.keep_seals(Some(&dir)).unwrap();
+        let (o, entry, chain) = crate::seals::tests::a_channel();
+        let seals = c.node.seals().unwrap();
+        assert!(table::lock(seals.table()).keep(o, entry, &chain));
+        let t = std::time::Instant::now();
+        let r = loop {
+            let r = call_ok(&c, "sealinfo", "{}");
+            if r.get("last_write") != Some(&Json::Null) {
+                break r;
+            }
+            assert!(t.elapsed().as_secs() < 60, "never written");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(keys(&r), keys(&none));
+        assert_eq!(r.get("keeps_seals"), Some(&Json::Bool(true)));
+        assert_eq!(n(&r, "channels"), Some(1));
+        assert_eq!(n(&r, "limit"), Some(table::LIMIT as u64));
+        let file = std::fs::metadata(dir.join("seals.log")).unwrap().len();
+        assert_eq!(n(&r, "file_bytes"), Some(file));
+        c.node.shutdown();
+        c.node.close_seals(std::time::Duration::from_secs(60));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Mainnet never opens channels: every channel call refuses, reading
