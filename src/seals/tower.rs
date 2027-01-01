@@ -810,6 +810,46 @@ mod tests {
         assert!(!lab.utxo.contains(&made));
     }
 
+    /// The branch that wins has the old state too, lower than the tip there
+    /// was: its blocks are read from the fork on, not from that tip.
+    #[test]
+    fn an_old_state_under_the_tip_of_before_is_found() {
+        let mut lab = Lab::new();
+        lab.open(1, [6, 6]);
+        lab.mine_empty(6);
+        lab.look();
+        let cheat = old(1, FUNDER, 2);
+        lab.undo(4);
+        lab.mine(std::slice::from_ref(&cheat));
+        lab.mine_empty(1);
+        assert!(lab.tip() < 9);
+        let found = lab.look();
+        assert_eq!(of(&found, &[(1, &cheat)]), [1]);
+        assert_eq!(found[0].deadline, 6 + u64::from(delay(1)));
+    }
+
+    /// A reorganization in the middle of a reading: what is left of the
+    /// branch undone is not read, and no height is read twice.
+    #[test]
+    fn a_reading_goes_on_through_a_reorganization() {
+        let mut lab = Lab::new();
+        lab.open(1, [6, 6]);
+        lab.look();
+        lab.restart();
+        lab.mine(&[agreed(1)]);
+        lab.mine_empty(20);
+        lab.told();
+        let mut tower = std::mem::take(&mut lab.tower);
+        let now = Instant::now();
+        (0..3).for_each(|_| assert!(tower.work(&lab.table, &lab, || now)));
+        lab.tower = tower;
+        lab.undo(10);
+        lab.mine_empty(4);
+        assert!(lab.look().is_empty());
+        // Three of before, then from 18 down to 4, where the spender is.
+        assert_eq!((lab.tip(), lab.read.get()), (18, 3 + 15));
+    }
+
     /// Only the penalty is undone: it is given again at once.
     #[test]
     fn a_reorganization_through_the_penalty() {
@@ -898,6 +938,9 @@ mod tests {
         assert!(tower.hunt.is_some(), "the search is over");
         lab.tower = tower;
         assert!(lab.hear(delay(1), 1, [9_501, 6]) && lab.hear(delay(2), 2, [8, 6]));
+        // And a block comes before they are looked at.
+        lab.mine_empty(1);
+        lab.told();
         let mut who = of(&lab.work(), &txs.each_ref().map(|(c, tx)| (*c, tx)));
         who.sort_unstable();
         assert_eq!(who, [1, 2]);
