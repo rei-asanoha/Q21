@@ -54,6 +54,7 @@ pub mod penalty;
 pub mod relay;
 pub mod round;
 pub mod table;
+pub mod tower;
 pub mod waiting;
 
 /// The size of the funding condition of a sealed channel. All have the same.

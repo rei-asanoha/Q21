@@ -194,6 +194,12 @@ impl Table {
         self.kept.get(funding)?.gone
     }
 
+    /// The entries whose output is gone, and since which height.
+    pub fn all_gone(&self) -> impl Iterator<Item = (OutPoint, u64)> + '_ {
+        let gone = |(_, o): &(u64, OutPoint)| Some((*o, self.gone(o)?));
+        self.leaving.iter().filter_map(gone)
+    }
+
     /// What [`check`](super::check) needs to know of the output of a seal. A
     /// copy: a check can take a tenth of a second, and the table is not held
     /// meanwhile.
