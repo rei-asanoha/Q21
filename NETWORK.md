@@ -476,6 +476,28 @@ meanwhile. `channelinfo` says of one's own channel, under `seal`, the number of
 the last seal, how many peers were told it, and `heard_back`: whether a peer
 that was not told has said it.
 
+## A program too old for the network
+
+A change that lets the chain hold something new leaves behind the programs
+that do not have it: they refuse the first block that uses it, and every one
+after it. A node says so from the version after 0.6.12 on
+([`src/refused.rs`](src/refused.rs)). Its page no longer says that it is up to
+date; it says that it is too old to follow the network, and its miner waits,
+since what it mined alone would be lost. Updated over the same folder, it joins
+the others again by itself.
+
+It does not take anyone's word for it. It follows the headers built on the block
+it refused, each with its proof of work, and says it once that chain is ahead
+of its own by the work of six blocks, shown by two peers at least that it chose
+to call, of different addresses, which speak a later protocol. Liars without
+the work get nothing. With it they get that sentence and a miner that waits
+while their chain stays ahead: they have to out-mine everyone this node can
+reach. `getinfo` → `refused_chain` says what is known: the first block refused
+and why, how high the work is proven, how many peers show it.
+
+A new proof of work, or a message it cannot read at all, is not seen this way;
+nor is anything by a node that calls nobody.
+
 ## The testnet entry points, today
 
 ```
