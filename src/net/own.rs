@@ -80,7 +80,8 @@ impl Node {
             let g = self.shared.lock().unwrap();
             let writer = g.peers.get(&peer).map(|p| p.writer.clone());
             drop(g);
-            if let Some(writer) = writer {
+            if let (Some(writer), Some(seals)) = (writer, self.seals()) {
+                let seal = seals.as_told(peer, &seal);
                 writer.push_force(frame_of(&Message::Seal(seal), self.magic));
                 used.push(writer);
             }

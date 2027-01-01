@@ -667,7 +667,7 @@ struct Seen {
     forfeit: bool,
 }
 
-fn lock_hash_of(policy_bytes: &[u8]) -> Hash256 {
+pub(crate) fn lock_hash_of(policy_bytes: &[u8]) -> Hash256 {
     tagged_hash(tags::POLICY, policy_bytes)
 }
 

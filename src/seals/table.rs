@@ -33,6 +33,7 @@ use super::{standing, Entry, Held, Outputs, Seal, Side};
 use crate::channel::MAX_DELAY;
 use crate::consensus::MAX_REORG_DEPTH;
 use crate::hash::Hash256;
+use crate::sig::SchemeId;
 use crate::tx::OutPoint;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -54,6 +55,9 @@ struct Kept {
     /// read from the file is only as good as its checksum, until a later
     /// seal is found to lead to it.
     proven: [bool; 2],
+    /// Whether the keys, the starts and the value were compared with the
+    /// output, in this run: an entry read from the file only says them.
+    named: bool,
 }
 
 impl Kept {
@@ -267,6 +271,7 @@ impl Table {
             entry,
             gone: None,
             proven: [!self.changes.reading; 2],
+            named: !self.changes.reading,
         };
         self.kept.insert(funding, Box::new(kept));
         true
@@ -345,6 +350,29 @@ impl Table {
         }
     }
 
+    /// Is there an entry that only the file tells of, its output having been
+    /// gone at every look since the start? See [`settle`].
+    pub fn hearsay(&self, funding: &OutPoint) -> bool {
+        self.kept.get(funding).is_some_and(|kept| !kept.named)
+    }
+
+    /// The entry, if it was read from the file and not compared yet.
+    fn unnamed(&self, funding: &OutPoint) -> Option<(Hash256, u64)> {
+        let kept = self.kept.get(funding).filter(|kept| !kept.named)?;
+        let lock = crate::policy::lock_hash_of(&kept.entry.condition());
+        Some((lock, kept.entry.value))
+    }
+
+    /// What its output says of an entry of the file: kept if it is the same,
+    /// else gone, and to be learned again.
+    fn compared(&mut self, funding: &OutPoint, same: bool) {
+        if !same {
+            self.remove(funding);
+        } else if let Some(kept) = self.kept.get_mut(funding) {
+            kept.named = true;
+        }
+    }
+
     /// The secret held for a side, and the start of its chain, when it was
     /// read from the file and nothing has confirmed it in this run.
     pub fn unproven(&self, funding: &OutPoint, side: Side) -> Option<(u32, [u8; 32], Hash256)> {
@@ -404,6 +432,17 @@ pub fn settle(table: &Mutex<Table>, chain: &impl Outputs, sure: u64) {
         after = page.last().copied();
         let (tip, there) = chain.there(&page);
         lock(table).follow(&page, &there, tip, sure);
+        // Once in a run for each entry of the file whose output is there.
+        for (o, _) in page.iter().zip(&there).filter(|(_, there)| **there) {
+            let Some((lock_hash, value)) = lock(table).unnamed(o) else {
+                continue;
+            };
+            if let Some(held) = chain.unspent(o).map(|held| held.output) {
+                let same = (held.scheme, held.pubkey_hash, held.value.units())
+                    == (SchemeId::Policy, lock_hash, value);
+                lock(table).compared(o, same);
+            }
+        }
     }
     lock(table).leave(chain.tip());
 }

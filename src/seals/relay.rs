@@ -508,6 +508,20 @@ impl Relay {
         out
     }
 
+    /// A seal that does not go through the queues, as a peer is to be sent
+    /// it: whole if it was told nothing of that channel, short after.
+    pub fn as_told(&mut self, peer: u64, seal: &Seal) -> Seal {
+        let channel = self.hash.hash_one(seal.funding);
+        let mut seal = seal.clone();
+        if let Some(link) = self.links.get_mut(&peer) {
+            if link.known.set.contains(&channel) {
+                seal.condition = None;
+            }
+            link.known.add(channel);
+        }
+        seal
+    }
+
     /// All that is remembered of peers, there or gone.
     #[cfg(test)]
     pub fn links(&self) -> usize {

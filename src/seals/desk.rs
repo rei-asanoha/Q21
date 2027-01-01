@@ -245,6 +245,13 @@ impl Seals {
         out
     }
 
+    /// A seal of one's own, as `peer` is to be sent it: with the condition
+    /// the first time only, like any other seal from this node. Else its size
+    /// would say whose channel it is.
+    pub fn as_told(&self, peer: u64, seal: &Seal) -> Seal {
+        self.desk().relay.as_told(peer, seal)
+    }
+
     /// When there is something to do again, if nothing else happens.
     pub fn wake(&self) -> Option<Instant> {
         let desk = self.desk();
@@ -343,6 +350,8 @@ impl Seals {
                     desk.relay.pass_on((o, side), value, job.from, now);
                 }
             }
+            // On the word of the file alone, nobody is charged.
+            Verdict::Misconduct(Misconduct::FalseSecret) if lock(&self.table).hearsay(&o) => {}
             Verdict::Misconduct(why) => {
                 desk.counts.false_ones += 1;
                 desk.relay.lied(job.from);
@@ -525,6 +534,63 @@ mod tests {
         fn counts(&self) -> Counts {
             self.seals.state().counts
         }
+    }
+
+    /// An entry of the file that lies about its channel, by its starts or by
+    /// its value: gone at the first look at the chain, and the peer that says
+    /// the truth is not charged, before that look or after it.
+    #[test]
+    fn an_entry_of_the_file_that_lies_blames_nobody() {
+        let none = Fundings(0, 200);
+        for (starts, value, chain) in [
+            (true, VALUE, CHAIN),
+            (false, u64::MAX, CHAIN),
+            (true, VALUE, none),
+        ] {
+            let mut lab = Lab::new(1..=2);
+            lab.hear(1, &of(7, 40));
+            lab.run();
+            let mut e = lock(&lab.seals.table).get(&out(7)).unwrap().clone();
+            e.value = value;
+            if starts {
+                e.starts[0] = crate::hash::Hash256([9; 32]);
+                e.latest = [None; 2];
+            }
+            let first = std::iter::once(super::super::log::Record::Entry(out(7), Box::new(e)));
+            *lock(&lab.seals.table) = Table::read(LIMIT, first);
+            lab.seals.new_tip(&chain, u64::MAX, lab.now);
+            lab.hear(2, &of(7, 45));
+            lab.run_on(&chain);
+            assert_eq!(lab.guilty, []);
+            let right = lock(&lab.seals.table)
+                .get(&out(7))
+                .map(|e| (e.value, e.number(Side::Funder)));
+            let gone = chain.0 == 0;
+            assert_eq!(right, Some(if gone { (VALUE, 0) } else { (VALUE, 45) }));
+            // Who lies about a channel that has no entry is charged as ever.
+            lab.hear(1, &false_one(8, 3));
+            lab.run();
+            assert_eq!(lab.guilty.len(), 1);
+        }
+    }
+
+    /// One's own seal looks like any other: with the condition the first time
+    /// a peer is sent one of that channel, without it after, whether the last
+    /// one went through the relay or not.
+    #[test]
+    fn ones_own_seal_looks_like_any_other() {
+        let mut lab = Lab::new(1..=3);
+        let whole = |s: &Seal| s.encode().len() == super::super::WHOLE_LEN;
+        assert!(whole(&lab.seals.as_told(2, &of(7, 1))));
+        let second = lab.seals.as_told(2, &of(7, 2));
+        assert_eq!(second, seal(7, Side::Funder, 2, false));
+        assert!(whole(&lab.seals.as_told(3, &of(7, 2))));
+        lab.hear(1, &of(8, 1));
+        assert_eq!(lab.run().len(), 2);
+        assert!(!whole(&lab.seals.as_told(2, &of(8, 2))));
+        lab.seals.left(2);
+        lab.seals.joined(2, lab.now);
+        assert!(whole(&lab.seals.as_told(2, &of(8, 2))), "another link");
     }
 
     /// A seal of one's own: kept at whatever cost, and passed on to nobody
@@ -972,6 +1038,7 @@ mod tests {
             let (_, table) = Log::open(&file, LIMIT);
             let mut lab = Lab::new(1..=3);
             *lock(&lab.seals.table) = table;
+            lab.seals.new_tip(&CHAIN, u64::MAX, lab.now);
 
             // First a lie, then the truth.
             lab.hear(1, &false_one(7, 45));
