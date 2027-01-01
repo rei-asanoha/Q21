@@ -138,6 +138,13 @@ impl Block {
         merkle_root(&leaves)
     }
 
+    /// Is this body the one its header names? The roots are in the header, and
+    /// its proof of work is over them.
+    pub fn is_of_its_header(&self) -> bool {
+        self.compute_merkle_root() == self.header.merkle_root
+            && self.compute_uncles_root() == self.header.uncles_root
+    }
+
     /// Structural checks, without access to the UTXO set or the difficulty.
     pub fn check_shape(&self) -> Result<(), BlockError> {
         if self.transactions.is_empty() {

@@ -1514,6 +1514,18 @@ impl Chain {
         self.index[&self.tip_id()].total_work
     }
 
+    /// Cumulative work of the chain that ends at block `id`, if it is known.
+    pub fn work_at(&self, id: &Hash256) -> Option<U256> {
+        self.index.get(id).map(|b| b.total_work)
+    }
+
+    /// Does `header` carry the work it claims? Nothing else is checked: for a
+    /// header that this chain has no place for (see [`crate::refused`]). Its
+    /// height must follow from a header known here: it chooses the epoch.
+    pub fn proves_work(&self, header: &BlockHeader) -> bool {
+        self.pow.check(header).is_ok()
+    }
+
     pub fn headers(&self) -> Vec<BlockHeader> {
         self.active.iter().map(|id| self.index[id].header).collect()
     }

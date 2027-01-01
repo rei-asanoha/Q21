@@ -80,6 +80,7 @@ pub mod policy;
 pub mod pow;
 pub mod prompt;
 pub mod pruning;
+pub mod refused;
 pub mod rng;
 pub mod rpc;
 pub mod seal;
