@@ -82,18 +82,19 @@ impl Entry {
         })
     }
 
-    /// Has a side given up the state `spent`, as far as this entry knows?
-    /// Whether that side is the one who published it is for
-    /// [`Entry::answer`].
-    pub fn may_answer(&self, spent: &Spent) -> bool {
-        !spent.delayed.is_empty() && Side::BOTH.iter().any(|s| self.number(*s) >= spent.k)
+    /// Has a side given up the state `spent`, as far as this entry knows, of
+    /// those not looked at yet (`done`)? Whether that side is the one who
+    /// published it is for [`Entry::answer`].
+    pub fn may_answer(&self, spent: &Spent, done: &[bool; 2]) -> bool {
+        let given_up = |s: &Side| !done[s.at()] && self.number(*s) >= spent.k;
+        !spent.delayed.is_empty() && Side::BOTH.iter().any(given_up)
     }
 
     /// The penalty for `spent`, if it is a state that its holder had given up
     /// and this entry knows it. `steps` counts the hashes of the chain of
     /// secrets: at most twice [`LAST`].
     pub fn answer(&self, spent: &Spent, steps: &mut u64) -> Option<Target> {
-        if !self.may_answer(spent) {
+        if !self.may_answer(spent, &[false; 2]) {
             return None;
         }
         // The nearest secret first: whose state it is, nothing says.
@@ -350,11 +351,11 @@ pub(super) mod tests {
 
         let poor = commitment(ACCEPTOR, 2, [CAP, 0], 20_000);
         let spent = e.read_spend(&poor.tx, 500).unwrap();
-        assert!(!e.may_answer(&spent));
+        assert!(!e.may_answer(&spent, &[false; 2]));
         assert_eq!(answer(&e, &poor.tx), (None, 0));
 
         let good = commitment(FUNDER, 2, bal, 20_000);
-        assert!(e.may_answer(&e.read_spend(&good.tx, 500).unwrap()));
+        assert!(e.may_answer(&e.read_spend(&good.tx, 500).unwrap(), &[false; 2]));
         let mut far = good.tx.clone();
         for (number, read) in [(0, false), (1, true), (LAST, true), (LAST + 1, false)] {
             far.lock_time = number ^ params().obscurer();
@@ -397,10 +398,10 @@ pub(super) mod tests {
         let tx = commitment(FUNDER, 5, bal, 20_000).tx;
         let before = knowing(5, 5);
         let spent = before.read_spend(&tx, 500).unwrap();
-        assert!(!before.may_answer(&spent));
+        assert!(!before.may_answer(&spent, &[false; 2]));
         assert_eq!(before.answer(&spent, &mut 0), None);
         let after = knowing(6, 5);
-        assert!(after.may_answer(&spent));
+        assert!(after.may_answer(&spent, &[false; 2]));
         assert_eq!(after.answer(&spent, &mut 0).unwrap().k, 6);
     }
 

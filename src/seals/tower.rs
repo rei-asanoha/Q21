@@ -77,8 +77,11 @@ enum What {
     /// Nothing to answer, whatever comes: a close agreed by both, or a
     /// funding that a reorganization unmade.
     Settled,
-    /// A state of the channel, given up or not as far as is known.
-    State(Spent),
+    /// A state of the channel, given up or not as far as is known, and for
+    /// each side whether that was looked at: a later secret of the same chain
+    /// gives the same answer. Without this, a channel that is spent, told one
+    /// seal after the other, would stand before every other for ever.
+    State(Spent, [bool; 2]),
     /// No lock of the states given up before these numbers was found.
     Searched([u32; 2]),
 }
@@ -194,7 +197,7 @@ impl Tower {
             return;
         };
         match &known.what {
-            What::State(spent) if entry.may_answer(spent) => {
+            What::State(spent, done) if entry.may_answer(spent, done) => {
                 let deadline = spent.height.saturating_add(entry.delay().into());
                 let turn = self.turn_of(&funding, deadline);
                 self.queue.insert(turn);
@@ -258,7 +261,7 @@ impl Tower {
                     continue;
                 };
                 let what = match entry.read_spend(tx, height) {
-                    Some(spent) => What::State(spent),
+                    Some(spent) => What::State(spent, [false; 2]),
                     None => What::Settled,
                 };
                 self.known.insert(funding, Known { height, what });
@@ -273,10 +276,19 @@ impl Tower {
         let Some((_, _, funding)) = self.queue.pop_first() else {
             return false;
         };
-        let entry = lock(table).get(&funding).cloned();
-        let known = self.known.get(&funding).map(|k| &k.what);
-        if let (Some(entry), Some(What::State(spent))) = (entry, known) {
-            if let Some(target) = entry.answer(spent, &mut 0) {
+        let (entry, sure) = {
+            let table = lock(table);
+            let sure = Side::BOTH.map(|side| table.unproven(&funding, side).is_none());
+            (table.get(&funding).cloned(), sure)
+        };
+        let known = self.known.get_mut(&funding).map(|k| &mut k.what);
+        if let (Some(entry), Some(What::State(spent, done))) = (entry, known) {
+            let target = entry.answer(spent, &mut 0);
+            for side in Side::BOTH {
+                // A secret read from the file may be wrong, and another come.
+                done[side as usize] |= sure[side as usize] && entry.number(side) >= spent.k;
+            }
+            if let Some(target) = target {
                 self.found(funding, target);
             }
         }
@@ -848,6 +860,32 @@ mod tests {
         assert!(lab.look().is_empty());
         // Three of before, then from 18 down to 4, where the spender is.
         assert_eq!((lab.tip(), lab.read.get()), (18, 3 + 15));
+    }
+
+    /// A channel that is spent, by a state that answers to no secret, and told
+    /// one seal before each turn: it is looked at once for each side, and a
+    /// real old state behind it does not wait.
+    #[test]
+    fn a_dead_channel_that_is_fed_holds_back_nobody() {
+        let mut lab = Lab::new();
+        lab.open_waiting(5, 1, [3, 3]);
+        lab.open(2, [6, 6]);
+        lab.look();
+        let mut dead = old_after(5, 1, FUNDER, 1);
+        dead.outputs[0].pubkey_hash = Hash256([8; 32]);
+        lab.mine(&[dead]);
+        let cheat = old(2, FUNDER, 1);
+        lab.mine(std::slice::from_ref(&cheat));
+        lab.told();
+        let (mut found, now) = (Vec::new(), Instant::now());
+        for k in 4..12 {
+            lab.hear(5, 1, [k, k]);
+            let mut tower = std::mem::take(&mut lab.tower);
+            tower.work(&lab.table, &lab, || now);
+            found.extend(tower.give(9));
+            lab.tower = tower;
+        }
+        assert_eq!(of(&found, &[(2, &cheat)]), [2]);
     }
 
     /// Only the penalty is undone: it is given again at once.

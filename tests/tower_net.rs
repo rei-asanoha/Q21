@@ -296,6 +296,36 @@ fn the_last_state_is_left_alone_and_a_later_seal_is_used() {
     assert_eq!(a.mempool_len(), 2);
 }
 
+/// A channel spent by a state of no secret, at the far end of its chain, and
+/// fed with a seal every twentieth of a second, each of which would cost a
+/// tenth to look at again: a real old state behind it is answered meanwhile.
+#[test]
+fn a_dead_channel_that_is_fed_does_not_hold_the_penalties() {
+    let a = keeper(chain(), None);
+    let far = seal::LAST as u32 - 700;
+    tell(&a, 0, Side::Funder, far);
+    tell(&a, 1, Side::Funder, 5);
+    let p = params();
+    let mut dead = state(0, FUNDER, 0).tx;
+    dead.outputs[0].pubkey_hash = Hash256([8; 32]);
+    let sigs = [0, 1].map(|i| keys()[i].sign(&p.funding_sighash(&dead, NET, i)));
+    let pubkeys = [0, 1].map(|i| keys()[i].pubkey());
+    p.complete_funding_spend(&mut dead, [&sigs[0], &sigs[1]], pubkeys);
+    let mut hand = Hand::new(&a, false, SEALS_VERSION, 1);
+    mine(&a, &[dead], false);
+    let cheat = state(1, FUNDER, 2);
+    let real = penalty(&cheat, FUNDER, 2, None);
+    mine(&a, std::slice::from_ref(&cheat.tx), false);
+    for k in 1..=600 {
+        if holds(&a, &real) {
+            return;
+        }
+        hand.say(&Message::Seal(seal_of(0, Side::Funder, far + k)));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("no penalty while the dead channel was fed");
+}
+
 /// Every node that holds the seal makes the same transaction: one in each
 /// pool, nothing to choose between.
 #[test]
