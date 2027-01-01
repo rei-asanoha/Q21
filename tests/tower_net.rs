@@ -737,6 +737,82 @@ impl Hand {
     }
 }
 
+/// The links of a wallet's neighbour filled by 870 channels of the smallest
+/// size, both sides of each giving up states without rest: of twenty payments
+/// received meanwhile, how many are known four nodes away. By hand.
+#[test]
+#[ignore = "a measure: a minute"]
+fn measure_the_seals_lost_among_small_channels() {
+    const SMALL: u32 = 870;
+    let small = |n: u32| made(10_000 + n);
+    let chain = || {
+        let mut c = chain_with(20);
+        for n in 0..SMALL {
+            let p = ChannelParams {
+                capacity: Amount::from_units(40_000),
+                ..params()
+            };
+            let (output, height, is_coinbase) = (p.funding_output(), 1, false);
+            let held = UtxoEntry {
+                output,
+                height,
+                is_coinbase,
+            };
+            c.utxo.insert(small(n), held);
+        }
+        c
+    };
+    let line: Vec<Alive> = (0..4).map(|_| keeper(chain(), None)).collect();
+    for pair in line.windows(2) {
+        link(&pair[0], &pair[1]);
+    }
+    let (w, channels) = (keeper(chain(), None), Arc::new(Channels::default()));
+    w.set_channel_sink(channels.clone());
+    wait("the first look", || {
+        channels.asked.load(Ordering::Relaxed) > 1
+    });
+    link(&line[0], &w);
+
+    let mut four: Vec<Hand> = (1..=4)
+        .map(|i| Hand::new(&line[0], false, SEALS_VERSION, i))
+        .collect();
+    let mut sent = 0u32;
+    let mut flood = |most: u32| {
+        for _ in 0..most {
+            let (side, n) = (Side::BOTH[(sent % 2) as usize], sent / 2 % SMALL);
+            let k = 1 + sent / (2 * SMALL);
+            let x = chains()[side as usize].secret(k.into());
+            let condition = params().funding_policy().encode().try_into().unwrap();
+            let seal = Seal::new(small(n), side, k, x, Some(condition)).unwrap();
+            four[(sent % 4) as usize].say(&Message::Seal(seal));
+            sent += 1;
+        }
+    };
+    flood(2_400);
+    let state = || line[0].seal_info().unwrap().state;
+    wait("the flood is read", || {
+        state().counts.accepted >= 2 * u64::from(SMALL)
+    });
+    for c in 0..20 {
+        channels.paid(c, 1);
+    }
+    let known = || {
+        let table = lock(line[3].seals().unwrap().table());
+        (0..20).filter(|c| table.get(&made(*c)).is_some()).count()
+    };
+    let start = Instant::now();
+    let mut next = start;
+    while start.elapsed() < Duration::from_secs(60) && known() < 20 {
+        // Ten a second each: all that a peer may send.
+        if Instant::now() >= next {
+            next += Duration::from_secs(1);
+            flood(40);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    println!("{} of 20 known after {:?}", known(), start.elapsed());
+}
+
 /// A payment received: every peer but one has its seal at once; the one left
 /// out says it back, and the wallet knows that it went through.
 #[test]
@@ -841,6 +917,24 @@ fn what_is_untold_goes_when_the_wallet_stops() {
         came,
         [seal_of(0, Side::Funder, 5), seal_of(1, Side::Funder, 6)]
     );
+}
+
+/// A start of the wallet: a peer that it has called shows the seal in its
+/// table, and it needs no telling.
+#[test]
+fn a_peer_that_shows_its_table_is_not_told() {
+    let a = keeper(chain(), None);
+    tell(&a, 0, Side::Funder, 5);
+    let (n, _) = wallet(&[(0, 5)]);
+    link(&a, &n);
+    let telling = Telling {
+        number: 5,
+        told: 0,
+        heard_back: true,
+    };
+    wait("it is there already", || {
+        n.seal_told(&made(0)) == Some(telling)
+    });
 }
 
 /// A channel whose funding is in no block, or spent, is told to nobody.
