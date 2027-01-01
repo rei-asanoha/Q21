@@ -12,7 +12,7 @@ use q21_core::amount::Amount;
 use q21_core::block::Block;
 use q21_core::chain::{genesis_block, Chain};
 use q21_core::channel::txbuild::{self, ACCEPTOR, FUNDER};
-use q21_core::channel::{ChannelKey, ChannelParams, Signer};
+use q21_core::channel::{ChannelKey, ChannelParams, FeeTier, Signer};
 use q21_core::consensus::TARGET_BLOCK_SECS;
 use q21_core::forfeit::{least_output, most_fee};
 use q21_core::hash::Hash256;
@@ -69,9 +69,14 @@ fn made(n: u32) -> OutPoint {
 /// The state `n` of `holder` in channel `c`, signed by both as it was when
 /// it was in force.
 fn state(c: u32, holder: usize, n: u64) -> txbuild::Commitment {
+    state_at(c, holder, n, 200_000)
+}
+
+/// The same, at the commitment fee `fee`.
+fn state_at(c: u32, holder: usize, n: u64, fee: u64) -> txbuild::Commitment {
     let p = params();
     let rev = Hash256(sha256(&chains()[holder].secret(n + 1)));
-    let mut s = p.commitment(holder, n, BALANCE, 200_000, rev);
+    let mut s = p.commitment(holder, n, BALANCE, fee, rev);
     s.tx.inputs[0].prev_out = made(c);
     let sigs = [0, 1].map(|i| keys()[i].sign(&p.funding_sighash(&s.tx, NET, i)));
     let pubkeys = [0, 1].map(|i| keys()[i].pubkey());
@@ -236,16 +241,22 @@ fn folder(name: &str) -> PathBuf {
 /// Neither wallet is there. A miner who knows no seal puts an old state in a
 /// block; a node that holds the seal of the channel makes the penalty, the
 /// miner gets it from his peers and mines it, and the person cheated has the
-/// whole of what the cheater had, less the fee, to the unit.
+/// whole of what the cheater had, less the fee, to the unit. So it is for
+/// either side, at each of the three levels of fee a state is signed at.
 #[test]
 fn a_node_that_holds_the_seal_punishes() {
-    for (holder, side) in [(FUNDER, Side::Funder), (ACCEPTOR, Side::Acceptor)] {
+    let sides = [(FUNDER, Side::Funder), (ACCEPTOR, Side::Acceptor)];
+    let rate = q21_core::mempool::MIN_FEE_RATE;
+    let fees =
+        FeeTier::ALL.map(|t| txbuild::commitment_fee(&params(), txbuild::tier_rate(rate, t)));
+    assert!(fees[0] < fees[1] && fees[1] < fees[2]);
+    for ((holder, side), fee) in sides.into_iter().flat_map(|s| fees.map(|f| (s, f))) {
         let (a, m) = (keeper(chain(), None), miner());
         link(&a, &m);
         tell(&a, 0, side, 5);
-        let cheat = state(0, holder, 2);
+        let cheat = state_at(0, holder, 2, fee);
         let own = own_output(&cheat).1.value.units();
-        let plain = BALANCE[1 - holder] - if holder == FUNDER { 0 } else { 200_000 };
+        let plain = BALANCE[1 - holder] - if holder == FUNDER { 0 } else { fee };
         mine(&m, std::slice::from_ref(&cheat.tx), false);
         assert_eq!(has(&m, 1 - holder), plain);
         let made = penalty(&cheat, holder, 2, None);
@@ -469,6 +480,23 @@ fn miners_who_leave_it_out_for_the_whole_delay_win() {
     );
     mine(&a, &[], false);
     assert!(!holds(&a, &real));
+}
+
+/// One miner in five takes it: one is enough.
+#[test]
+fn one_honest_miner_in_five_is_enough() {
+    let (a, m) = (keeper(chain(), None), miner());
+    link(&a, &m);
+    tell(&a, 0, Side::Funder, 5);
+    let cheat = state(0, FUNDER, 2);
+    let real = penalty(&cheat, FUNDER, 2, None);
+    mine(&m, std::slice::from_ref(&cheat.tx), false);
+    wait("the penalty", || holds(&m, &real));
+    for i in 1..=5 {
+        mine(&m, &[], i == 5);
+    }
+    let own = own_output(&cheat).1.value.units();
+    assert_eq!(has(&m, ACCEPTOR), BALANCE[1] + least_output(own));
 }
 
 /// The first payment of a channel, its seal coming after the block that
