@@ -1982,6 +1982,21 @@ impl Mempool {
         self.children.get(txid).map(|v| v.len()).unwrap_or(0)
     }
 
+    /// Takes the penalty of a sealed channel that this node made from what the
+    /// network told it ([`crate::seals::tower`]), at a fee nobody outbids. It
+    /// comes in by the door of what a reorganization puts back: somebody
+    /// counts on it, and a pool filled for the occasion must not keep it out.
+    /// It is not the node's own: no wallet sent it.
+    pub fn accept_penalty(
+        &mut self,
+        penalty: &Transaction,
+        utxo: &UtxoSet,
+        network: Network,
+        height: u64,
+    ) -> Result<Hash256, MempoolError> {
+        self.accept_with(penalty, utxo, network, height, false, true)
+    }
+
     /// Puts back the transactions of the blocks a reorganization abandoned
     /// (oldest block first, in block order, so that a parent comes before
     /// its children). Those the winning branch already confirmed, or made

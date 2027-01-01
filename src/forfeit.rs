@@ -446,6 +446,37 @@ pub(crate) mod testing {
         }
     }
 
+    /// A pool filled by others with what pays as much refuses an ordinary
+    /// penalty; the one this node makes for somebody else goes in, and no
+    /// richer one pushes it out. It is not the node's own.
+    #[test]
+    fn a_full_pool_does_not_keep_a_penalty_out() {
+        use crate::address::Network;
+        use crate::mempool::{Mempool, MempoolError};
+        let net = Network::Regtest;
+        let mut utxo = crate::utxo::UtxoSet::new();
+        for n in 1..=9 {
+            let (op, e) = output(n);
+            utxo.insert(op, e);
+        }
+        let of = |n: u8, fee| penalty(output(n).0, fee);
+        let mut pool = Mempool::with_capacity(4 * of(1, 0).encode().len());
+        for n in 1..=4 {
+            pool.accept(&of(n, 19_000), &utxo, net, 1).unwrap();
+        }
+        let real = of(5, 19_000);
+        let refused = pool.accept(&real, &utxo, net, 1);
+        assert_eq!(refused, Err(MempoolError::FullAndUnderpaid));
+        let id = pool.accept_penalty(&real, &utxo, net, 1).unwrap();
+        for n in 6..=9 {
+            let _ = pool.accept(&of(n, 20_000), &utxo, net, 1);
+        }
+        assert!(pool.contains(&id), "pushed out");
+        assert!(pool.ordered_local_transactions().is_empty());
+        let again = pool.accept_penalty(&real, &utxo, net, 1);
+        assert_eq!(again, Err(MempoolError::AlreadyPresent));
+    }
+
     /// The whole of the rule through the validator and the pool, with no
     /// signature anywhere: it holds in a build without ML-DSA too, where the
     /// attacks of `tests/forfeit.rs`, which need real coins, are not built.

@@ -1,0 +1,435 @@
+//! An old state in a block, and a node that holds the seal of its channel: on
+//! real nodes, with real channels of which neither wallet is there.
+//!
+//! What is looked for, in what order and for how long, is tested in
+//! `src/seals/tower.rs`. Here are the blocks, the pool, the peers and the
+//! rules of the chain.
+
+#![cfg(feature = "mldsa")]
+
+use q21_core::address::Network;
+use q21_core::amount::Amount;
+use q21_core::block::Block;
+use q21_core::chain::{genesis_block, Chain};
+use q21_core::channel::txbuild::{self, ACCEPTOR, FUNDER};
+use q21_core::channel::{ChannelKey, ChannelParams, Signer};
+use q21_core::consensus::TARGET_BLOCK_SECS;
+use q21_core::forfeit::{least_output, most_fee};
+use q21_core::hash::Hash256;
+use q21_core::net::{magic_for, Node};
+use q21_core::seal;
+use q21_core::seals::table::lock;
+use q21_core::seals::{Seal, Side};
+use q21_core::sha256::sha256;
+use q21_core::sig::SchemeId;
+use q21_core::tx::{OutPoint, Transaction, TxOut};
+use q21_core::utxo::UtxoEntry;
+use q21_core::wire::{Message, SEALS_VERSION};
+use std::io::Write;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+const NET: Network = Network::Regtest;
+const VALUE: u64 = 50_000_000;
+const BALANCE: [u64; 2] = [VALUE - 9_000_000, 9_000_000];
+const DELAY: u16 = 12;
+
+fn chains() -> &'static [seal::Chain; 2] {
+    static C: OnceLock<[seal::Chain; 2]> = OnceLock::new();
+    C.get_or_init(|| [3u8, 4].map(|n| seal::Chain::new(&[n; 32])))
+}
+
+fn keys() -> &'static [ChannelKey; 2] {
+    static K: OnceLock<[ChannelKey; 2]> = OnceLock::new();
+    K.get_or_init(|| [1u8, 2].map(|n| ChannelKey::from_seed(&[n; 32])))
+}
+
+/// The channel of these tests: each funding has one of its own.
+fn params() -> ChannelParams {
+    ChannelParams {
+        funding: [0, 1].map(|i| keys()[i].pubkey_hash()),
+        capacity: Amount::from_units(VALUE),
+        delay: DELAY,
+        seal: Some([0, 1].map(|i| chains()[i].start())),
+    }
+}
+
+/// The funding of channel `n`, put straight into the unspent outputs.
+fn made(n: u32) -> OutPoint {
+    OutPoint {
+        txid: Hash256(sha256(&n.to_le_bytes())),
+        index: 0,
+    }
+}
+
+/// The state `n` of `holder` in channel `c`, signed by both as it was when
+/// it was in force.
+fn state(c: u32, holder: usize, n: u64) -> txbuild::Commitment {
+    let p = params();
+    let rev = Hash256(sha256(&chains()[holder].secret(n + 1)));
+    let mut s = p.commitment(holder, n, BALANCE, 200_000, rev);
+    s.tx.inputs[0].prev_out = made(c);
+    let sigs = [0, 1].map(|i| keys()[i].sign(&p.funding_sighash(&s.tx, NET, i)));
+    let pubkeys = [0, 1].map(|i| keys()[i].pubkey());
+    p.complete_funding_spend(&mut s.tx, [&sigs[0], &sigs[1]], pubkeys);
+    s
+}
+
+/// The penalty that anybody makes for that state, at this fee.
+fn penalty(s: &txbuild::Commitment, holder: usize, n: u64, fee: Option<u64>) -> Transaction {
+    let (own, secret) = (own_output(s), chains()[holder].secret(n + 1));
+    let fee = fee.unwrap_or(most_fee(own.1.value.units()));
+    let to = keys()[1 - holder].pubkey_hash();
+    txbuild::forfeit_tx(own.0, &own.1, &s.to_local, secret, to, fee)
+}
+
+/// The delayed output of a state.
+fn own_output(s: &txbuild::Commitment) -> (OutPoint, TxOut) {
+    let op = OutPoint {
+        txid: s.tx.txid(),
+        index: 0,
+    };
+    (op, s.tx.outputs[0])
+}
+
+fn candidate(c: &Chain, txs: &[Transaction], miner: u8) -> Block {
+    let t = c.tip().time + TARGET_BLOCK_SECS;
+    c.mine_block(Hash256([miner; 32]), SchemeId::MlDsa87, txs, t, 5_000_000)
+        .expect("mining")
+}
+
+/// The chain everybody starts from, with the fundings of four channels.
+fn chain() -> Chain {
+    static B: OnceLock<Vec<Block>> = OnceLock::new();
+    let blocks = B.get_or_init(|| {
+        let mut c = Chain::new(NET, genesis_block(NET));
+        let mut one = || {
+            let b = candidate(&c, &[], 0xaa);
+            c.connect(&b, b.header.time + 1).unwrap();
+            b
+        };
+        (0..3).map(|_| one()).collect()
+    });
+    let mut c = Chain::new(NET, genesis_block(NET));
+    for b in blocks {
+        c.connect(b, b.header.time + 1).expect("the shared chain");
+    }
+    for n in 0..4 {
+        let (output, height, is_coinbase) = (params().funding_output(), 1, false);
+        let held = UtxoEntry {
+            output,
+            height,
+            is_coinbase,
+        };
+        c.utxo.insert(made(n), held);
+    }
+    c
+}
+
+struct Alive(Node);
+
+impl std::ops::Deref for Alive {
+    type Target = Node;
+    fn deref(&self) -> &Node {
+        &self.0
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+/// A node that keeps the seals, in `folder` if there is one.
+fn keeper(c: Chain, folder: Option<&Path>) -> Alive {
+    let n = Node::new(NET, c);
+    n.keep_seals(folder).unwrap();
+    Alive(n)
+}
+
+/// A node that knows nothing of any seal, as those of before.
+fn miner() -> Alive {
+    Alive(Node::new(NET, chain()))
+}
+
+fn wait(what: &str, mut f: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < Duration::from_secs(90), "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn link(a: &Node, b: &Node) {
+    let addr = a.listen("127.0.0.1:0").expect("listen");
+    let before = (a.peer_count_established(), b.peer_count_established());
+    b.connect(addr).expect("connect");
+    wait("both sides established", || {
+        a.peer_count_established() > before.0 && b.peer_count_established() > before.1
+    });
+}
+
+/// Tells `n` the state `k` that `side` gave up in channel `c`, as a peer.
+fn tell(n: &Node, c: u32, side: Side, k: u32) {
+    let condition = params().funding_policy().encode().try_into().unwrap();
+    let x = chains()[side as usize].secret(k.into());
+    let seal = Seal::new(made(c), side, k, x, Some(condition)).unwrap();
+    let addr = n.listen("127.0.0.1:0").expect("listen");
+    let mut peer = TcpStream::connect(addr).expect("connect");
+    let hello = Message::Version {
+        version: SEALS_VERSION,
+        timestamp: 0,
+        nonce: u64::from(c) * 1_000 + u64::from(k),
+        user_agent: "q21:test".into(),
+        start_height: 3,
+    };
+    for m in [hello, Message::VerAck, Message::Seal(seal)] {
+        peer.write_all(&m.frame(magic_for(NET))).unwrap();
+    }
+    let number = || {
+        let table = lock(n.seals().unwrap().table());
+        table.get(&made(c)).map_or(0, |e| e.number(side))
+    };
+    wait("the seal is kept", || number() == k);
+}
+
+/// A block of `txs` and of what the pool of `n` chooses, if `pool`.
+fn mine(n: &Node, txs: &[Transaction], pool: bool) -> Block {
+    let block = n.with_chain_and_mempool(|c, m| {
+        let mut all = txs.to_vec();
+        if pool {
+            all.extend(m.select_for_block(u64::MAX));
+        }
+        let block = candidate(c, &all, 1);
+        c.connect(&block, block.header.time + 1).unwrap();
+        m.on_own_block_connected(&block, &c.utxo, NET, c.height());
+        block
+    });
+    n.announce_block(&block);
+    block
+}
+
+fn holds(n: &Node, t: &Transaction) -> bool {
+    n.with_mempool(|m| m.contains(&t.txid()))
+}
+
+/// What `who` has in outputs of its channel key.
+fn has(n: &Node, who: usize) -> u64 {
+    n.with_chain(|c| c.utxo.balance_of(&keys()[who].pubkey_hash()).0)
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("q21-tower-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Neither wallet is there. A miner who knows no seal puts an old state in a
+/// block; a node that holds the seal of the channel makes the penalty, the
+/// miner gets it from his peers and mines it, and the person cheated has the
+/// whole of what the cheater had, less the fee, to the unit.
+#[test]
+fn a_node_that_holds_the_seal_punishes() {
+    for (holder, side) in [(FUNDER, Side::Funder), (ACCEPTOR, Side::Acceptor)] {
+        let (a, m) = (keeper(chain(), None), miner());
+        link(&a, &m);
+        tell(&a, 0, side, 5);
+        let cheat = state(0, holder, 2);
+        let own = own_output(&cheat).1.value.units();
+        let plain = BALANCE[1 - holder] - if holder == FUNDER { 0 } else { 200_000 };
+        mine(&m, std::slice::from_ref(&cheat.tx), false);
+        assert_eq!(has(&m, 1 - holder), plain);
+        let made = penalty(&cheat, holder, 2, None);
+        wait("the penalty reaches the miner", || holds(&m, &made));
+        mine(&m, &[], true);
+        assert_eq!(has(&m, 1 - holder), plain + least_output(own));
+        assert_eq!(least_output(own), own - 20_000);
+        wait("the other node too", || {
+            has(&a, 1 - holder) == has(&m, 1 - holder)
+        });
+        wait("only the one who told has left", || a.peer_count() == 1);
+        assert_eq!(m.peer_count(), 1, "nobody was cut");
+    }
+}
+
+/// The last state, and a node that does not know the state published: no
+/// penalty. The seal comes after the block: the penalty goes at once.
+#[test]
+fn the_last_state_is_left_alone_and_a_later_seal_is_used() {
+    let a = keeper(chain(), None);
+    tell(&a, 0, Side::Funder, 5);
+    tell(&a, 1, Side::Funder, 5);
+    tell(&a, 2, Side::Funder, 5);
+    // State 5 has the secret 6.
+    let (last, late, old) = (
+        state(0, FUNDER, 5),
+        state(1, FUNDER, 7),
+        state(2, FUNDER, 4),
+    );
+    mine(&a, &[last.tx, late.tx.clone(), old.tx.clone()], false);
+    let punished = penalty(&old, FUNDER, 4, None);
+    wait("the one it can answer", || holds(&a, &punished));
+    assert_eq!(a.mempool_len(), 1);
+    tell(&a, 1, Side::Funder, 8);
+    let punished = penalty(&late, FUNDER, 7, None);
+    wait("the one it could not", || holds(&a, &punished));
+    assert_eq!(a.mempool_len(), 2);
+}
+
+/// Every node that holds the seal makes the same transaction: one in each
+/// pool, nothing to choose between.
+#[test]
+fn two_nodes_make_one_penalty() {
+    let (a, b) = (keeper(chain(), None), keeper(chain(), None));
+    tell(&a, 0, Side::Funder, 5);
+    tell(&b, 0, Side::Funder, 9);
+    let cheat = state(0, FUNDER, 2);
+    let block = mine(&a, std::slice::from_ref(&cheat.tx), false);
+    b.with_chain(|c| c.submit(&block, block.header.time + 1))
+        .unwrap();
+    let made = penalty(&cheat, FUNDER, 2, None);
+    wait("made on both sides", || {
+        holds(&a, &made) && holds(&b, &made)
+    });
+    let bytes = |n: &Node| n.with_mempool(|m| m.get(&made.txid()).map(|t| t.encode()));
+    assert_eq!(bytes(&a), bytes(&b));
+    link(&a, &b);
+    assert_eq!((a.mempool_len(), b.mempool_len()), (1, 1));
+}
+
+/// The cheater puts a penalty of his own in the pools first, to keep the real
+/// one out. A poor one gives way; one that nothing may replace pays the
+/// person cheated, within a tenth of the fee.
+#[test]
+fn a_penalty_in_the_way_gives_way_or_pays() {
+    for (fee, stays) in [(1_000, false), (18_000, false), (19_000, true)] {
+        let a = keeper(chain(), None);
+        tell(&a, 0, Side::Funder, 5);
+        let cheat = state(0, FUNDER, 2);
+        let pin = penalty(&cheat, FUNDER, 2, Some(fee));
+        let real = penalty(&cheat, FUNDER, 2, None);
+        // The block and the pin at once: no look at the chain in between.
+        a.with_chain_and_mempool(|c, m| {
+            let block = candidate(c, std::slice::from_ref(&cheat.tx), 1);
+            c.connect(&block, block.header.time + 1).unwrap();
+            m.accept(&pin, &c.utxo, NET, c.height()).unwrap();
+        });
+        // Something else to answer, in the next block: what comes after it in
+        // the pool is known to have been tried.
+        tell(&a, 1, Side::Funder, 5);
+        let other = state(1, FUNDER, 1);
+        mine(&a, std::slice::from_ref(&other.tx), false);
+        let other = penalty(&other, FUNDER, 1, None);
+        wait("the other one", || holds(&a, &other));
+        if stays {
+            assert!(holds(&a, &pin) && !holds(&a, &real));
+        } else {
+            wait("the real one", || holds(&a, &real));
+            assert!(!holds(&a, &pin));
+        }
+        mine(&a, &[], true);
+        let own = own_output(&cheat).1.value.units();
+        let paid = if stays { own - fee } else { own - 20_000 };
+        let others = own_output(&state(1, FUNDER, 1)).1.value.units() - 20_000;
+        assert_eq!(has(&a, ACCEPTOR), paid + others + 2 * BALANCE[1]);
+    }
+}
+
+/// A node that was off while the old state went in, and one that starts again
+/// with the penalty not mined yet: the table of the last run is enough.
+#[test]
+fn a_node_that_was_off_punishes_when_it_starts() {
+    let dir = folder("off");
+    {
+        let n = keeper(chain(), Some(&dir));
+        tell(&n, 0, Side::Acceptor, 300);
+        n.shutdown();
+        n.close_seals(Duration::from_secs(60));
+    }
+    let cheat = state(0, ACCEPTOR, 12);
+    let mut c = chain();
+    for txs in [&[cheat.tx.clone()][..], &[], &[], &[]] {
+        let b = candidate(&c, txs, 1);
+        c.connect(&b, b.header.time + 1).unwrap();
+    }
+    let real = penalty(&cheat, ACCEPTOR, 12, None);
+    let blocks: Vec<Block> = (4..=7).map(|h| c.block_at(h).unwrap()).collect();
+    for _ in 0..2 {
+        let mut c = chain();
+        for b in &blocks {
+            c.connect(b, b.header.time + 1).unwrap();
+        }
+        let n = keeper(c, Some(&dir));
+        wait("the penalty", || holds(&n, &real));
+        n.shutdown();
+        n.close_seals(Duration::from_secs(60));
+    }
+
+    // The same, of a node that took a snapshot over the old state: it has the
+    // outputs, and not one block.
+    let blind = Chain::from_snapshot(NET, c.snapshot_at_depth(1).unwrap(), &c.headers()).unwrap();
+    let blind = blind.chain;
+    assert_eq!(blind.height(), 6);
+    assert!(blind.block_at(4).is_none(), "it has the block");
+    let n = keeper(blind, Some(&dir));
+    wait("the penalty, by its lock", || holds(&n, &real));
+    drop(n);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reorganization of three blocks through the old state and its penalty,
+/// then the old state again: punished again.
+#[test]
+fn a_reorganization_changes_nothing_for_the_person_cheated() {
+    let (a, m) = (keeper(chain(), None), miner());
+    link(&a, &m);
+    tell(&a, 0, Side::Funder, 5);
+    let cheat = state(0, FUNDER, 2);
+    let real = penalty(&cheat, FUNDER, 2, None);
+    mine(&m, std::slice::from_ref(&cheat.tx), false);
+    wait("the penalty", || holds(&m, &real));
+    mine(&m, &[], true);
+    mine(&m, &[], false);
+    wait("mined", || {
+        a.height() == 6 && has(&a, ACCEPTOR) > BALANCE[1]
+    });
+
+    // A longer branch, without either.
+    let mut c = chain();
+    for _ in 0..4 {
+        let b = candidate(&c, &[], 7);
+        c.connect(&b, b.header.time + 1).unwrap();
+        for n in [&a, &m] {
+            n.with_chain(|c| c.submit(&b, b.header.time + 1)).unwrap();
+        }
+    }
+    for n in [&a, &m] {
+        assert_eq!((n.height(), has(n, ACCEPTOR)), (7, 0));
+        // The pools start empty: nothing is left there by luck.
+        n.with_mempool(|m| *m = Default::default());
+    }
+    mine(&m, std::slice::from_ref(&cheat.tx), false);
+    wait("the penalty again", || holds(&m, &real));
+    mine(&m, &[], true);
+    wait("mined again", || has(&a, ACCEPTOR) > BALANCE[1]);
+}
+
+/// The pool loses the penalty, whatever the reason: it is there again at the
+/// next block.
+#[test]
+fn a_penalty_lost_is_given_again() {
+    let a = keeper(chain(), None);
+    tell(&a, 0, Side::Funder, 5);
+    let cheat = state(0, FUNDER, 2);
+    let real = penalty(&cheat, FUNDER, 2, None);
+    mine(&a, std::slice::from_ref(&cheat.tx), false);
+    wait("the penalty", || holds(&a, &real));
+    for _ in 0..2 {
+        a.with_mempool(|m| *m = Default::default());
+        mine(&a, &[], false);
+        wait("there again", || holds(&a, &real));
+    }
+}

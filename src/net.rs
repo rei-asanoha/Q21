@@ -8932,6 +8932,7 @@ fn must_deliver(m: &Message) -> bool {
 }
 
 mod seals;
+mod tower;
 pub use seals::{SealInfo, MISCONDUCT_FALSE_SEAL, MISCONDUCT_UNASKED_SEALS};
 
 #[cfg(test)]

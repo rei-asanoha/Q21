@@ -5,7 +5,10 @@
 //! answer a question from memory. One thread checks, passes on, compares the
 //! table with the chain and asks the peers; another writes the file, so that
 //! a slow disk holds back no seal. Neither ever holds the lock of the node
-//! for more than a page of lookups.
+//! for more than a page of lookups, or one block to read.
+//!
+//! The first also answers the old states that come in blocks: see
+//! [`super::tower`].
 
 use super::{unix_now, Message, Node};
 use crate::address::Network;
@@ -14,6 +17,7 @@ use crate::seals::desk::{Seals, State, NAP};
 use crate::seals::log::{Log, FILE};
 use crate::seals::relay::Heard;
 use crate::seals::table::LIMIT;
+use crate::seals::tower::Tower;
 use crate::seals::Outputs;
 use crate::tx::OutPoint;
 use crate::utxo::UtxoEntry;
@@ -55,6 +59,8 @@ fn has_seals(network: Network) -> bool {
 #[derive(Default)]
 pub(super) struct Service {
     seals: OnceLock<Seals>,
+    /// The old states this node has answered since its start.
+    pub(super) penalties: AtomicU64,
     /// Rung when something lies on the desk.
     bell: (Mutex<bool>, Condvar),
     /// The file, as last written: its size, and when, in Unix seconds, 0 for
@@ -100,10 +106,12 @@ pub struct SealInfo {
     /// Unix seconds.
     pub file_bytes: u64,
     pub last_write: Option<u64>,
+    /// The old states answered since the start: a penalty made for each.
+    pub penalties: u64,
 }
 
 /// The chain of a node, as a check looks at it: locked for each look.
-struct View<'a>(&'a Node);
+pub(super) struct View<'a>(pub(super) &'a Node);
 
 impl Outputs for View<'_> {
     fn unspent(&self, o: &OutPoint) -> Option<UtxoEntry> {
@@ -235,6 +243,7 @@ impl Node {
             state,
             file_bytes: self.seals.bytes.load(Ordering::Relaxed),
             last_write: (written > 0).then_some(written),
+            penalties: self.seals.penalties.load(Ordering::Relaxed),
         })
     }
 
@@ -330,6 +339,7 @@ impl Node {
         };
         give_way();
         let mut tips = Tips::default();
+        let mut tower = Tower::default();
         let mut next_look = Instant::now();
         let mut ready = false;
         let mut since = (Hash256::ZERO, Instant::now());
@@ -343,7 +353,7 @@ impl Node {
                     random = random
                         .wrapping_mul(6_364_136_223_846_793_005)
                         .wrapping_add(1);
-                    self.look_around(seals, &mut tips, random >> 33);
+                    self.look_around(seals, &mut tips, &mut tower, random >> 33);
                 }
             }
             let mut busy = false;
@@ -361,7 +371,11 @@ impl Node {
                 if let Some((peer, question)) = done.ask {
                     self.send_to(peer, &Message::GetSeals(question));
                 }
+                if let Some(channel) = done.learned {
+                    tower.learned(&channel, seals.table());
+                }
             }
+            busy |= ready && self.watch_from(&mut tower, seals);
             let leaving = seals.leaving(LEAVING, Instant::now());
             busy |= !leaving.is_empty();
             for (peer, seal) in leaving {
@@ -369,7 +383,8 @@ impl Node {
             }
             if !busy {
                 let now = Instant::now();
-                let wake = seals.wake().filter(|_| ready);
+                let wake = seals.wake().into_iter().chain(tower.wake());
+                let wake = wake.min().filter(|_| ready);
                 let nap = wake.map_or(NAP, |at| at.saturating_duration_since(now));
                 // Never so short that this thread turns for nothing.
                 self.seals.wait(nap.clamp(Duration::from_millis(2), NAP));
@@ -378,14 +393,15 @@ impl Node {
     }
 
     /// Once a second, at the tip: a new block, and what to ask the peers.
-    fn look_around(&self, seals: &Seals, tips: &mut Tips, random: u64) {
-        let moved = {
+    fn look_around(&self, seals: &Seals, tips: &mut Tips, tower: &mut Tower, random: u64) {
+        let (height, moved) = {
             let g = self.shared.lock().unwrap();
             let tip = (g.chain.height(), g.chain.tip_id());
-            tips.moved(tip, |height| g.chain.active_at(height))
+            (tip.0, tips.moved(tip, |height| g.chain.active_at(height)))
         };
         if let Some(sure) = moved {
             seals.new_tip(&View(self), sure, Instant::now());
+            tower.new_tip(height, sure, seals.table());
         }
         let called: Vec<(u64, SocketAddr)> = {
             let g = self.shared.lock().unwrap();

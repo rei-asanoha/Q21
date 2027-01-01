@@ -90,6 +90,8 @@ pub struct Done {
     pub guilty: Option<(u64, Misconduct)>,
     /// What to ask a peer for.
     pub ask: Option<(u64, Question)>,
+    /// The channel of which a later state is known now.
+    pub learned: Option<OutPoint>,
 }
 
 /// The seals of a node: what is kept, and what is going on.
@@ -314,7 +316,10 @@ impl Seals {
         desk.counts.steps += steps;
         desk.counts.repaired += u64::from(repaired);
         desk.counts.accepted += u64::from(learned);
-        let mut done = Done::default();
+        let mut done = Done {
+            learned: learned.then_some(o),
+            ..Done::default()
+        };
         if !walk {
             desk.relay.charge(job.from, checked.cost.steps, now);
         }
