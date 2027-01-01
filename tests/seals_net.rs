@@ -390,6 +390,35 @@ fn a_liar_is_out_at_its_second_lie() {
     assert!(honest.until_pong(5).is_some());
 }
 
+/// A wallet that tells its seals and is turned off at once: every one of them
+/// is taken, and passed on. It closes its side and reads the other to its
+/// end: a socket closed with something unread in it throws away what it had
+/// still to send.
+#[test]
+fn who_tells_and_leaves_at_once_is_heard() {
+    const TOLD: u32 = 300;
+    let (a, b) = (node(TOLD), node(TOLD));
+    link(&a, &b);
+    let mut wallet = Raw::to(&a, SEALS_VERSION, 1);
+    let all: Vec<u8> = (0..TOLD)
+        .flat_map(|c| {
+            let seal = of(made(c), Side::Funder, 200, true);
+            Message::Seal(seal).frame(magic_for(NET))
+        })
+        .collect();
+    wallet.link.write_all(&all).unwrap();
+    wallet.link.shutdown(std::net::Shutdown::Write).unwrap();
+    wallet.cut();
+    let has = |n: &Node| {
+        (0..TOLD)
+            .filter(|c| number(n, made(*c), Side::Funder) == 200)
+            .count()
+    };
+    wait("the link is over", || a.peer_count() == 1);
+    wait("the first node has all", || has(&a) == TOLD as usize);
+    wait("and the second", || has(&b) == TOLD as usize);
+}
+
 /// What one answers to a question about its table.
 type Teller = fn(&Question) -> Option<Vec<Told>>;
 
