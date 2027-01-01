@@ -5083,7 +5083,9 @@ impl ChannelManager {
     /// blocks, one it takes no other for but the best
     /// ([`crate::mempool::FORFEIT_FREE_REPLACEMENTS`]). So the best is tried
     /// at once. Refused as well, one as good is there: whichever is mined
-    /// pays us, and there is nothing to warn about.
+    /// pays us, and there is nothing to warn about. Only while the delay runs:
+    /// after it, what the pool holds may be the spend of the one who cheated,
+    /// and the holder is told at every block, as for a classic channel.
     fn broadcast_penalty(&self, chan: &Chan, penalty: &Transaction, height: u64) {
         if !chan.machine.sealed() {
             self.broadcast_or_warn(penalty, "penalty");
@@ -5100,14 +5102,16 @@ impl ChannelManager {
         if (self.hooks.broadcast)(penalty).is_ok() {
             return;
         }
-        let Some(CloseTracker::Penalty { watch, .. }) = &chan.close else {
+        let Some(CloseTracker::Penalty { watch, since, .. }) = &chan.close else {
             return;
         };
         let Some(best) = penalty_after(&chan.machine, watch, Hash256::ZERO, u64::MAX) else {
             return;
         };
+        let delay = u64::from(chan.machine.params().delay);
+        let only_penalties = height.saturating_add(1) < since.saturating_add(delay);
         match (self.hooks.broadcast)(&best) {
-            Err(e) if !e.starts_with("SpendConflict") => {
+            Err(e) if !(only_penalties && e.starts_with("SpendConflict")) => {
                 eprintln!("ALERT: channel penalty transaction could not be broadcast: {e}");
             }
             _ => {}

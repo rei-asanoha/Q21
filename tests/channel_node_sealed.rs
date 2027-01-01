@@ -11,6 +11,8 @@ mod again;
 
 use again::*;
 use q21_core::address::Network;
+#[cfg(feature = "audit")]
+use q21_core::amount::Amount;
 use q21_core::channel::machine::Phase;
 use q21_core::channel::manager::{ChannelManager, Hooks, CLOSE_FEE};
 use q21_core::channel::txbuild::SWEEP_FEE;
@@ -234,13 +236,14 @@ fn a_cheat_comes_back_to_the_channel_key_and_then_to_the_wallet() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The height of the rule moves for a whole process: this file runs one test
-/// again, alone, in a process of its own.
+/// Runs one test of this file again, alone, in a process of its own, and gives
+/// what it wrote; `None` is that process, which does the work. For what is
+/// the same in a whole process: the height of the rule, the log.
 #[cfg(feature = "audit")]
-fn in_its_own_process(test: &str) -> bool {
+fn alone(test: &str) -> Option<String> {
     const ALONE: &str = "Q21_TEST_ALONE";
     if std::env::var_os(ALONE).is_some() {
-        return true;
+        return None;
     }
     let run = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
@@ -249,7 +252,7 @@ fn in_its_own_process(test: &str) -> bool {
         .unwrap();
     let said = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success() && said.contains("1 passed"), "{said}");
-    false
+    Some(said.into_owned())
 }
 
 /// A reorganization of more than the margin, right after the height of the
@@ -266,7 +269,7 @@ fn in_its_own_process(test: &str) -> bool {
 #[cfg(feature = "audit")]
 fn a_reorganization_under_the_height_delays_a_penalty_and_never_loses_it() {
     let me = "a_reorganization_under_the_height_delays_a_penalty_and_never_loses_it";
-    if !in_its_own_process(me) {
+    if alone(me).is_some() {
         return;
     }
     const H: u64 = 260;
@@ -512,6 +515,102 @@ fn the_penalty_rises_with_the_blocks_and_bids_the_best_when_refused() {
     assert!(fees(&sent).is_empty(), "nothing more to publish");
     other = m.info(cid).unwrap();
     assert_eq!(other.phase, Phase::Penalised, "the claim is still awaited");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On a real pool: a penalty is refused because another spend of the output
+/// is there, and the pool does not say which. While the delay of the one who
+/// cheated runs it is a penalty, good for its victim: nothing to tell. From
+/// the block where his own spend may be there, the holder is told, each time.
+#[test]
+#[cfg(feature = "audit")]
+fn a_penalty_kept_out_by_the_cheater_is_told_and_by_a_penalty_is_not() {
+    use q21_core::mempool::{Mempool, MempoolError};
+    const PINNED: &str = "[a penalty is there]";
+    const SWEPT: &str = "[the cheater's spend is there]";
+    if let Some(said) = alone("a_penalty_kept_out_by_the_cheater_is_told_and_by_a_penalty_is_not") {
+        let log = &said[said.find(PINNED).unwrap()..];
+        let (pinned, swept) = log.split_at(log.find(SWEPT).unwrap());
+        let told = |log: &str| log.matches("ALERT: channel penalty transaction").count();
+        assert_eq!((told(pinned), told(swept)), (0, 2), "{said}");
+        assert!(swept.contains("SpendConflict"), "{said}");
+        return;
+    }
+    let fs = [0x78; 32];
+    let (mut p, wallet, chain, dir, cid, _) = open_channel(fs, [0x79; 32], "real-pool");
+    for k in 0..3 {
+        let m = p.funder.pay(cid, 700_000).unwrap();
+        p.queue.push_back((1, m));
+        p.pump();
+        if k == 0 {
+            restore_dir(&dir.join("funder"), &dir.join("cheater"));
+        }
+    }
+    drop(p);
+    let cheater = |hooks| new_manager(NET, RATE, fs, dir.join("cheater"), DELAY, DEPTH, hooks);
+    let old = cheater(funder_hooks(wallet, chain.clone()))
+        .force_close(cid)
+        .unwrap();
+    let own = to_local_of(&old);
+    let value = old.outputs[own.index as usize].value.units();
+    let since = chain.lock().unwrap().height();
+
+    // As the node's own hook does.
+    let pool = Arc::new(Mutex::new(Mempool::new()));
+    let pooled = || {
+        let (chain, pool) = (chain.clone(), pool.clone());
+        let mut hooks = idle_hooks();
+        hooks.broadcast = Box::new(move |tx: &Transaction| {
+            let c = chain.lock().unwrap();
+            let height = c.chain.height();
+            let mut pool = pool.lock().unwrap();
+            match pool.accept_local(tx, &c.chain.utxo, NET, height) {
+                Ok(_) | Err(MempoolError::AlreadyPresent) => Ok(()),
+                Err(e) => Err(format!("{e:?}")),
+            }
+        });
+        hooks
+    };
+    let there = || {
+        let pool = pool.lock().unwrap();
+        let spender = pool.spender(&own).expect("a spend of the old state");
+        pool.get(&spender).unwrap().clone()
+    };
+    let none = |_: &OutPoint| None;
+    let folder = dir.join("acceptor");
+    let victim = new_manager(NET, RATE, [0x79; 32], folder, DELAY, DEPTH, pooled());
+    victim.on_connected_block(std::slice::from_ref(&old), since, &none);
+    let first = there();
+    assert_eq!(value - first.outputs[0].value.units(), 9_190);
+
+    // Anyone may write its fee again: just under the most, no better one is
+    // enough better, and the most itself is refused.
+    let mut pin = first;
+    let most = q21_core::forfeit::most_fee(value);
+    pin.outputs[0].value = Amount::from_units(value - most + 500);
+    *pool.lock().unwrap() = Mempool::new();
+    (pooled().broadcast)(&pin).unwrap();
+    eprintln!("{PINNED}");
+    let delay = u64::from(DELAY);
+    for h in since + 1..since + delay - 1 {
+        chain.lock().unwrap().mine(&[]);
+        victim.on_connected_block(&[], h, &none);
+        assert_eq!(there().txid(), pin.txid());
+    }
+
+    // One block before the end of the delay, the pools take his own spend.
+    chain.lock().unwrap().mine(&[]);
+    *pool.lock().unwrap() = Mempool::new();
+    let thief = cheater(pooled());
+    thief.on_connected_block(std::slice::from_ref(&old), since, &none);
+    thief.on_connected_block(&[], since + delay, &none);
+    let sweep = there();
+    assert_eq!(chain.lock().unwrap().height(), since + delay - 1);
+    eprintln!("{SWEPT}");
+    for h in since + delay - 1..=since + delay {
+        victim.on_connected_block(&[], h, &none);
+        assert_eq!(there().txid(), sweep.txid());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
