@@ -3041,7 +3041,7 @@ impl RpcContext {
         Ok(Json::array(
             mgr.list()
                 .into_iter()
-                .map(|s| self.channel_told(&mgr, s))
+                .map(|s| self.channel_told(mgr, s))
                 .collect(),
         ))
     }
@@ -3101,7 +3101,7 @@ impl RpcContext {
         let mgr = self.channels()?;
         let cid = self.channel_id_param(params)?;
         let info = mgr.info(cid);
-        info.map(|s| self.channel_told(&mgr, s))
+        info.map(|s| self.channel_told(mgr, s))
             .ok_or_else(|| rpc_error(ERR_NOT_FOUND, "unknown channel"))
     }
 
