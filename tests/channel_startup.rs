@@ -97,7 +97,19 @@ fn init(d: &Path, passphrase: &Path) {
     );
 }
 
-fn launch(d: &Path, passphrase: &Path, token: &Path, args: &[String]) -> NodeProcess {
+/// What a node writes goes to `said`, next to its folder.
+fn said(d: &Path) -> PathBuf {
+    d.with_extension("said.txt")
+}
+
+fn launch(
+    network: &str,
+    d: &Path,
+    passphrase: &Path,
+    token: &Path,
+    args: &[String],
+) -> NodeProcess {
+    let out = std::fs::File::create(said(d)).unwrap();
     NodeProcess(
         Command::new(q21())
             .arg("--datadir")
@@ -107,7 +119,7 @@ fn launch(d: &Path, passphrase: &Path, token: &Path, args: &[String]) -> NodePro
             .args([
                 "node",
                 "--network",
-                "regtest",
+                network,
                 "--no-bootstrap",
                 "--rpc-wallet",
             ])
@@ -116,11 +128,59 @@ fn launch(d: &Path, passphrase: &Path, token: &Path, args: &[String]) -> NodePro
             .args(args)
             .args(["--seconds", "90"])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
             .spawn()
             .expect("launching the node"),
     )
+}
+
+/// Starts a node on ports the system just gave, and waits until it answers. A
+/// port is free when it is asked for, not always a moment later: another
+/// program, or a connection of the other test, may have taken it. The node then
+/// says so and stops at once, and is started again on other ports. Only that is
+/// forgiven: a node that stays there without answering is a failure.
+fn start(
+    network: &str,
+    d: &Path,
+    passphrase: &Path,
+    token: &Path,
+    ports: impl Fn() -> Vec<String>,
+) -> (NodeProcess, u16) {
+    for _ in 0..10 {
+        let rpc_port = free_port();
+        let mut args = ports();
+        args.extend(["--rpc".into(), format!("127.0.0.1:{rpc_port}")]);
+        let mut node = launch(network, d, passphrase, token, &args);
+        let since = Instant::now();
+        loop {
+            if rpc(rpc_port, "getinfo").is_some_and(|r| r.contains("\"result\"")) {
+                // Ours, and not another program's on a port it lost.
+                if node.0.try_wait().unwrap().is_none() {
+                    return (node, rpc_port);
+                }
+            }
+            let wrote = || std::fs::read_to_string(said(d)).unwrap_or_default();
+            if let Some(status) = node.0.try_wait().unwrap() {
+                let wrote = wrote();
+                assert!(
+                    wrote.contains("in use")
+                        || ["(os error 10048)", "(os error 10013)"]
+                            .iter()
+                            .any(|e| wrote.contains(e)),
+                    "the node stopped ({status}): {wrote}"
+                );
+                break;
+            }
+            assert!(
+                since.elapsed() < Duration::from_secs(60),
+                "the node does not answer: {}",
+                wrote()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    panic!("no free port in ten tries");
 }
 
 /// The `getpeers` entries of a node, one JSON object text per peer.
@@ -148,42 +208,19 @@ fn a_node_dialing_at_startup_announces_the_channel_capability() {
     init(&dx, &passphrase);
     init(&dy, &passphrase);
 
-    let (p2p_x, rpc_x, rpc_y) = (free_port(), free_port(), free_port());
-    let _x = launch(
-        &dx,
-        &passphrase,
-        &token,
-        &[
-            "--listen".into(),
-            format!("127.0.0.1:{p2p_x}"),
-            "--rpc".into(),
-            format!("127.0.0.1:{rpc_x}"),
-        ],
-    );
-    let start = Instant::now();
-    while !rpc(rpc_x, "getinfo").is_some_and(|r| r.contains("\"result\"")) {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "the first node does not start"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    let p2p = std::cell::Cell::new(0);
+    let (_x, rpc_x) = start("regtest", &dx, &passphrase, &token, || {
+        p2p.set(free_port());
+        vec!["--listen".into(), format!("127.0.0.1:{}", p2p.get())]
+    });
     // The second node dials the first from its startup path, exactly as a
     // restarted wallet redials its channel peer.
-    let _y = launch(
-        &dy,
-        &passphrase,
-        &token,
-        &[
-            "--connect".into(),
-            format!("127.0.0.1:{p2p_x}"),
-            "--rpc".into(),
-            format!("127.0.0.1:{rpc_y}"),
-        ],
-    );
-    let start = Instant::now();
+    let (_y, _) = start("regtest", &dy, &passphrase, &token, || {
+        vec!["--connect".into(), format!("127.0.0.1:{}", p2p.get())]
+    });
+    let since = Instant::now();
     let mut seen = Vec::new();
-    while start.elapsed() < Duration::from_secs(60) {
+    while since.elapsed() < Duration::from_secs(60) {
         seen = peer_entries(rpc_x);
         if seen.iter().any(|p| {
             p.contains("\"handshake_complete\":true") && p.contains("\"channel_session\":\"")
@@ -244,37 +281,7 @@ fn a_testnet_wallet_node_runs_channels_and_waits_for_the_activation() {
         "init failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let port = free_port();
-    let _n = NodeProcess(
-        Command::new(q21())
-            .arg("--datadir")
-            .arg(&d)
-            .arg("--passphrase-file")
-            .arg(&passphrase)
-            .args([
-                "node",
-                "--network",
-                "testnet",
-                "--no-bootstrap",
-                "--rpc-wallet",
-            ])
-            .arg("--rpc-token-file")
-            .arg(&token)
-            .args(["--rpc", &format!("127.0.0.1:{port}"), "--seconds", "90"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("launching the node"),
-    );
-    let start = Instant::now();
-    while !rpc(port, "getinfo").is_some_and(|r| r.contains("\"result\"")) {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "the node does not start"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    let (_n, port) = start("testnet", &d, &passphrase, &token, || Vec::new());
     let list = rpc(port, "channellist").unwrap();
     assert!(list.contains("\"result\":[]"), "channellist: {list}");
     let status = rpc(port, "channelstatus").unwrap();
