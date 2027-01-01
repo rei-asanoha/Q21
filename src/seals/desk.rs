@@ -72,6 +72,8 @@ pub struct Counts {
 pub struct State {
     pub channels: usize,
     pub limit: usize,
+    /// The peers that read seals.
+    pub peers: usize,
     /// Seals that wait for a check, and for a block.
     pub queued: usize,
     pub waiting: usize,
@@ -129,6 +131,7 @@ impl Seals {
         State {
             channels: lock(&self.table).len(),
             limit: self.limit,
+            peers: desk.relay.peers(),
             queued: desk.relay.queued() + desk.round.queued(),
             waiting: desk.waiting.len(),
             tables_read,
@@ -585,8 +588,10 @@ mod tests {
         assert_eq!(lab.number(6_000, Side::Funder), 1);
         assert_eq!(lab.seals.state().queued, 598);
         // Gone, its queue goes too.
+        assert_eq!(lab.seals.state().peers, 3);
         lab.seals.left(1);
         assert_eq!(lab.seals.state().queued, 0);
+        assert_eq!(lab.seals.state().peers, 2);
     }
 
     /// A long check is followed by a rest of three times its length. Short

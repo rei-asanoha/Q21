@@ -422,6 +422,87 @@ mod tests {
         assert_eq!(tips.moved((90, id(90, 1)), chain(10, 90)), Some(0));
     }
 
+    /// Whatever asks for it, none of the three messages leaves for a peer that
+    /// would take it for a malformed frame.
+    #[test]
+    fn nothing_leaves_for_an_older_peer() {
+        use crate::chain::{genesis_block, Chain};
+        use crate::seals::page::{Page, Question};
+        use crate::seals::{Seal, Side};
+        use std::io::{Read, Write};
+        let net = Network::Regtest;
+        let node = Node::new(net, Chain::new(net, genesis_block(net)));
+        let addr = node.listen("127.0.0.1:0").unwrap();
+        let o = OutPoint {
+            txid: Hash256([9; 32]),
+            index: 0,
+        };
+        let question = Question {
+            after: None,
+            most: 1,
+        };
+        let page = Page {
+            after: None,
+            more: false,
+            entries: Vec::new(),
+        };
+        let all = [
+            Message::Seal(Seal::new(o, Side::Funder, 1, [1; 32], None).unwrap()),
+            Message::GetSeals(question),
+            Message::Seals(page),
+        ];
+        let last = crate::wire::SEALS_VERSION;
+        for (version, reads) in [(last - 1, false), (last, true)] {
+            let mut link = std::net::TcpStream::connect(addr).unwrap();
+            let magic = super::super::magic_for(net);
+            for m in [
+                Message::Version {
+                    version,
+                    timestamp: 0,
+                    nonce: version.into(),
+                    user_agent: "q21:test".into(),
+                    start_height: 0,
+                },
+                Message::VerAck,
+            ] {
+                link.write_all(&m.frame(magic)).unwrap();
+            }
+            let t = Instant::now();
+            let id = loop {
+                let g = node.shared.lock().unwrap();
+                let mut peers = g.peers.iter();
+                if let Some((id, _)) = peers.find(|(_, p)| p.handshaked && p.version == version) {
+                    break *id;
+                }
+                drop(g);
+                assert!(t.elapsed() < Duration::from_secs(60), "no handshake");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            for m in &all {
+                node.send_to(id, m);
+            }
+            // In the same queue, behind them: a ping would pass before.
+            node.send_to(id, &Message::Addr(Vec::new()));
+            let (mut bytes, mut chunk, mut told) = (Vec::new(), [0u8; 4096], 0);
+            loop {
+                match Message::parse(&bytes, magic) {
+                    Ok((Message::Addr(a), _)) if a.is_empty() => break,
+                    Ok((m, used)) => {
+                        told += usize::from(all.contains(&m));
+                        bytes.drain(..used);
+                    }
+                    Err(_) => {
+                        let n = link.read(&mut chunk).unwrap();
+                        assert!(n > 0, "cut");
+                        bytes.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+            assert_eq!(told, if reads { 3 } else { 0 }, "version {version}");
+        }
+        node.shutdown();
+    }
+
     #[test]
     fn the_main_network_has_no_seals() {
         let all = [Network::Mainnet, Network::Testnet, Network::Regtest];

@@ -214,6 +214,11 @@ impl Relay {
         }
     }
 
+    /// The peers that read seals.
+    pub fn peers(&self) -> usize {
+        self.links.len() - 1
+    }
+
     /// The seals that wait for a check.
     pub fn queued(&self) -> usize {
         self.links.values().map(|l| l.queue.len()).sum()

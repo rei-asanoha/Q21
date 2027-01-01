@@ -182,12 +182,16 @@ impl Raw {
     }
 
     fn hello(&mut self, version: u32, nonce: u64) {
+        self.hello_at(version, nonce, 3);
+    }
+
+    fn hello_at(&mut self, version: u32, nonce: u64, start_height: u64) {
         self.send(&Message::Version {
             version,
             timestamp: 0,
             nonce,
             user_agent: "q21:test".into(),
-            start_height: 3,
+            start_height,
         });
         self.send(&Message::VerAck);
     }
@@ -323,6 +327,7 @@ fn an_older_peer_hears_nothing_and_stays() {
         seen
     });
     assert_eq!(n.peer_count_established(), 3);
+    assert_eq!(n.seal_info().unwrap().state.peers, 2);
 }
 
 /// An older peer that sends one of them all the same has done what any
@@ -356,6 +361,10 @@ fn a_liar_is_out_at_its_second_lie() {
     liar.until_pong(1).expect("one lie does not cut the link");
     liar.seal(&false_one(1, 6));
     liar.cut();
+    // Nothing is kept of a link that is over.
+    wait("one peer is left", || {
+        n.seal_info().unwrap().state.peers == 1
+    });
     honest.seal(&of(made(1), Side::Funder, 6, true));
     wait("the true one is kept", || {
         number(&n, made(1), Side::Funder) == 6
@@ -387,6 +396,11 @@ type Teller = fn(&Question) -> Option<Vec<Told>>;
 /// A peer that waits to be called, and answers questions as it likes. Gives
 /// its address.
 fn teller(tell: Teller, nonce: u64) -> SocketAddr {
+    teller_at(tell, nonce, 3)
+}
+
+/// The same, that says it is at that height.
+fn teller_at(tell: Teller, nonce: u64, height: u64) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -394,7 +408,7 @@ fn teller(tell: Teller, nonce: u64) -> SocketAddr {
             return;
         };
         let mut raw = Raw::on(link);
-        raw.hello(SEALS_VERSION, nonce);
+        raw.hello_at(SEALS_VERSION, nonce, height);
         while let Some(all) = raw.heard() {
             for m in all {
                 match m {
@@ -527,6 +541,33 @@ fn who_called_us_is_not_asked() {
         question.is_some()
     });
     assert_eq!(question, Some(Question::only(&made(1))));
+}
+
+/// A node that lacks blocks can check no channel: it takes no seal and asks
+/// for none, until it has them.
+#[test]
+fn a_node_that_catches_up_leaves_the_seals_alone() {
+    let n = node(3);
+    let ahead = teller_at(|_| Some(Vec::new()), 7, 4);
+    n.connect(ahead).unwrap();
+    wait("the one ahead", || n.peer_count_established() == 1);
+    // It looks where it stands once a second.
+    std::thread::sleep(Duration::from_secs(3));
+    let mut source = Raw::to(&n, SEALS_VERSION, 1);
+    source.seal(&of(made(1), Side::Funder, 5, true));
+    std::thread::sleep(Duration::from_secs(3));
+    let state = n.seal_info().unwrap().state;
+    assert_eq!((state.channels, state.queued), (0, 1));
+    assert_eq!((state.tables_read, state.tables_going), (0, 0));
+    // The block it lacked.
+    let b = n.with_chain(|c| candidate(c, &[], 1));
+    n.with_chain(|c| c.connect(&b, b.header.time + 1)).unwrap();
+    wait("the seal is taken", || {
+        number(&n, made(1), Side::Funder) == 5
+    });
+    wait("the one it called is asked", || {
+        n.seal_info().unwrap().state.tables_read == 1
+    });
 }
 
 /// The funding of a channel in a block, then a longer branch without it, then

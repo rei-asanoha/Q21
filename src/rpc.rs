@@ -4550,6 +4550,7 @@ impl RpcContext {
             .set("limit", of(|s| s.limit as u64))
             .set("file_bytes", Json::u64(info.map_or(0, |i| i.file_bytes)))
             .set("last_write", last.map(Json::u64).unwrap_or(Json::Null))
+            .set("peers", of(|s| s.peers as u64))
             .set("queued", of(|s| s.queued as u64))
             .set("waiting_for_a_block", of(|s| s.waiting as u64))
             .set("tables_read", of(|s| s.tables_read as u64))
