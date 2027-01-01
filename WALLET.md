@@ -56,7 +56,10 @@ journal, beside the wallet in the data folder, and the code does not hold it:
   needs nothing from you — no payment, no code, nothing to install. That close is in
   their hands: having kept every state, they can close at an older one,
   more favorable to them, and a restored wallet has nothing left to punish
-  it with — the secrets it needs were in the journal. Do not open a new
+  it with — the secrets it needs were in the journal. In a [sealed
+  channel](NETWORK.md#seals-kept-by-every-node) the nodes of the network have
+  them, and do it in its place: what they take back is on your channel key,
+  which the code gives, and comes to the wallet by itself. Do not open a new
   channel with that person before their close is confirmed;
 - a data folder restored from an **older copy** is recognised the first time
   the channel reconnects: the copy refuses to pay or to close, and says why.
@@ -335,7 +338,18 @@ Both wallets need 0.5.5 or later; the button shows only then.
 - **A sealed channel** answers an old balance put on the chain without your
   signature: the page and the closing are the same. See
   [NETWORK.md](NETWORK.md#sealed-channels) for which channels are sealed and
-  from which block. `channellist` says it of each channel (`sealed`). After
+  from which block. `channellist` says it of each channel (`sealed`). The
+  other nodes of the network answer too, while your wallet is off: see
+  [what they do, what it does not cover, and what everybody
+  learns](NETWORK.md#seals-kept-by-every-node). In short: that this channel
+  has just made a payment, and how many it has made; not who, nor how much.
+- **Never close a channel from an older copy of your data folder.** In a
+  sealed channel its balance is an old one, and the whole network takes back
+  what it leaves you, not only the other wallet if it is running. The wallet
+  recognises an older copy as soon as it talks to the other side: let it do so
+  first. What you receive back after a loss comes from the backup code, not
+  from an old folder.
+- **The end of a sealed channel.** After
   about 262,000 payments such a channel takes no more: close it and open
   another one.
 

@@ -1693,7 +1693,7 @@ const CHANNELPAY_SETTLE_WAIT: std::time::Duration = std::time::Duration::from_se
 /// `local_balance` is ours irrevocably; `pending_incoming` is paid to us in
 /// the latest state but not yet irrevocable.
 #[cfg(feature = "mldsa")]
-fn channel_json(s: crate::channel::manager::ChannelSummary) -> Json {
+fn channel_json(s: crate::channel::manager::ChannelSummary) -> crate::json::JsonObj {
     Json::obj()
         .set("channel_id", Json::str(s.channel_id.to_hex()))
         .set("peer", Json::u64(s.peer))
@@ -1786,7 +1786,6 @@ fn channel_json(s: crate::channel::manager::ChannelSummary) -> Json {
                 None => Json::Null,
             },
         )
-        .build()
 }
 
 /// The fee a channel funding transaction pays, in units. The node funds
@@ -3030,7 +3029,10 @@ impl RpcContext {
     fn channellist(&self) -> Result<Json, Json> {
         let mgr = self.channels()?;
         Ok(Json::array(
-            mgr.list().into_iter().map(channel_json).collect(),
+            mgr.list()
+                .into_iter()
+                .map(|s| channel_json(s).build())
+                .collect(),
         ))
     }
 
@@ -3038,8 +3040,16 @@ impl RpcContext {
     fn channelinfo(&self, params: &Json) -> Result<Json, Json> {
         let mgr = self.channels()?;
         let cid = self.channel_id_param(params)?;
-        mgr.info(cid)
-            .map(channel_json)
+        let info = mgr.info(cid);
+        let told = info.as_ref().and_then(|s| self.node.seal_told(&s.funding?));
+        let seal = told.map_or(Json::Null, |t| {
+            Json::obj()
+                .set("number", Json::u64(t.number.into()))
+                .set("told", Json::u64(t.told as u64))
+                .set("heard_back", Json::Bool(t.heard_back))
+                .build()
+        });
+        info.map(|s| channel_json(s).set("seal", seal).build())
             .ok_or_else(|| rpc_error(ERR_NOT_FOUND, "unknown channel"))
     }
 
@@ -4565,6 +4575,7 @@ impl RpcContext {
             .set("pages_told", of(|s| s.counts.pages_told))
             .set("pages_read", of(|s| s.counts.pages_read))
             .set("repaired", of(|s| s.counts.repaired))
+            .set("penalties", Json::u64(info.map_or(0, |i| i.penalties)))
             .build()
     }
 
@@ -10241,7 +10252,7 @@ mod tests {
             splice_refused: false,
             funding_gone: false,
         };
-        let j = channel_json(s);
+        let j = channel_json(s).build();
         for field in [
             "channel_id",
             "peer",

@@ -351,11 +351,11 @@ protocol number, below 7, and is never offered one.
 
 A payment channel opened between two nodes that both know how is **sealed**:
 what an old balance leaves the person who publishes it stands behind that
-branch, and the wallet of the person cheated answers with a transaction that
-needs no signature. It pays the channel key of that person, and the wallet
-claims it from there, as it does what any close leaves. Nothing else changes
-for the two people. Their wallet must still be running within the delay to
-answer.
+branch, and is answered with a transaction that needs no signature. It pays
+the channel key of the person cheated, and their wallet claims it from there,
+as it does what any close leaves. That wallet makes the answer if it is
+running; so does every node that holds the [seal](#seals-kept-by-every-node)
+of the channel, whether it is or not. Nothing else changes for the two people.
 
 A sealed channel opens from 150 blocks after the height of the rule: block
 15,200 on testnet, the first block on regtest ([`src/seal.rs`](src/seal.rs)).
@@ -370,8 +370,7 @@ and another opened, to change it.
 
 If a reorganization ever took such a channel back under block 15,050, an old
 balance published there would wait for that block, on both sides: the person
-who cheated cannot take it sooner either. The wallet cheated must then run
-again after block 15,050, within the delay of the channel.
+who cheated cannot take it sooner either. The answer is made at that block.
 
 The secrets of a side are one chain, each the hash of the next: the latest
 says all those before it. The chain holds 262,144 of them, about as many
@@ -394,9 +393,51 @@ In a sealed channel, the latest secret a side has given up is enough, for
 anybody, to answer an old balance. A **seal** is that secret, told to the
 network: 73 bytes, or 286 the first time, with the condition of the channel.
 Every node from protocol 8 on keeps the seals of the channels it hears of,
-checks them against its own chain, and passes them on. In this version nothing
-is done with them yet, and no wallet sends one: what a node keeps is there for
-the next one.
+checks them against its own chain, and passes them on.
+
+**An old balance enters a block.** Every node that holds the seal of the
+channel makes the penalty: it takes back what the old balance left the person
+who published it, and pays the person cheated. That person may be off, or have
+lost the computer: the coins wait on their channel key, which the backup code
+gives back. All these nodes make the same transaction, to the byte, for its
+fee is the most the rule allows: 0.0002 Q21, or one part in 10,000 above 2
+Q21. It enters their pools even when those are full, goes to the peers, earlier
+releases included, and is given again at each new block until no
+reorganization can undo it ([`src/seals/tower.rs`](src/seals/tower.rs)). A
+node that was off, or that starts from a snapshot, looks for the old balances
+of the last 2,736 blocks when it starts.
+
+**A wallet tells the seals of its channels.** Within a second of each payment,
+to all its peers but one, drawn among those it has called. When that one says
+the seal back, it has gone through the network; when it has not after three
+seconds, it is told too. With two peers or fewer, all are told at once. At a
+start, nothing is told for a minute, and only what the peers do not show to
+have. When the wallet stops, what is not known to have gone through leaves
+first ([`src/seals/own.rs`](src/seals/own.rs)).
+
+**What everybody learns.** Until now nobody could tell that a channel was
+used at all. A seal says that this channel, by its funding output, has just
+made a payment, and its number is how many it has made since it was opened.
+Not who paid, nor how much: both sides give up a state at each payment. The
+peers of a wallet, which hear of it first, can guess that the channel is its
+own.
+
+**What it does not cover:**
+
+- a wallet that dies in the second after a payment, before its seal has left;
+- a wallet all of whose peers belong to the person who pays, or keep quiet, or
+  run an earlier release;
+- miners who leave the penalty out of every block for the whole delay;
+- the first payment of a channel, if the block that closes it comes while that
+  payment is being made: no node knows the channel yet;
+- a chain that stands still: no seal is passed on while the last block is
+  older than a day;
+- a reorganization of six blocks or more, if the person who opened the channel
+  spends the coins of the opening elsewhere: see [WALLET.md](WALLET.md);
+- a network, or a node, that carries more channels than it has room for, all
+  worth more than this one;
+- channels opened before block 15,200, which have no seal: their wallet must be
+  running within the delay, as before.
 
 What it takes: at most 200,000 channels, 80 MB of memory; `seals.log` in the
 data folder, 50 MB at that size; and a quarter of one processor at the worst,
@@ -428,7 +469,10 @@ curl -s -H "Authorization: Bearer $(cat rpc.token)" \
 
 It answers how many channels are kept, the size of the file and when it was
 last written, what waits, and what was heard, dropped, checked and passed on
-since the start.
+since the start; `penalties` is how many old balances this node has answered
+meanwhile. `channelinfo` says of one's own channel, under `seal`, the number of
+the last seal, how many peers were told it, and `heard_back`: whether a peer
+that was not told has said it.
 
 ## The testnet entry points, today
 
