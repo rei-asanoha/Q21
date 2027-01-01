@@ -21,28 +21,38 @@
 //! is one entry.
 //!
 //! So an entry leaves that many blocks after its output did, and is as good
-//! as before if the output comes back. The caller tells every block that
-//! enters or leaves the chain, in order ([`Table::connect`],
-//! [`Table::disconnect`]), and once, at a start, the state of the chain
-//! ([`Table::settle`]), which repairs whatever was missed.
+//! as before if the output comes back. The table is not told what each block
+//! does: at each new tip it is compared with the unspent outputs
+//! ([`settle`]), so that nothing can be missed, whatever happened to the
+//! chain or to this node meanwhile. It is held for one page of entries at a
+//! time.
 
 use super::log::Record;
 use super::{standing, Entry, Held, Outputs, Seal, Side};
-use crate::block::Block;
 use crate::channel::MAX_DELAY;
 use crate::consensus::MAX_REORG_DEPTH;
+use crate::hash::Hash256;
 use crate::tx::OutPoint;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+use std::sync::{Mutex, MutexGuard};
 
-/// The most entries a node keeps.
-pub const LIMIT: usize = 1_000_000;
+/// The most entries a node keeps: 80 MB of memory, on machines of which the
+/// smallest has less than one GB, and far more channels than there are.
+pub const LIMIT: usize = 200_000;
+
+/// How many entries are read at a time, the table being held.
+const PAGE: usize = 1_024;
 
 struct Kept {
     entry: Entry,
-    /// The height of the block that spent the output, or that made it and
-    /// was taken back; `None` while the output is there.
+    /// The height at which the output was found gone; `None` while it is
+    /// there.
     gone: Option<u64>,
+    /// For each side, whether the secret held was hashed in this run: one
+    /// read from the file is only as good as its checksum, until a later
+    /// seal is found to lead to it.
+    proven: [bool; 2],
 }
 
 impl Kept {
@@ -230,6 +240,7 @@ impl Table {
             return false;
         }
         kept.entry.latest[seal.side.at()] = Some((seal.k, seal.x));
+        kept.proven[seal.side.at()] = !self.changes.reading;
         self.changes.add(|| Record::Later(seal.clone()));
         true
     }
@@ -245,8 +256,12 @@ impl Table {
         self.changes
             .add(|| Record::Entry(funding, Box::new(entry.clone())));
         self.by_value.insert((entry.value, funding));
-        self.kept
-            .insert(funding, Box::new(Kept { entry, gone: None }));
+        let kept = Kept {
+            entry,
+            gone: None,
+            proven: [!self.changes.reading; 2],
+        };
+        self.kept.insert(funding, Box::new(kept));
         true
     }
 
@@ -283,64 +298,60 @@ impl Table {
         });
     }
 
-    /// A block enters the chain, at its end.
-    pub fn connect(&mut self, block: &Block) {
-        if self.is_empty() {
-            return;
-        }
-        let height = block.header.height;
-        // Made again by another branch. First, for one made and spent here.
-        if !self.leaving.is_empty() {
-            for o in made(block) {
-                self.mark(&o, None);
-            }
-        }
-        for o in spent(block) {
-            self.mark(o, Some(height));
-        }
-        self.leave(height);
+    /// The outputs of the next `most` entries after `after`.
+    pub fn outputs(&self, after: Option<OutPoint>, most: usize) -> Vec<OutPoint> {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let next = self.kept.range((from, Bound::Unbounded)).take(most);
+        next.map(|(o, _)| *o).collect()
     }
 
-    /// The last block leaves the chain.
-    pub fn disconnect(&mut self, block: &Block) {
-        if self.is_empty() {
-            return;
-        }
-        for o in spent(block) {
-            self.mark(o, None);
-        }
-        for o in made(block) {
-            self.mark(&o, Some(block.header.height));
+    /// Brings entries in line with the chain: which of their outputs are
+    /// `there`, the last block being at `tip`. An output first found gone is
+    /// gone since that block. One known to be gone stays so since when it
+    /// was, unless that was above `sure`, in a block that is no longer in the
+    /// chain: then from now on. An entry may so stay longer than it had to,
+    /// never less; but for a funding that a reorganization unmade, and that
+    /// was made and spent again between two looks at the chain.
+    fn follow(&mut self, outputs: &[OutPoint], there: &[bool], tip: u64, sure: u64) {
+        for (o, there) in outputs.iter().zip(there) {
+            let gone = match self.gone(o) {
+                _ if *there => None,
+                Some(since) if since <= sure.min(tip) => Some(since),
+                _ => Some(tip),
+            };
+            self.mark(o, gone);
         }
     }
 
-    /// Brings every entry in line with the chain: to be called at a start,
-    /// once the node is at the tip of the network, for the blocks that came
-    /// or went while the table was not told. An output found gone without
-    /// one's knowing when is taken as gone since the last block: its entry
-    /// stays a little longer than it had to, never less.
-    pub fn settle(&mut self, chain: &impl Outputs) {
-        let tip = chain.tip();
-        let moved: Vec<(OutPoint, Option<u64>)> = self
-            .kept
-            .iter()
-            .filter_map(|(o, kept)| {
-                let gone = match kept.gone {
-                    _ if chain.unspent(o).is_some() => None,
-                    Some(since) if since <= tip => Some(since),
-                    _ => Some(tip),
-                };
-                (gone != kept.gone).then_some((*o, gone))
-            })
-            .collect();
-        for (o, gone) in moved {
-            self.mark(&o, gone);
+    /// The secret held for a side, and the start of its chain, when it was
+    /// read from the file and nothing has confirmed it in this run.
+    pub fn unproven(&self, funding: &OutPoint, side: Side) -> Option<(u32, [u8; 32], Hash256)> {
+        let kept = self.kept.get(funding)?;
+        let (k, x) = kept.entry.latest(side)?;
+        (!kept.proven[side.at()]).then_some((k, x, kept.entry.starts[side.at()]))
+    }
+
+    /// That secret was hashed down to its start: `right`, it stays; else the
+    /// file was wrong, and the side has given up nothing that is known.
+    pub fn judged(&mut self, funding: &OutPoint, side: Side, right: bool) {
+        let Some(kept) = self.kept.get_mut(funding) else {
+            return;
+        };
+        kept.proven[side.at()] = true;
+        if right {
+            return;
         }
-        self.leave(tip);
+        kept.entry.latest[side.at()] = None;
+        let (entry, gone) = (kept.entry.clone(), kept.gone);
+        self.changes
+            .add(|| Record::Entry(*funding, Box::new(entry)));
+        if let Some(since) = gone {
+            self.changes.add(|| Record::Gone(*funding, since));
+        }
     }
 
     /// Lets go of the entries whose time has come, the tip being at `tip`.
-    fn leave(&mut self, tip: u64) {
+    pub(super) fn leave(&mut self, tip: u64) {
         while self.leaving.first().is_some_and(|(at, _)| *at <= tip) {
             if let Some((_, o)) = self.leaving.pop_first() {
                 self.remove(&o);
@@ -349,27 +360,37 @@ impl Table {
     }
 }
 
-/// The outputs that a block spends.
-fn spent(block: &Block) -> impl Iterator<Item = &OutPoint> {
-    let inputs = block.transactions.iter().flat_map(|tx| &tx.inputs);
-    inputs.map(|i| &i.prev_out)
+/// The table, whatever happened to a thread that held it: every change of it
+/// is whole before the next begins, and it holds nothing that cannot be
+/// learned again.
+pub fn lock(table: &Mutex<Table>) -> MutexGuard<'_, Table> {
+    table.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The outputs that a block makes.
-fn made(block: &Block) -> impl Iterator<Item = OutPoint> + '_ {
-    block.transactions.iter().flat_map(|tx| {
-        let txid = tx.txid();
-        (0..tx.outputs.len() as u32).map(move |index| OutPoint { txid, index })
-    })
+/// Brings the whole table in line with the chain: at each new tip, and at a
+/// start, once the node has the chain of the network; before, it would find
+/// every output missing. `sure` is the height up to which the chain is the
+/// one it was at the last call: the fork of a reorganization, or anything
+/// above the tip. The table is held for a page at a time.
+pub fn settle(table: &Mutex<Table>, chain: &impl Outputs, sure: u64) {
+    let mut after = None;
+    loop {
+        let page = lock(table).outputs(after, PAGE);
+        if page.is_empty() {
+            break;
+        }
+        after = page.last().copied();
+        let (tip, there) = chain.there(&page);
+        lock(table).follow(&page, &there, tip, sure);
+    }
+    lock(table).leave(chain.tip());
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::tests::Rng;
     use super::*;
-    use crate::block::BlockHeader;
-    use crate::hash::Hash256;
-    use crate::tx::{Transaction, TxIn, TxOut, Witness};
+    use crate::tx::TxOut;
     use crate::utxo::{UtxoEntry, UtxoSet};
 
     const DELAY: u16 = 1_440;
@@ -427,35 +448,10 @@ pub(super) mod tests {
         }
     }
 
-    pub fn spending(o: OutPoint) -> Transaction {
-        Transaction {
-            version: 1,
-            inputs: vec![TxIn {
-                prev_out: o,
-                witness: Witness::default(),
-                sequence: u32::MAX,
-            }],
-            outputs: vec![coin(), coin()],
-            lock_time: 0,
-        }
-    }
-
-    pub fn block(height: u64, transactions: Vec<Transaction>) -> Block {
-        Block {
-            header: BlockHeader {
-                version: 1,
-                prev_block: Hash256::ZERO,
-                merkle_root: Hash256::ZERO,
-                uncles_root: Hash256::ZERO,
-                miner: Hash256::ZERO,
-                time: 0,
-                bits: 0,
-                height,
-                nonce: 0,
-            },
-            transactions,
-            uncles: Vec::new(),
-        }
+    /// The output of channel `n` is found gone, or there, at that height.
+    pub fn found(t: &mut Table, n: u64, there: bool, tip: u64) {
+        t.follow(&[out(n)], &[there], tip, u64::MAX);
+        t.leave(tip);
     }
 
     /// Every index of the table says the same thing.
@@ -510,7 +506,7 @@ pub(super) mod tests {
         assert!(t.keep(out(4), entry(51, 2, 0), &THERE));
         assert_eq!(outputs(&t), [out(1), out(3), out(4)]);
         // Room again.
-        t.connect(&block(100, vec![spending(out(1))]));
+        found(&mut t, 1, false, 100);
         t.leave(u64::MAX);
         assert_eq!(outputs(&t), [out(3), out(4)]);
         assert_eq!(t.held(&out(5)), Held::Nothing { above: 0 });
@@ -549,7 +545,7 @@ pub(super) mod tests {
         assert!(!t.keep(out(1), entry(9, 1, 0), &All(true, 1)), "too early");
         assert!(t.is_empty());
         assert!(t.keep(out(1), entry(9, 1, 0), &THERE));
-        t.connect(&block(101, vec![spending(out(1))]));
+        found(&mut t, 1, false, 101);
         assert!(t.keep(out(1), entry(9, 2, 0), &All(false, 101)));
         assert_eq!(t.get(&out(1)), Some(&*entry(9, 2, 0)));
         assert_eq!(t.gone(&out(1)), Some(101));
@@ -565,7 +561,8 @@ pub(super) mod tests {
             e.delay = delay;
             t.keep(out(1), e, &THERE);
             t.keep(out(2), entry(9, 1, 0), &THERE);
-            t.connect(&block(1_000, vec![spending(out(7)), spending(out(1))]));
+            found(&mut t, 7, false, 1_000);
+            found(&mut t, 1, false, 1_000);
             assert_eq!(t.gone(&out(1)), Some(1_000));
             assert_eq!(t.gone(&out(2)), None);
             let mut height = 1_000;
@@ -573,7 +570,7 @@ pub(super) mod tests {
                 sound(&t);
                 height += 1;
                 assert!(height < 10_000, "it never leaves");
-                t.connect(&block(height, Vec::new()));
+                found(&mut t, 1, false, height);
             }
             assert_eq!(outputs(&t), [out(2)], "the other stays");
             height - 1_000
@@ -592,24 +589,20 @@ pub(super) mod tests {
     fn a_reorganization_gives_the_channel_back() {
         let mut t = Table::default();
         t.keep(out(1), entry(9, 1, 0), &THERE);
-        let spend = block(1_000, vec![spending(out(1))]);
-        t.connect(&spend);
+        found(&mut t, 1, false, 1_000);
         t.keep(out(1), entry(9, 3, 0), &THERE);
         // The deepest one a node accepts takes back blocks 1,000 to 1,719.
         for height in 1_001..1_720 {
-            t.connect(&block(height, Vec::new()));
+            found(&mut t, 1, false, height);
         }
-        for height in (1_001..1_720).rev() {
-            t.disconnect(&block(height, Vec::new()));
-        }
-        t.disconnect(&spend);
-        assert_eq!(t.gone(&out(1)), None);
-        for height in 1_000..5_000 {
-            t.connect(&block(height, Vec::new()));
+        assert_eq!(t.gone(&out(1)), Some(1_000));
+        for height in 1_721..5_000 {
+            found(&mut t, 1, true, height);
         }
         assert_eq!(t.get(&out(1)), Some(&*entry(9, 3, 0)));
+        assert_eq!(t.gone(&out(1)), None);
         sound(&t);
-        t.connect(&block(5_000, vec![spending(out(1))]));
+        found(&mut t, 1, false, 5_000);
         assert_eq!(t.gone(&out(1)), Some(5_000));
         t.leave(5_000 + 720 + 1_439);
         assert_eq!(outputs(&t), [out(1)]);
@@ -617,47 +610,23 @@ pub(super) mod tests {
         assert_eq!(outputs(&t), []);
     }
 
-    /// It takes back the block that made the funding: the entry waits, and
-    /// is whole again when another branch makes the same output.
+    /// After a reorganization, a spend that is in the chain still, but was
+    /// seen above the fork, may be in any later block of the new branch: it
+    /// counts from now. One below the fork has not moved.
     #[test]
-    fn a_reorganization_takes_the_funding_away() {
-        let funding = spending(out(50));
-        let made = OutPoint {
-            txid: funding.txid(),
-            index: 1,
-        };
+    fn a_spend_seen_above_the_fork_counts_again() {
         let mut t = Table::default();
-        t.keep(made, entry(9, 1, 0), &THERE);
-        let first = block(1_000, vec![funding.clone()]);
-        t.disconnect(&first);
-        assert_eq!(t.gone(&made), Some(1_000));
-        t.connect(&block(1_000, vec![spending(out(51))]));
-        assert_eq!(t.gone(&made), Some(1_000));
-        t.connect(&block(1_001, vec![funding.clone()]));
-        assert_eq!(t.gone(&made), None);
-        sound(&t);
-        // Made and spent by one block, in whatever order it says them; then
-        // that block taken back.
-        for turned in [false, true] {
-            let mut both = vec![funding.clone(), spending(made)];
-            if turned {
-                both.reverse();
-            }
-            let both = block(1_002, both);
-            t.disconnect(&block(1_001, vec![funding.clone()]));
-            t.connect(&both);
-            assert_eq!(t.gone(&made), Some(1_002));
-            t.disconnect(&both);
-            assert_eq!(t.gone(&made), Some(1_002));
-            t.connect(&block(1_001, vec![funding.clone()]));
-            assert_eq!(t.gone(&made), None);
+        for n in [1, 2] {
+            t.keep(out(n), entry(9, 1, 0), &THERE);
         }
-        // Never made again.
-        t.disconnect(&first);
-        t.leave(1_000 + 720 + 1_439);
-        assert_eq!(outputs(&t), [made]);
-        t.connect(&block(1_000 + 720 + 1_440, Vec::new()));
-        assert_eq!(outputs(&t), []);
+        found(&mut t, 1, false, 1_000);
+        found(&mut t, 2, false, 1_001);
+        let both = [out(1), out(2)];
+        t.follow(&both, &[false; 2], 1_600, 1_000);
+        assert_eq!(both.map(|o| t.gone(&o)), [Some(1_000), Some(1_600)]);
+        t.follow(&both, &[false; 2], 1_601, u64::MAX);
+        assert_eq!(both.map(|o| t.gone(&o)), [Some(1_000), Some(1_600)]);
+        sound(&t);
     }
 
     /// At a start the chain has the last word: an output found gone counts
@@ -686,14 +655,17 @@ pub(super) mod tests {
         }
         let state = |t: &Table| (1..=5).map(|n| t.gone(&out(n))).collect::<Vec<_>>();
         assert_eq!(state(&t), [None, Some(900), Some(900), None, Some(7_000)]);
-        t.settle(&(&set, 1_000));
-        assert_eq!(state(&t), [None, Some(900), None, Some(1_000), Some(1_000)]);
-        sound(&t);
+        let t = Mutex::new(t);
+        settle(&t, &(&set, 1_000), u64::MAX);
+        assert_eq!(
+            state(&lock(&t)),
+            [None, Some(900), None, Some(1_000), Some(1_000)]
+        );
         // And the same start lets go of what has waited enough.
-        t.settle(&(&set, 900 + 720 + 1_440));
-        assert_eq!(outputs(&t), [out(1), out(3), out(4), out(5)]);
-        t.settle(&(&set, 1_000 + 720 + 1_440));
-        assert_eq!(outputs(&t), [out(1), out(3)]);
+        settle(&t, &(&set, 900 + 720 + 1_440), u64::MAX);
+        assert_eq!(outputs(&lock(&t)), [out(1), out(3), out(4), out(5)]);
+        settle(&t, &(&set, 1_000 + 720 + 1_440), u64::MAX);
+        assert_eq!(outputs(&lock(&t)), [out(1), out(3)]);
     }
 
     /// What changes nothing is not told to the file.
@@ -701,17 +673,72 @@ pub(super) mod tests {
     fn what_did_not_change_is_not_written() {
         let mut t = Table::default();
         t.keep(out(1), entry(9, 1, 0), &THERE);
-        let spend = block(1_000, vec![spending(out(1))]);
-        t.connect(&spend);
+        found(&mut t, 1, false, 1_000);
         let gone = Record::Gone(out(1), 1_000);
         assert_eq!(pending(&t)[1..], [gone]);
         t.changes();
-        t.connect(&spend);
-        t.connect(&block(1_001, vec![spending(out(7))]));
-        t.disconnect(&block(1_001, vec![spending(out(7))]));
+        found(&mut t, 1, false, 1_001);
+        found(&mut t, 7, true, 1_001);
         t.keep(out(1), entry(9, 1, 0), &THERE);
-        t.settle(&All(false, 1_001));
+        t.judged(&out(1), Side::Funder, true);
+        t.judged(&out(7), Side::Funder, false);
         assert_eq!(pending(&t), []);
+    }
+
+    /// A table of several pages is compared whole, each entry once.
+    #[test]
+    fn every_page_of_the_table_is_compared() {
+        let n = 2 * PAGE as u64 + 3;
+        let mut t = Table::default();
+        for n in 0..n {
+            t.keep(out(n), entry(9, 1, 0), &THERE);
+        }
+        let t = Mutex::new(t);
+        settle(&t, &All(false, 200), u64::MAX);
+        let marks = state(&lock(&t));
+        assert!(marks.iter().all(|(.., gone)| *gone == Some(200)));
+        assert_eq!(marks.len() as u64, n);
+        settle(&t, &All(true, 201), u64::MAX);
+        assert!(state(&lock(&t)).iter().all(|(.., gone)| gone.is_none()));
+    }
+
+    /// A secret read from the file is trusted until somebody is to be
+    /// punished on its word. Found wrong, the side starts again from nothing;
+    /// the other side, and the fact that the output is gone, stay.
+    #[test]
+    fn a_secret_of_the_file_is_confirmed_or_forgotten() {
+        let told = |gone: bool| {
+            let mut all = vec![Record::Entry(out(1), entry(9, 3, 2))];
+            all.extend(gone.then_some(Record::Gone(out(1), 50)));
+            Table::read(5, all.into_iter())
+        };
+        let held = |t: &Table, side| t.unproven(&out(1), side).map(|(k, ..)| k);
+        for gone in [false, true] {
+            let mut t = told(gone);
+            assert_eq!(held(&t, Side::Funder), Some(3));
+            assert_eq!(held(&t, Side::Acceptor), Some(2));
+            assert_eq!(held(&t, Side::Funder), Some(3), "until it is looked at");
+            t.judged(&out(1), Side::Acceptor, true);
+            assert_eq!(held(&t, Side::Acceptor), None);
+            assert_eq!(t.get(&out(1)), Some(&*entry(9, 3, 2)));
+            t.judged(&out(1), Side::Funder, false);
+            assert_eq!(held(&t, Side::Funder), None);
+            assert_eq!(t.get(&out(1)), Some(&*entry(9, 0, 2)));
+            // The file says it too.
+            let first = std::iter::once(Record::Entry(out(1), entry(9, 3, 2)));
+            let again = Table::read(5, first.chain(t.changes().0));
+            assert_eq!(state(&again), state(&t));
+            assert_eq!(t.gone(&out(1)), gone.then_some(50));
+        }
+        // A later seal confirms the one it led to, and is proven itself; so
+        // is what this run checked from the start.
+        let mut t = told(false);
+        t.keep(out(1), entry(9, 4, 0), &THERE);
+        assert_eq!(held(&t, Side::Funder), None);
+        assert_eq!(held(&t, Side::Acceptor), Some(2));
+        t.keep(out(2), entry(9, 4, 1), &THERE);
+        assert_eq!(t.unproven(&out(2), Side::Funder), None);
+        assert_eq!(t.unproven(&out(3), Side::Funder), None);
     }
 
     /// A file can say a thing twice, and stop anywhere: each record leaves
@@ -745,108 +772,97 @@ pub(super) mod tests {
     }
 
     /// A chain that grows and is rewritten at random, up to the deepest a
-    /// node accepts, the table being told or restarted. Whatever happens, a
-    /// channel whose funding is unspent has its entry, unmarked; and one
-    /// whose funding is gone for good has none.
+    /// node accepts, looked at after each block or after several. Whatever
+    /// happens, a channel whose funding is unspent has its entry, unmarked;
+    /// and one whose funding is gone for good has none.
     #[test]
     fn the_table_follows_any_chain() {
-        const FUNDINGS: u64 = 6;
-        let (mut returns, mut losses) = (0, 0);
-        for seed in 0..6 {
-            let mut rng = Rng(0xc4a1 + seed);
-            let mut t = Table::default();
-            let mut set = UtxoSet::new();
-            let mut chain = vec![block(0, Vec::new())];
-            let mut undo = vec![Default::default()];
-            // The transaction that funds each channel, and the one that
-            // spends it.
-            let funding: Vec<Transaction> = (0..FUNDINGS).map(|n| spending(out(n))).collect();
-            let made: Vec<OutPoint> = funding
-                .iter()
-                .map(|tx| OutPoint {
-                    txid: tx.txid(),
-                    index: 0,
-                })
-                .collect();
-            for n in 0..FUNDINGS {
-                set.insert(
-                    out(n),
-                    UtxoEntry {
-                        output: coin(),
-                        height: 0,
-                        is_coinbase: false,
-                    },
-                );
+        const FUNDINGS: usize = 6;
+        /// The fundings there are at each height.
+        struct There<'a>(&'a [[bool; FUNDINGS]]);
+        impl Outputs for There<'_> {
+            fn unspent(&self, o: &OutPoint) -> Option<UtxoEntry> {
+                let n = (0..FUNDINGS).find(|n| out(*n as u64) == *o)?;
+                self.0.last()?[n].then(|| THERE.unspent(o)).flatten()
             }
+            fn tip(&self) -> u64 {
+                self.0.len() as u64 - 1
+            }
+        }
+        let (mut returns, mut losses) = (0, 0);
+        for seed in 0..12 {
+            let mut rng = Rng(0xc4a1 + seed);
+            let t = Mutex::new(Table::default());
+            let mut chain = vec![[false; FUNDINGS]];
             // Since when each entry has been without its output.
-            let mut away: Vec<Option<u64>> = vec![None; FUNDINGS as usize];
-            let mut kept = vec![false; FUNDINGS as usize];
+            let mut away = [None; FUNDINGS];
+            let mut kept = [false; FUNDINGS];
             for _ in 0..400 {
                 let back = if rng.one_in(4) {
-                    rng.below(MAX_REORG_DEPTH + 1).min(chain.len() as u64 - 1)
+                    (rng.below(MAX_REORG_DEPTH + 1) as usize).min(chain.len() - 1)
                 } else {
                     0
                 };
-                for _ in 0..back {
-                    let last = chain.pop().unwrap();
-                    set.undo(&undo.pop().unwrap());
-                    t.disconnect(&last);
-                }
-                let more = back
-                    + if rng.one_in(3) {
-                        rng.below(900)
-                    } else {
-                        1 + rng.below(3)
-                    };
-                for _ in 0..more {
-                    let height = chain.len() as u64;
-                    let mut txs = Vec::new();
+                chain.truncate(chain.len() - back);
+                let fork = chain.len() as u64 - 1;
+                let most = if rng.one_in(3) { 900 } else { 3 };
+                let more = back + 1 + rng.below(most) as usize;
+                let mut looked = false;
+                for left in (0..more).rev() {
+                    let mut now = chain[chain.len() - 1];
+                    let mut made = false;
                     if rng.one_in(60) {
-                        let n = rng.below(FUNDINGS);
-                        if set.contains(&out(n)) {
-                            txs.push(funding[n as usize].clone());
-                        } else if set.contains(&made[n as usize]) {
-                            txs.push(spending(made[n as usize]));
+                        // Made or spent; what is spent never comes back but
+                        // by a reorganization.
+                        let n = rng.below(FUNDINGS as u64) as usize;
+                        let spent = chain.iter().rev().take(2_000).any(|there| there[n]);
+                        if now[n] || !spent {
+                            now[n] = !now[n];
+                            made |= now[n];
                         }
                     }
-                    let b = block(height, txs);
-                    let mut record = Default::default();
-                    for tx in &b.transactions {
-                        set.apply_transaction(tx, height, &mut record);
+                    chain.push(now);
+                    // At each block, or only once in a while: but a funding
+                    // made is seen before it is spent.
+                    if left > 0 && !made && !rng.one_in(3) {
+                        continue;
                     }
-                    t.connect(&b);
-                    chain.push(b);
-                    undo.push(record);
-                    // The seal of each channel is heard now and then.
-                    let n = rng.below(FUNDINGS * 20) as usize;
-                    if n < FUNDINGS as usize {
-                        kept[n] |= t.keep(made[n], entry(9, 1, 0), &(&set, height));
+                    let sure = if looked || back == 0 { u64::MAX } else { fork };
+                    looked = true;
+                    let there = There(&chain);
+                    settle(&t, &there, sure);
+                    let n = rng.below(FUNDINGS as u64 * 8) as usize;
+                    if n < FUNDINGS {
+                        kept[n] |= lock(&t).keep(out(n as u64), entry(9, 1, 0), &there);
                     }
-                }
-                let tip = chain.len() as u64 - 1;
-                if rng.one_in(5) {
-                    t.settle(&(&set, tip));
-                }
-                sound(&t);
-                for n in 0..FUNDINGS as usize {
-                    let there = set.contains(&made[n]);
-                    let held = t.get(&made[n]).is_some();
-                    if there && kept[n] {
-                        assert!(held, "seed {seed}: lost while its funding is there");
-                        assert_eq!(t.gone(&made[n]), None);
-                        returns += u32::from(away[n].is_some());
-                        away[n] = None;
-                    } else if kept[n] {
+                    // What is held, after each look.
+                    let t = lock(&t);
+                    let tip = chain.len() as u64 - 1;
+                    for n in 0..FUNDINGS {
+                        if !kept[n] {
+                            continue;
+                        }
+                        let o = out(n as u64);
+                        if chain[tip as usize][n] {
+                            assert!(t.get(&o).is_some(), "seed {seed}: lost");
+                            assert_eq!(t.gone(&o), None);
+                            returns += u32::from(away[n].take().is_some());
+                            continue;
+                        }
                         let since = *away[n].get_or_insert(tip);
-                        let gone = tip - since >= 720 + 1_440 + 900 + 720;
-                        assert!(!(held && gone), "seed {seed}: kept for nothing");
-                        if !held {
-                            kept[n] = false;
-                            away[n] = None;
-                            losses += 1;
+                        if t.get(&o).is_some() {
+                            assert!(tip.saturating_sub(since) < 4 * MAX_REORG_DEPTH + 2_016);
+                            continue;
                         }
+                        (kept[n], away[n]) = (false, None);
+                        losses += 1;
+                        // Never so soon that a fork could bring it back.
+                        let last = chain.iter().rposition(|there| there[n]);
+                        let depth = tip - last.map_or(0, |h| h as u64);
+                        assert!(depth > MAX_REORG_DEPTH, "seed {seed}: {depth}");
                     }
                 }
+                sound(&lock(&t));
             }
         }
         assert!(returns > 0 && losses > 0, "nothing happened");

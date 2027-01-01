@@ -37,7 +37,7 @@
 //! A file of which nothing reads is somebody's, or a later version's: it is
 //! renamed `seals.log.unread-1`, not written over.
 
-use super::table::Table;
+use super::table::{lock, Table};
 use super::{Entry, Seal, ENTRY_LEN, SHORT_LEN};
 use crate::hash::Hash256;
 use crate::own_sends::OwnSends;
@@ -47,7 +47,7 @@ use crate::tx::OutPoint;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The name of the file, in the folder of the node.
@@ -187,13 +187,6 @@ impl<R: Read> Iterator for Records<R> {
         self.good += (end + 4) as u64;
         Some(record)
     }
-}
-
-/// The table, whatever happened to a thread that held it: every change of it
-/// is whole before the next begins, and it holds nothing that cannot be
-/// learned again.
-fn lock(table: &Mutex<Table>) -> MutexGuard<'_, Table> {
-    table.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The file, and what this run knows of it.
@@ -457,8 +450,8 @@ type Between = Box<dyn FnMut(&Mutex<Table>)>;
 
 #[cfg(test)]
 mod tests {
-    use super::super::table::tests::{block, entry, out, pending, sound, spending, state, THERE};
-    use super::super::table::LIMIT;
+    use super::super::table::tests::{entry, found, out, pending, sound, state, THERE};
+    use super::super::table::{settle, LIMIT};
     use super::super::tests::Rng;
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -488,7 +481,7 @@ mod tests {
             (log, Mutex::new(table))
         }
         /// What a start finds, everything written being on the disk.
-        fn found(&self) -> Vec<(OutPoint, Entry, Option<u64>)> {
+        fn read(&self) -> Vec<(OutPoint, Entry, Option<u64>)> {
             state(&Log::open(&self.file(), LIMIT).1)
         }
         fn bytes(&self) -> Vec<u8> {
@@ -519,23 +512,20 @@ mod tests {
         fn put(t: &mut Table, n: u64, funder: u32, acceptor: u32) {
             assert!(t.keep(out(n), entry(100 + n, funder, acceptor), &THERE));
         }
-        fn spend(n: u64, height: u64) -> crate::block::Block {
-            block(height, vec![spending(out(n))])
-        }
         vec![
             |t| put(t, 1, 5, 0),
             |t| put(t, 2, 0, 7),
             |t| put(t, 1, 6, 0),
             |t| put(t, 1, 6, 9),
-            |t| t.connect(&spend(1, 300)),
+            |t| found(t, 1, false, 300),
             |t| put(t, 1, 8, 9),
             |t| put(t, 3, 1, 1),
-            |t| t.connect(&spend(2, 301)),
-            |t| t.disconnect(&spend(2, 301)),
+            |t| found(t, 2, false, 301),
+            |t| found(t, 2, true, 301),
             |t| put(t, 2, 3, 7),
-            |t| t.connect(&block(300 + 720 + 1_440, Vec::new())),
+            |t| t.leave(300 + 720 + 1_440),
             |t| put(t, 1, 1, 0),
-            |t| t.connect(&spend(3, 4_000)),
+            |t| found(t, 3, false, 4_000),
         ]
     }
 
@@ -572,7 +562,7 @@ mod tests {
             change(&mut lock(&t));
             log.tend(&t, Instant::now());
             log.next = None;
-            assert_eq!(f.found(), state(&lock(&t)));
+            assert_eq!(f.read(), state(&lock(&t)));
             assert_eq!(log.len(), f.bytes().len() as u64);
         }
         assert_eq!(state(&lock(&t)).len(), 3);
@@ -581,7 +571,7 @@ mod tests {
         let (mut log, again) = f.open();
         assert_eq!(pending(&lock(&again)), [], "read, not learned");
         log.tend(&again, Instant::now());
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
         assert_eq!(log.len(), lock(&t).size());
         assert_eq!(log.len(), f.bytes().len() as u64);
         assert!(log.len() < before);
@@ -594,7 +584,7 @@ mod tests {
         let f = Folder::new();
         let (mut log, t) = f.open();
         log.tend(&t, Instant::now());
-        lock(&t).connect(&block(5, vec![spending(out(1))]));
+        found(&mut lock(&t), 1, false, 5);
         log.tend(&t, Instant::now());
         assert_eq!(f.names(), [""; 0]);
     }
@@ -629,18 +619,18 @@ mod tests {
                 }
                 let g = Folder::new();
                 std::fs::write(g.file(), &cut).unwrap();
-                assert_eq!(&g.found(), want, "cut at {n}, then {rest:?}");
+                assert_eq!(&g.read(), want, "cut at {n}, then {rest:?}");
                 if rest.is_some() && n % 16 != 0 {
                     continue;
                 }
                 let (mut log, t) = g.open();
                 assert!(keep(&t, 9, 2, 2));
                 log.tend(&t, Instant::now());
-                assert_eq!(g.found(), state(&lock(&t)));
+                assert_eq!(g.read(), state(&lock(&t)));
                 // Kept aside only when nothing of it reads.
                 let nothing = n < at[1].0 && ![0, MAGIC.len()].contains(&cut.len());
                 assert_eq!(g.names().len(), 1 + usize::from(nothing), "{n}");
-                assert_eq!(g.found().len(), want.len() + 1);
+                assert_eq!(g.read().len(), want.len() + 1);
             }
         }
     }
@@ -665,7 +655,7 @@ mod tests {
             std::fs::write(f.file(), &damaged).unwrap();
             let whole = at.iter().rev().find(|(len, _)| *len <= n);
             let want = whole.map_or(&at[0].1, |(_, state)| state);
-            assert_eq!(&f.found(), want, "byte {n}");
+            assert_eq!(&f.read(), want, "byte {n}");
         }
     }
 
@@ -683,7 +673,7 @@ mod tests {
             keep(&t, 1, 1, 0);
             keep(&t, 2, 1, 0);
             log.tend(&t, start);
-            let before = f.found();
+            let before = f.read();
             assert_eq!(before.len(), 2);
             // Added at the end; or, one time in two, written whole.
             log.whole = room % 2 == 1;
@@ -696,7 +686,7 @@ mod tests {
             }
             assert_eq!(lock(&t).len(), 7, "every seal is kept");
             assert_eq!(f.names(), [FILE]);
-            let found = f.found();
+            let found = f.read();
             assert!(before.iter().all(|e| found.contains(e)), "room {room}");
             if !log.failing {
                 whole_ones += 1;
@@ -707,9 +697,9 @@ mod tests {
             log.trial.room = None;
             let failed = log.next.unwrap() - RETRY;
             log.tend(&t, failed + RETRY - Duration::from_millis(1));
-            assert_eq!(f.found(), found, "before its time");
+            assert_eq!(f.read(), found, "before its time");
             log.tend(&t, failed + RETRY);
-            assert_eq!(f.found(), state(&lock(&t)));
+            assert_eq!(f.read(), state(&lock(&t)));
             assert!(!log.failing);
         }
         assert!(whole_ones > 0);
@@ -732,7 +722,7 @@ mod tests {
         log.tend(&t, start + EVERY);
         assert_eq!(f.names(), [""; 0], "not before ten minutes");
         log.tend(&t, start + RETRY);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
     }
 
     /// A folder that is no longer there, a name that cannot be written.
@@ -748,7 +738,7 @@ mod tests {
         assert!(keep(&t, 2, 1, 0));
         std::fs::create_dir_all(&f.0).unwrap();
         log.tend(&t, start + RETRY);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
     }
 
     /// A thread that died while it held the table is no reason to stop
@@ -767,7 +757,7 @@ mod tests {
         });
         assert!(died && t.is_poisoned());
         log.tend(&t, Instant::now());
-        assert_eq!(f.found().len(), 1);
+        assert_eq!(f.read().len(), 1);
     }
 
     /// What is under the name of the file and is not one gives way and is
@@ -796,7 +786,7 @@ mod tests {
             assert!(keep(&t, 1, 1, 0));
             log.tend(&t, Instant::now());
             assert_eq!(&std::fs::read(f.aside(n)).unwrap(), bytes);
-            assert_eq!(f.found(), state(&lock(&t)));
+            assert_eq!(f.read(), state(&lock(&t)));
         }
         // A folder under that name.
         std::fs::remove_file(f.file()).unwrap();
@@ -831,7 +821,7 @@ mod tests {
         log.trial.room = None;
         log.tend(&t, start + RETRY);
         assert_eq!(std::fs::read(f.aside(1)).unwrap(), b"not a file of seals");
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
     }
 
     /// A thousand calls and a thousand seals in a second: one write, one
@@ -853,7 +843,7 @@ mod tests {
         assert_eq!(f.bytes(), first);
         log.tend(&t, start + EVERY);
         assert_eq!(log.trial.done, ["append", "sync"]);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
         log.trial.done.clear();
         for s in 2..100 {
             log.tend(&t, start + s * EVERY);
@@ -916,7 +906,7 @@ mod tests {
         }
         assert!(before + 3_000 * 78 > 2 * table, "no sooner than it must");
         assert_eq!(log.len(), table);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
 
         // A table of one channel: thousands of seals before it is.
         let f = Folder::new();
@@ -931,7 +921,7 @@ mod tests {
         log.tend(&t, now);
         assert_eq!(log.trial.done, ["append", "sync"]);
         assert!(log.len() > 100 * lock(&t).size() && log.len() < SMALL);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
     }
 
     /// The table is free while the file is written whole: what it learns
@@ -955,35 +945,32 @@ mod tests {
                 1 => {
                     // Gone ahead, and behind; one leaves, one comes, and one
                     // leaves to come back poorer than it was.
-                    let gone = vec![spending(out(5)), spending(out(last - 5))];
-                    t.connect(&block(200, gone));
-                    for (n, height) in [(6, 10_000), (last - 6, 10_000), (7, 10_000)] {
-                        t.connect(&block(height, vec![spending(out(n))]));
+                    for n in [5, last - 5, 6, last - 6, 7] {
+                        found(&mut t, n, false, 10_000);
                     }
-                    t.connect(&block(10_000 + 720 + 1_440, Vec::new()));
+                    t.leave(10_000 + 720 + 1_440);
                     assert_eq!(t.len() as u64, last - 5);
                     assert!(t.keep(out(7), entry(3, 0, 1), &THERE));
                     assert!(t.keep(out(last + 9), entry(3, 4, 0), &THERE));
                 }
                 2 => {
-                    let spend = block(12_500, vec![spending(out(8)), spending(out(9))]);
-                    t.connect(&spend);
-                    let back = block(12_500, vec![spending(out(9))]);
-                    t.disconnect(&back);
+                    found(&mut t, 8, false, 12_500);
+                    found(&mut t, 9, false, 12_500);
+                    found(&mut t, 9, true, 12_501);
                 }
                 _ => {}
             }
         }));
         let start = Instant::now();
         log.tend(&t, start);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
         assert_eq!(lock(&t).gone(&out(8)), Some(12_500));
         // And it can be added to.
         log.trial.done.clear();
         keep(&t, 1, 99, 99);
         log.tend(&t, start + EVERY);
         assert_eq!(log.trial.done, ["append", "sync"]);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
     }
 
     /// The same for a full table, where one comes when another goes: the file
@@ -1027,7 +1014,7 @@ mod tests {
         log.trial.done.clear();
         log.tend(&t, start + EVERY);
         assert_eq!(log.trial.done, ["beside", "sync", "rename"]);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
         // The same while it is being written: once more, a second later.
         more(&t, 60_000);
         let mut once = true;
@@ -1041,7 +1028,7 @@ mod tests {
         log.trial.done.clear();
         log.tend(&t, start + 3 * EVERY);
         assert_eq!(log.trial.done, ["beside", "sync", "rename"]);
-        assert_eq!(f.found(), state(&lock(&t)));
+        assert_eq!(f.read(), state(&lock(&t)));
         assert!(!log.whole);
     }
 
@@ -1062,7 +1049,7 @@ mod tests {
             keep(&t, 1, k, 0);
             log.next = None;
             log.tend(&t, Instant::now());
-            assert_eq!(f.found(), state(&lock(&t)));
+            assert_eq!(f.read(), state(&lock(&t)));
         }
     }
 
@@ -1118,9 +1105,9 @@ mod tests {
                     }
                     5 => {
                         height += 1 + rng.below(1_500);
-                        lock(&t).connect(&block(height, vec![spending(out(n))]));
+                        found(&mut lock(&t), n, false, height);
                     }
-                    6 => lock(&t).disconnect(&block(height, vec![spending(out(n))])),
+                    6 => found(&mut lock(&t), n, true, height),
                     7 => log.trial.room = rng.one_in(2).then(|| rng.below(2_000) as usize),
                     8 => {
                         // A crash: what was not written is gone.
@@ -1202,9 +1189,9 @@ mod tests {
             let there = super::super::Outputs::unspent(&THERE, &output(i));
             set.insert(output(i), there.unwrap());
         }
-        let mut read = read;
         let clock = Instant::now();
-        read.settle(&(&set, 100));
+        let read = Mutex::new(read);
+        settle(&read, &(&set, 100), u64::MAX);
         println!("settled in {:?}", clock.elapsed());
         let clock = Instant::now();
         let copied = lock(&t).page(None, PAGE).len();
@@ -1212,6 +1199,6 @@ mod tests {
             "the table is held {:?} for {copied} entries",
             clock.elapsed()
         );
-        assert_eq!(state(&read).len(), state(&lock(&t)).len());
+        assert_eq!(state(&lock(&read)).len(), state(&lock(&t)).len());
     }
 }

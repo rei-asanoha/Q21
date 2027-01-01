@@ -342,6 +342,12 @@ pub trait Outputs {
     fn unspent(&self, o: &OutPoint) -> Option<UtxoEntry>;
     /// The height of the last block.
     fn tip(&self) -> u64;
+    /// Which of these outputs are there, and the height at which it is so:
+    /// one look at the chain for all.
+    fn there(&self, of: &[OutPoint]) -> (u64, Vec<bool>) {
+        let there = of.iter().map(|o| self.unspent(o).is_some()).collect();
+        (self.tip(), there)
+    }
 }
 
 /// The unspent outputs, and the height they are at.
