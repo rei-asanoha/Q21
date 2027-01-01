@@ -372,6 +372,29 @@ pub(super) mod tests {
         assert_eq!(answer(&e, &other).0, None);
     }
 
+    /// The last units of a side: under the least output that can be taken
+    /// back, its old state has none, and they are the miner's. At it, the
+    /// penalty leaves the least an output may hold.
+    #[test]
+    fn the_last_units_of_a_side_are_lost() {
+        let (e, fee) = (knowing(7, 7), 20_000);
+        let dust = txbuild::TO_LOCAL_DUST;
+        for left in [dust - 1, dust] {
+            let bal = [CAP - left, left];
+            let c = commitment(ACCEPTOR, 2, bal, fee);
+            let all: u64 = c.tx.outputs.iter().map(|o| o.value.units()).sum();
+            let found = answer(&e, &c.tx).0;
+            if left < dust {
+                assert_eq!((found, all), (None, CAP - fee - left));
+                continue;
+            }
+            assert_eq!(all, CAP - fee);
+            let paid = found.unwrap().penalty.outputs[0].value.units();
+            assert_eq!(paid, crate::forfeit::least_output(dust));
+            assert_eq!(paid, 10_000);
+        }
+    }
+
     /// A node that knows an older state than the one published waits: the
     /// seal that answers may still come.
     #[test]

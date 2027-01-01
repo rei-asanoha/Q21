@@ -527,6 +527,32 @@ mod tests {
         }
     }
 
+    /// A seal of one's own: kept at whatever cost, and passed on to nobody
+    /// from here. Told, unless no node could take it: where the table is full
+    /// of channels worth as much, another may have room.
+    #[test]
+    fn a_full_table_still_tells_ones_own() {
+        let now = Instant::now();
+        let seals = Seals::new(Table::new(2), 2, now);
+        seals.joined(1, now);
+        let own = |learned, to_tell| OwnSeal { learned, to_tell };
+        let far = seal(0, Side::Funder, 200_000, true);
+        assert_eq!(seals.own(&far, &CHAIN), own(true, true));
+        assert_eq!(seals.own(&far, &CHAIN), own(false, true));
+        assert_eq!(seals.own(&of(1, 3), &CHAIN), own(true, true));
+        assert_eq!(seals.own(&of(2, 3), &CHAIN), own(false, true));
+        assert!(lock(seals.table()).get(&out(2)).is_none());
+        assert!(seals.leaving(100, now).is_empty(), "passed on from here");
+        // Not deep enough, then not there.
+        assert_eq!(
+            seals.own(&of(0, 200_001), &Fundings(0, 200)),
+            own(true, true)
+        );
+        let none = Seals::new(Table::new(2), 2, now);
+        assert_eq!(none.own(&of(0, 3), &Fundings(1, 100)), own(false, false));
+        assert_eq!(none.own(&of(0, 3), &Fundings(0, 200)), own(false, false));
+    }
+
     /// A seal goes to every peer but the one it came from: whole the first
     /// time each hears of the channel, short afterwards.
     #[test]

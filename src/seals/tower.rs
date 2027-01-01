@@ -415,7 +415,7 @@ mod tests {
     use super::super::Outputs;
     use super::*;
     use crate::amount::Amount;
-    use crate::channel::txbuild::{ACCEPTOR, FUNDER};
+    use crate::channel::txbuild::{self, ACCEPTOR, FUNDER};
     use crate::utxo::UtxoSet;
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
@@ -769,6 +769,45 @@ mod tests {
         lab.undo(1);
         lab.mine(&[agreed(1)]);
         assert!(lab.look().is_empty());
+    }
+
+    /// A reorganization deep enough to unmake the funding, and the coins of it
+    /// spent elsewhere: there is no channel any more, and nothing to answer.
+    /// What was paid in it is lost, as in any channel.
+    #[test]
+    fn a_funding_unmade_has_nothing_to_answer() {
+        let mut lab = Lab::new();
+        let (coin, output) = (funding(99), txbuild::key_output(Hash256([5; 32]), CAP));
+        let (height, is_coinbase) = (1, false);
+        let held = UtxoEntry {
+            output,
+            height,
+            is_coinbase,
+        };
+        lab.utxo.insert(coin, held);
+        let mut open = agreed(1);
+        open.inputs[0].prev_out = coin;
+        let mut elsewhere = open.clone();
+        open.outputs = vec![waiting(D).funding_output()];
+        elsewhere.outputs = vec![output];
+        let made = OutPoint {
+            txid: open.txid(),
+            index: 0,
+        };
+        lab.mine(std::slice::from_ref(&open));
+        lab.mine_empty(6);
+        let entry = Box::new(given_up(&waiting(D), [6, 6]));
+        assert!(lock(&lab.table).keep(made, entry, &(&lab.utxo, lab.tip())));
+        lab.look();
+        lab.undo(7);
+        lab.mine(&[elsewhere]);
+        lab.mine_empty(8);
+        assert!(lab.look().is_empty());
+        let read = lab.read.get();
+        lab.mine_empty(3);
+        assert!(lab.look().is_empty());
+        assert_eq!(lab.read.get(), read, "looked for again");
+        assert!(!lab.utxo.contains(&made));
     }
 
     /// Only the penalty is undone: it is given again at once.

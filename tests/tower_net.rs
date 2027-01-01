@@ -104,6 +104,10 @@ fn candidate(c: &Chain, txs: &[Transaction], miner: u8) -> Block {
 
 /// The chain everybody starts from, with the fundings of four channels.
 fn chain() -> Chain {
+    chain_with(4)
+}
+
+fn chain_with(channels: u32) -> Chain {
     static B: OnceLock<Vec<Block>> = OnceLock::new();
     let blocks = B.get_or_init(|| {
         let mut c = Chain::new(NET, genesis_block(NET));
@@ -118,7 +122,7 @@ fn chain() -> Chain {
     for b in blocks {
         c.connect(b, b.header.time + 1).expect("the shared chain");
     }
-    for n in 0..4 {
+    for n in 0..channels {
         let (output, height, is_coinbase) = (params().funding_output(), 1, false);
         let held = UtxoEntry {
             output,
@@ -436,6 +440,151 @@ fn a_penalty_lost_is_given_again() {
     }
 }
 
+// --- Where nothing protects, shown -------------------------------------------
+
+/// Miners who leave the penalty out of every block for the whole delay: the
+/// one who cheated takes its money, and the penalty is worth nothing after.
+#[test]
+fn miners_who_leave_it_out_for_the_whole_delay_win() {
+    let a = keeper(chain(), None);
+    tell(&a, 0, Side::Funder, 5);
+    let cheat = state(0, FUNDER, 2);
+    let (real, own) = (penalty(&cheat, FUNDER, 2, None), own_output(&cheat));
+    mine(&a, std::slice::from_ref(&cheat.tx), false);
+    wait("the penalty", || holds(&a, &real));
+    let home = Hash256([0x77; 32]);
+    let key = &keys()[FUNDER];
+    let sweep = txbuild::local_sweep_tx(own.0, &own.1, &cheat.to_local, home, 20_000, NET, key);
+    for _ in 1..DELAY {
+        mine(&a, &[], false);
+        wait("still there", || holds(&a, &real));
+    }
+    mine(&a, std::slice::from_ref(&sweep), false);
+    let home = a.with_chain(|c| c.utxo.balance_of(&home).0);
+    assert_eq!(home, own.1.value.units() - 20_000);
+    assert_eq!(
+        has(&a, ACCEPTOR),
+        BALANCE[1],
+        "what the old state left, no more"
+    );
+    mine(&a, &[], false);
+    assert!(!holds(&a, &real));
+}
+
+/// The first payment of a channel, its seal coming after the block that
+/// spent the funding: no node can tell that there was a channel, and none
+/// keeps it. Only the wallet of the person cheated can punish.
+#[test]
+fn a_first_seal_after_the_close_is_of_no_use() {
+    let a = keeper(chain(), None);
+    let cheat = state(0, FUNDER, 0);
+    mine(&a, std::slice::from_ref(&cheat.tx), false);
+    let mut hand = Hand::new(&a, false, SEALS_VERSION, 1);
+    hand.say(&Message::Seal(seal_of(0, Side::Funder, 1)));
+    // A later one from the same peer has been read: so was the first.
+    hand.say(&Message::Seal(seal_of(1, Side::Funder, 1)));
+    wait("the other channel", || {
+        a.seal_info().unwrap().state.channels == 1
+    });
+    mine(&a, &[], false);
+    let other = state(1, FUNDER, 0);
+    mine(&a, std::slice::from_ref(&other.tx), false);
+    let real = penalty(&other, FUNDER, 0, None);
+    wait("the other one is punished", || holds(&a, &real));
+    assert_eq!(a.mempool_len(), 1);
+}
+
+/// A node whose table is full of channels worth as much keeps nothing of one
+/// more, and does nothing for it.
+#[test]
+fn a_node_without_room_does_nothing() {
+    let n = Node::new(NET, chain());
+    n.keep_seals_up_to(None, 1).unwrap();
+    let a = Alive(n);
+    tell(&a, 0, Side::Funder, 3);
+    let mut hand = Hand::new(&a, false, SEALS_VERSION, 1);
+    hand.say(&Message::Seal(seal_of(1, Side::Funder, 3)));
+    hand.say(&Message::Seal(seal_of(0, Side::Funder, 4)));
+    let number = || {
+        let table = lock(a.seals().unwrap().table());
+        table.get(&made(0)).map_or(0, |e| e.number(Side::Funder))
+    };
+    wait("what came after is read", || number() == 4);
+    let (kept, refused) = (state(0, FUNDER, 1), state(1, FUNDER, 1));
+    mine(&a, &[refused.tx.clone(), kept.tx.clone()], false);
+    let real = penalty(&kept, FUNDER, 1, None);
+    wait("the one it keeps", || holds(&a, &real));
+    assert_eq!(a.mempool_len(), 1);
+}
+
+/// Two thousand old states at once, every channel at its far end, which costs
+/// the most hashes there can be. By hand: how long until all are answered,
+/// and one's own first.
+#[test]
+#[ignore = "a measure: some minutes"]
+fn measure_a_storm_of_old_states() {
+    const MANY: u32 = 2_000;
+    let n = Node::new(NET, chain_with(MANY));
+    n.keep_seals(None).unwrap();
+    let a = Alive(n);
+    let far = seal::LAST as u32;
+    let channels = Arc::new(Channels::default());
+    a.set_channel_sink(channels.clone());
+    for side in Side::BOTH {
+        let seals = a.seals().unwrap();
+        a.with_chain(|c| {
+            let all = (&c.utxo, c.height());
+            assert!(seals.own(&seal_of(0, side, far), &all).learned);
+        });
+    }
+    let entry = {
+        let table = lock(a.seals().unwrap().table());
+        Box::new(table.get(&made(0)).unwrap().clone())
+    };
+    a.with_chain(|c| {
+        let mut table = lock(a.seals().unwrap().table());
+        for n in 1..MANY {
+            table.keep(made(n), entry.clone(), &(&c.utxo, c.height()));
+        }
+    });
+    // The wallet's own channel is the last of all.
+    channels
+        .seals
+        .lock()
+        .unwrap()
+        .push(seal_of(MANY - 1, Side::Acceptor, far));
+    let states: Vec<_> = (0..MANY).map(|n| state(n, ACCEPTOR, 0)).collect();
+    println!("{MANY} old states made");
+    let own = penalty(&states[MANY as usize - 1], ACCEPTOR, 0, None);
+    let start = Instant::now();
+    let txs: Vec<Transaction> = states.iter().map(|s| s.tx.clone()).collect();
+    for block in txs.chunks(250) {
+        mine(&a, block, false);
+    }
+    println!(
+        "in {} blocks, {:?}",
+        txs.len().div_ceil(250),
+        start.elapsed()
+    );
+    let start = Instant::now();
+    let mut first = None;
+    loop {
+        let n = a.mempool_len();
+        if first.is_none() && holds(&a, &own) {
+            first = Some((n, start.elapsed()));
+        }
+        if n == MANY as usize {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3_600), "{n}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!(
+        "all answered in {:?}; one's own at {first:?}",
+        start.elapsed()
+    );
+}
+
 // --- The seals of this node's own channels -----------------------------------
 
 /// The channels of a wallet, as far as its node asks them for seals.
@@ -490,11 +639,12 @@ fn wallet(seals: &[(u32, u32)]) -> (Alive, Arc<Channels>) {
 struct Hand {
     link: TcpStream,
     unread: Vec<u8>,
+    /// What came, and was not asked for yet.
+    came: Vec<Message>,
 }
 
 impl Hand {
     fn new(node: &Node, called: bool, version: u32, nonce: u64) -> Hand {
-        let before = node.peer_count_established();
         let link = if called {
             let door = TcpListener::bind("127.0.0.1:0").unwrap();
             let (n, addr) = (node.clone(), door.local_addr().unwrap());
@@ -505,8 +655,8 @@ impl Hand {
         };
         link.set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
-        let unread = Vec::new();
-        let mut hand = Hand { link, unread };
+        let (unread, came) = (Vec::new(), Vec::new());
+        let mut hand = Hand { link, unread, came };
         hand.say(&Message::Version {
             version,
             timestamp: 0,
@@ -515,7 +665,12 @@ impl Hand {
             start_height: 3,
         });
         hand.say(&Message::VerAck);
-        wait("established", || node.peer_count_established() > before);
+        // Answered once all that was said before has been read.
+        hand.say(&Message::Ping(nonce));
+        wait("established", || {
+            hand.hear();
+            hand.came.contains(&Message::Pong(nonce))
+        });
         hand
     }
 
@@ -523,25 +678,34 @@ impl Hand {
         self.link.write_all(&m.frame(magic_for(NET))).unwrap();
     }
 
-    /// The seals that have come.
-    fn seals(&mut self) -> Vec<Seal> {
+    fn hear(&mut self) {
         let mut chunk = [0u8; 64 * 1024];
         if let Ok(n) = self.link.read(&mut chunk) {
             self.unread.extend_from_slice(&chunk[..n]);
         }
-        let mut all = Vec::new();
         loop {
             match Message::parse(&self.unread, magic_for(NET)) {
                 Ok((m, used)) => {
                     self.unread.drain(..used);
-                    if let Message::Seal(seal) = m {
-                        all.push(seal);
-                    }
+                    self.came.push(m);
                 }
-                Err(WireError::Incomplete) => return all,
+                Err(WireError::Incomplete) => return,
                 Err(e) => panic!("unreadable frame: {e:?}"),
             }
         }
+    }
+
+    /// The seals that have come since the last call.
+    fn seals(&mut self) -> Vec<Seal> {
+        self.hear();
+        let of = |m| match m {
+            Message::Seal(seal) => Some(seal),
+            _ => None,
+        };
+        std::mem::take(&mut self.came)
+            .into_iter()
+            .filter_map(of)
+            .collect()
     }
 }
 
