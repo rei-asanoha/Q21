@@ -15,6 +15,14 @@
 //! silence; what comes sooner waits for the next minute. And no more leaves
 //! for a peer than it would read.
 //!
+//! When there is more to say than a link can carry, **the channel worth the
+//! most goes first**, and the one worth the least gives its place when there
+//! is none left. In the order of arrival, 870 channels of the smallest size,
+//! less than one coin in all, each making a payment a minute, took two places
+//! in three on every link, and the last seal of an honest channel was lost on
+//! the way. By value, whoever wants to hold back a channel must lock some 270
+//! times what it holds, and keep them busy.
+//!
 //! Who has sent a seal has it, and is not sent it. The condition goes along
 //! the first time a peer is told of a channel; what each was told is
 //! remembered for the last [`KNOWN`] channels.
@@ -25,6 +33,7 @@
 use super::table::Table;
 use super::{Allowance, Held, Seal, Side};
 use crate::tx::OutPoint;
+use std::cmp::Reverse;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::hash::BuildHasher;
@@ -58,6 +67,9 @@ pub const KNOWN: usize = 4_096;
 /// Sides whose pace is remembered: ten times what all the peers can bring in
 /// a minute.
 const PACES: usize = 65_536;
+/// How often those that no longer hold anything back are forgotten, when
+/// there is no more room.
+const FORGET_EVERY: Duration = Duration::from_secs(10);
 
 /// A check of more hashes than this is a long one: a few milliseconds.
 pub const LONG: u64 = 4_096;
@@ -127,11 +139,14 @@ struct Link {
     known: Known,
     /// Channels it was asked for, once each.
     wanted: HashSet<u64>,
-    /// What it is owed, in the order it is to leave. `owed` decides:
-    /// `order` may hold some that are no longer in it.
-    order: VecDeque<Key>,
-    owed: BTreeSet<Key>,
+    /// What it is owed, and the same in the order it leaves.
+    owed: BTreeMap<Key, Place>,
+    order: BTreeSet<(Place, Key)>,
 }
+
+/// A place among what is owed to a peer: the value of the channel, the most
+/// first, then the turn in which it came.
+type Place = (Reverse<u64>, u64);
 
 impl Link {
     fn new(now: Instant) -> Link {
@@ -143,14 +158,30 @@ impl Link {
             asked: Pace(now),
             known: Known::default(),
             wanted: HashSet::new(),
-            order: VecDeque::new(),
-            owed: BTreeSet::new(),
+            owed: BTreeMap::new(),
+            order: BTreeSet::new(),
         }
     }
 
-    fn owe(&mut self, key: Key) {
-        if self.order.len() < OWED && self.owed.insert(key) {
-            self.order.push_back(key);
+    /// Owed already, a side keeps its place: what leaves is the latest state.
+    fn owe(&mut self, key: Key, place: Place) {
+        if self.owed.contains_key(&key) {
+            return;
+        }
+        if self.owed.len() >= OWED {
+            match self.order.last() {
+                Some(&(least, other)) if place < least => self.settled(&other),
+                _ => return,
+            }
+        }
+        self.owed.insert(key, place);
+        self.order.insert((place, key));
+    }
+
+    /// A side is owed no more.
+    fn settled(&mut self, key: &Key) {
+        if let Some(place) = self.owed.remove(key) {
+            self.order.remove(&(place, *key));
         }
     }
 }
@@ -158,8 +189,10 @@ impl Link {
 /// How often a side is passed on.
 struct SidePace {
     pace: Pace,
-    /// A later state waits for the pace, and who it came from.
-    held: Option<u64>,
+    /// What its channel holds, in units.
+    value: u64,
+    /// A later state waits for the pace: until when, and who it came from.
+    held: Option<(Instant, u64)>,
 }
 
 /// A seal whose turn has come.
@@ -185,8 +218,14 @@ pub struct Relay {
     /// The last peer served.
     last: u64,
     sides: BTreeMap<Key, SidePace>,
+    /// The same by value: the first is the one to go.
+    by_value: BTreeSet<(u64, Key)>,
     /// The sides held back, by the time at which they may leave.
     due: BTreeSet<(Instant, Key)>,
+    /// When those that hold nothing back were last forgotten.
+    forgot: Instant,
+    /// How many times something was owed to all.
+    turn: u64,
     hash: RandomState,
 }
 
@@ -196,7 +235,10 @@ impl Relay {
             links: BTreeMap::from([(NOBODY, Link::new(now))]),
             last: NOBODY,
             sides: BTreeMap::new(),
+            by_value: BTreeSet::new(),
             due: BTreeSet::new(),
+            forgot: now,
+            turn: 0,
             hash: RandomState::new(),
         }
     }
@@ -305,7 +347,7 @@ impl Relay {
     /// A peer has the latest state of a side: it is not owed it.
     pub fn has(&mut self, peer: u64, key: &Key) {
         if let Some(l) = self.links.get_mut(&peer) {
-            l.owed.remove(key);
+            l.settled(key);
         }
     }
 
@@ -323,40 +365,73 @@ impl Relay {
         l.is_some_and(|l| l.asked.take(now, cost, MINUTE))
     }
 
-    /// A later state of a side is held, which came from `from`: it is owed to
-    /// every other peer, now or when its minute comes.
-    pub fn pass_on(&mut self, key: Key, from: u64, now: Instant) {
-        if !self.sides.contains_key(&key) && self.sides.len() >= PACES {
-            self.sides.retain(|_, s| s.held.is_some() || s.pace.0 > now);
-            if self.sides.len() >= PACES {
+    /// A later state of a side is held, of a channel worth `value`, which
+    /// came from `from`: it is owed to every other peer, now or when its
+    /// minute comes.
+    pub fn pass_on(&mut self, key: Key, value: u64, from: u64, now: Instant) {
+        if !self.sides.contains_key(&key) {
+            if self.sides.len() >= PACES && !self.make_room(value, now) {
                 return;
             }
+            self.by_value.insert((value, key));
+            let (pace, held) = (Pace(now), None);
+            self.sides.insert(key, SidePace { pace, value, held });
         }
-        let side = self.sides.entry(key).or_insert(SidePace {
-            pace: Pace(now),
-            held: None,
-        });
-        if side.held.is_some() {
-            side.held = Some(from);
+        let Some(side) = self.sides.get_mut(&key) else {
+            return;
+        };
+        if let Some((_, who)) = &mut side.held {
+            *who = from;
         } else if side.pace.take(now, SIDE_EVERY, SIDE_EVERY * SIDE_BURST) {
-            self.owe(key, from);
+            self.owe(key, value, from);
         } else {
-            side.held = Some(from);
             let at = side.pace.0 - SIDE_EVERY * (SIDE_BURST - 1);
+            side.held = Some((at, from));
             self.due.insert((at, key));
         }
     }
 
-    fn owe(&mut self, key: Key, from: u64) {
+    /// Room for the pace of a side of a channel worth `value`: that of one
+    /// that holds nothing back, or the least valuable, if it is worth less.
+    fn make_room(&mut self, value: u64, now: Instant) -> bool {
+        if now.saturating_duration_since(self.forgot) >= FORGET_EVERY {
+            self.forgot = now;
+            let by_value = &mut self.by_value;
+            self.sides.retain(|key, s| {
+                let keep = s.held.is_some() || s.pace.0 > now;
+                if !keep {
+                    by_value.remove(&(s.value, *key));
+                }
+                keep
+            });
+        }
+        if self.sides.len() < PACES {
+            return true;
+        }
+        let least = self.by_value.first().copied();
+        let Some((_, key)) = least.filter(|(least, _)| *least < value) else {
+            return false;
+        };
+        self.by_value.pop_first();
+        let held = self.sides.remove(&key).and_then(|s| s.held);
+        if let Some((at, _)) = held {
+            self.due.remove(&(at, key));
+        }
+        true
+    }
+
+    fn owe(&mut self, key: Key, value: u64, from: u64) {
+        self.turn += 1;
         for (peer, link) in &mut self.links {
             if *peer != from && *peer != NOBODY {
-                link.owe(key);
+                link.owe(key, (Reverse(value), self.turn));
             }
         }
     }
 
     /// The seals that leave now, `most` of them, each with the peer it is
-    /// for; those held back whose minute has come among them.
+    /// for, the most valuable channels first; those held back whose minute has
+    /// come among them.
     pub fn leaving(&mut self, table: &Table, most: usize, now: Instant) -> Vec<(u64, Seal)> {
         while let Some((at, key)) = self.due.first().copied() {
             if at > now {
@@ -364,24 +439,19 @@ impl Relay {
             }
             self.due.pop_first();
             let side = self.sides.get_mut(&key);
-            if let Some((side, from)) = side.and_then(|s| s.held.take().map(|from| (s, from))) {
+            if let Some((side, (_, from))) = side.and_then(|s| s.held.take().map(|h| (s, h))) {
                 side.pace.take(now, SIDE_EVERY, SIDE_EVERY * SIDE_BURST);
-                self.owe(key, from);
+                let value = side.value;
+                self.owe(key, value, from);
             }
         }
         let mut out = Vec::new();
         for (peer, link) in &mut self.links {
-            while let Some(key) = link.order.front().copied() {
-                // No longer owed: it was told by the peer itself meanwhile.
-                if !link.owed.contains(&key) {
-                    link.order.pop_front();
-                    continue;
-                }
+            while let Some((_, key)) = link.order.first().copied() {
                 if out.len() >= most || !link.sent.take(now, part(1, SENT_A_MINUTE), MINUTE) {
                     break;
                 }
-                link.order.pop_front();
-                link.owed.remove(&key);
+                link.settled(&key);
                 let channel = self.hash.hash_one(key.0);
                 let whole = !link.known.set.contains(&channel);
                 let entry = table.get(&key.0);
@@ -394,9 +464,18 @@ impl Relay {
         out
     }
 
+    /// How many times a side was passed on of late; `None`, its pace is not
+    /// kept.
+    #[cfg(test)]
+    pub fn paces(&self, key: &Key) -> Option<u32> {
+        let side = self.sides.get(key)?;
+        let spent = side.pace.0.saturating_duration_since(self.forgot);
+        Some((spent.as_secs() / SIDE_EVERY.as_secs()) as u32)
+    }
+
     /// When there is something to send again, if nothing else happens.
     pub fn wake(&self) -> Option<Instant> {
-        let owed = self.links.values().filter(|l| !l.order.is_empty());
+        let owed = self.links.values().filter(|l| !l.owed.is_empty());
         let full = MINUTE - part(1, SENT_A_MINUTE);
         let paced = owed.map(|l| l.sent.0.checked_sub(full).unwrap_or(l.sent.0));
         paced.chain(self.due.first().map(|(at, _)| *at)).min()

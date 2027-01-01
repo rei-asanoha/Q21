@@ -296,7 +296,9 @@ impl Seals {
             }
         }
         let mut learned = false;
+        let mut value = 0;
         if let Verdict::Accepted(entry) = checked.verdict.clone() {
+            value = entry.value();
             learned = lock(&self.table).keep(o, entry, chain);
         }
         // A repeat of the very state that is held.
@@ -324,7 +326,7 @@ impl Seals {
                 }
                 // What a walk teaches, the others have or will find by theirs.
                 if learned && !walk {
-                    desk.relay.pass_on((o, side), job.from, now);
+                    desk.relay.pass_on((o, side), value, job.from, now);
                 }
             }
             Verdict::Misconduct(why) => {
@@ -386,6 +388,17 @@ mod tests {
 
     const MINUTE: Duration = Duration::from_secs(60);
 
+    /// The channels from this number on hold the least there is.
+    const SMALL: u64 = 1 << 39;
+
+    fn value(n: u64) -> u64 {
+        if n < SMALL {
+            VALUE
+        } else {
+            crate::channel::MIN_CAPACITY
+        }
+    }
+
     /// A chain that holds the funding of channels 0 to `.0`, each a real
     /// sealed channel with the same secrets; its tip is at `.1`.
     #[derive(Clone, Copy)]
@@ -395,7 +408,7 @@ mod tests {
         fn unspent(&self, o: &OutPoint) -> Option<UtxoEntry> {
             let n = u64::from_be_bytes(o.txid.0[..8].try_into().unwrap());
             (n < self.0 && *o == out(n)).then(|| UtxoEntry {
-                output: policy().output(Amount::from_units(VALUE)),
+                output: policy().output(Amount::from_units(value(n))),
                 height: 100,
                 is_coinbase: false,
             })
@@ -888,6 +901,152 @@ mod tests {
         }
         assert_eq!(lab.seals.leaving(1_000, lab.now).len(), 200 - all);
         assert_eq!(lab.seals.wake(), None);
+    }
+
+    /// The links full of small channels (870, less than one coin in all, a
+    /// payment a minute each, on both sides): what an honest channel gives up
+    /// crosses five nodes at once, and is lost by none. The attackers speak to
+    /// the first node by as many links as they need.
+    #[test]
+    fn small_channels_do_not_hold_back_the_others() {
+        const NODES: usize = 5;
+        // In each node peer 1 is the one before it, peer 2 the one after.
+        let mut nodes: Vec<Lab> = (0..NODES).map(|_| Lab::new(1..=2)).collect();
+        for p in 10..14 {
+            nodes[0].seals.joined(p, nodes[0].now);
+        }
+        let mut sent = BTreeMap::new();
+        let mut came = BTreeMap::new();
+        for second in 0..300u32 {
+            for tick in 0..10u32 {
+                // Each side of each small channel once a minute.
+                for i in (0..1_740).filter(|i| i % 600 == (second * 10 + tick) % 600) {
+                    let side = Side::BOTH[i as usize % 2];
+                    let n = SMALL + u64::from(i / 2);
+                    let s = seal(n, side, 1 + second / 60, true);
+                    nodes[0].hear(10 + u64::from(i % 4), &s);
+                }
+                // And an honest channel now and then, once the links are full.
+                if second >= 120 && second % 5 == 0 && tick == 3 {
+                    let n = u64::from(second);
+                    nodes[0].hear(1, &of(n, 9));
+                    sent.insert(n, nodes[0].now);
+                }
+                for at in 0..NODES {
+                    for (peer, s) in nodes[at].run() {
+                        let (to, from) = match peer {
+                            1 if at > 0 => (at - 1, 2),
+                            2 if at + 1 < NODES => (at + 1, 1),
+                            _ => continue,
+                        };
+                        nodes[to].hear(from, &s);
+                    }
+                    nodes[at].now += Duration::from_millis(100);
+                }
+                for n in sent.keys() {
+                    if nodes[NODES - 1].number(*n, Side::Funder) == 9 {
+                        came.entry(*n).or_insert(nodes[NODES - 1].now);
+                    }
+                }
+            }
+        }
+        let small = |lab: &Lab| {
+            let all = (0..870).map(|i| lab.number(SMALL + i, Side::Funder));
+            all.filter(|k| *k > 0).count()
+        };
+        let late: Vec<u64> = came
+            .iter()
+            .map(|(n, at)| at.duration_since(sent[n]).as_secs())
+            .collect();
+        println!(
+            "{} honest seals sent, {} came, {late:?} s; small channels known to the last: {}",
+            sent.len(),
+            came.len(),
+            small(&nodes[NODES - 1])
+        );
+        assert_eq!((sent.len(), came.len()), (36, 36));
+        assert!(late.iter().all(|s| *s <= 2), "{late:?}");
+        // The small ones pass too, as there is room.
+        assert!(small(&nodes[NODES - 1]) > 400);
+        assert!(nodes.iter().all(|n| n.guilty.is_empty()));
+    }
+
+    /// What is owed leaves by value, the most first, then by age; full, the
+    /// least gives its place, and a side already owed keeps its own.
+    #[test]
+    fn what_is_owed_leaves_by_value() {
+        let mut lab = Lab::new(1..=12);
+        let told = |lab: &Lab, most: usize| -> Vec<OutPoint> {
+            let left = lab.seals.leaving(12 * most, lab.now);
+            left.iter()
+                .filter(|(p, _)| *p == 12)
+                .map(|(_, s)| s.funding())
+                .collect()
+        };
+        let pass = |lab: &Lab, n: u64, value: u64| {
+            let mut desk = lab.seals.desk();
+            desk.relay
+                .pass_on((out(n), Side::Funder), value, 1, lab.now);
+        };
+        {
+            let mut t = lock(&lab.seals.table);
+            for n in 0..1_500 {
+                let e = super::super::table::tests::entry(9, 1, 0);
+                t.keep(out(n), e, &CHAIN);
+            }
+        }
+        // As many as there are places, of little value; the first again.
+        for n in 0..1_200 {
+            pass(&lab, n, 50);
+        }
+        pass(&lab, 0, 50);
+        // No place for as little, one for more: the last of the least goes.
+        pass(&lab, 1_300, 50);
+        pass(&lab, 1_301, 51);
+        pass(&lab, 1_302, 99);
+        let mut all = Vec::new();
+        for _ in 0..200 {
+            all.extend(told(&lab, 600));
+            lab.now += Duration::from_secs(1);
+        }
+        let mut want = vec![out(1_302), out(1_301)];
+        want.extend((0..1_198).map(out));
+        assert_eq!(all, want);
+    }
+
+    /// The paces kept have an end too: those that hold nothing back are
+    /// forgotten, then the least valuable gives its place.
+    #[test]
+    fn the_paces_kept_go_by_value() {
+        const ROOM: u64 = 65_536;
+        let mut lab = Lab::new(1..=2);
+        let key = |n: u64| (out(n), Side::Funder);
+        let pass = |lab: &Lab, n: u64, value: u64| {
+            lab.seals.desk().relay.pass_on(key(n), value, 1, lab.now);
+        };
+        let paced = |lab: &Lab, n: u64| lab.seals.desk().relay.paces(&key(n));
+        for n in 0..ROOM {
+            pass(&lab, n, 100 + n);
+        }
+        pass(&lab, 1 << 20, 100);
+        assert_eq!(paced(&lab, 1 << 20), None, "worth no more than the least");
+        pass(&lab, 1 << 21, 101);
+        assert_eq!(paced(&lab, 1 << 21), Some(1));
+        assert_eq!((paced(&lab, 0), paced(&lab, 1)), (None, Some(1)));
+        // One that holds something back goes all the same, for more.
+        for _ in 0..11 {
+            pass(&lab, 1 << 21, 101);
+        }
+        assert_eq!(paced(&lab, 1 << 21), Some(10));
+        pass(&lab, 1, 101);
+        pass(&lab, 1 << 22, 500);
+        pass(&lab, 1 << 23, 500);
+        assert_eq!((paced(&lab, 1), paced(&lab, 1 << 21)), (None, None));
+        // A minute later they hold nothing back: there is room for anybody.
+        lab.now += MINUTE + Duration::from_secs(1);
+        pass(&lab, 1 << 20, 100);
+        assert_eq!(paced(&lab, 1 << 20), Some(1));
+        assert_eq!(paced(&lab, 60_000), None);
     }
 
     /// A network louder than a link: what a peer is owed has an end, and the

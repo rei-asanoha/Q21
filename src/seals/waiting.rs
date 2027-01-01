@@ -8,7 +8,9 @@
 //!
 //! Nothing is known of these seals but their form, and no hash is spent on
 //! them: anybody can make up as many as they like. So there is little room,
-//! for little time, and whoever fills it pushes out its own.
+//! for little time, and whoever fills it waits outside. Of what one peer
+//! sends, the first is what stays: an honest one tells the most valuable
+//! channels first.
 
 use super::{standing, Outputs, Seal};
 use std::collections::BTreeMap;
@@ -46,8 +48,8 @@ impl Waiting {
     ///
     /// Who sends a later state of the same side of the same channel replaces
     /// its own; the very same seal, from many peers, waits once. When there
-    /// is no more room the oldest goes, of the peer that has the most
-    /// waiting.
+    /// is no more room, the peer that has the most waiting gives the place of
+    /// its last one, and has none to take.
     pub fn put(&mut self, seal: Seal, from: u64, now: Instant) {
         self.expire(now);
         if seal.condition().is_none() || self.0.iter().any(|e| e.seal == seal) {
@@ -68,8 +70,11 @@ impl Waiting {
                 *count.entry(e.from).or_insert(0) += 1;
             }
             let most = count.values().max();
+            if count.get(&from) == most {
+                return;
+            }
             let goes = |e: &Early| count.get(&e.from) == most;
-            if let Some(at) = self.0.iter().position(goes) {
+            if let Some(at) = self.0.iter().rposition(goes) {
                 self.0.remove(at);
             }
         }
@@ -211,10 +216,10 @@ mod tests {
         );
     }
 
-    /// One peer sends a hundred thousand of them: it pushes out its own, and
-    /// what the others sent stays; a newcomer finds room.
+    /// One peer sends a hundred thousand of them: what the others sent stays,
+    /// and its own first ones; a newcomer finds room.
     #[test]
-    fn a_flood_pushes_out_its_own() {
+    fn a_flood_waits_outside() {
         let now = Instant::now();
         let mut w = Waiting::default();
         w.put(seal(1, 5), 40, now);
@@ -229,16 +234,15 @@ mod tests {
         assert_eq!(left[0], (40, seal(1, 5)));
         assert_eq!(left[1], (41, seal(2, 5)));
         assert_eq!(left[ROOM - 1], (42, seal(3, 5)));
-        assert_eq!(
-            left[ROOM - 2],
-            (66, seal(100_999, 1)),
-            "the last of the flood"
-        );
-        // As many peers as places: the oldest goes.
+        // The first of the flood, less one for the newcomer.
+        assert_eq!(left[2], (66, seal(1_000, 1)));
+        assert_eq!(left[ROOM - 2], (66, seal(1_000 + ROOM as u64 - 4, 1)));
+        // As many peers as places: a newcomer takes the last one's.
         for from in 0..=ROOM as u64 {
             w.put(seal(from, 1), from, now);
         }
         let left = all(&mut w, now);
-        assert_eq!((left.len(), left[0].0), (ROOM, 1));
+        let who = [left[0].0, left[ROOM - 2].0, left[ROOM - 1].0];
+        assert_eq!(who, [0, ROOM as u64 - 2, ROOM as u64]);
     }
 }

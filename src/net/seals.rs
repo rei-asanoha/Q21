@@ -34,6 +34,9 @@ pub const MISCONDUCT_UNASKED_SEALS: u32 = 10;
 
 /// How often the chain is looked at for a new tip.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// How long a tip must stand for a node to hold it for the one of the
+/// network, when it is too old to tell by itself: see [`Stand`].
+const STILL: Duration = Duration::from_secs(600);
 /// Seals that leave at once, the desk being held.
 const LEAVING: usize = 256;
 /// Seals checked before anything else is looked at.
@@ -144,6 +147,36 @@ impl Tips {
             self.0.pop_front();
         }
         Some(sure)
+    }
+}
+
+/// Where a node stands, to know whether it has the chain of the network.
+/// Before, it can check no channel, and would find the fundings of all
+/// missing.
+#[derive(Clone, Copy, Debug)]
+struct Stand {
+    height: u64,
+    /// The height of the last block its network is anchored at.
+    anchor: u64,
+    /// Its tip is more than a day old.
+    old: bool,
+    /// How long its tip has not moved.
+    still: Duration,
+    /// How many peers it has called, and the height that its peers claim.
+    called: usize,
+    claimed: u64,
+}
+
+impl Stand {
+    /// At the tip, when no peer claims more, and the tip is recent; or, when
+    /// it is old, if it has stood for ten minutes and a peer this node has
+    /// called claims no more. A network whose miners all rest has an old tip
+    /// and nothing above it: its channels go on, and so must their seals. A
+    /// node that is behind moves, or is told of a height above its own.
+    fn at_the_tip(&self) -> bool {
+        self.claimed <= self.height
+            && self.height >= self.anchor
+            && (!self.old || (self.still >= STILL && self.called > 0))
     }
 }
 
@@ -269,11 +302,25 @@ impl Node {
         }
     }
 
-    /// Is this node at the tip of the network, as far as it knows? Before, it
-    /// can check no channel, and would find the fundings of all missing.
-    fn at_the_tip(&self) -> bool {
-        let (height, behind) = self.chain_status();
-        !behind && self.max_announced_height() <= height
+    /// Where this node stands; `since` is when it was first seen at its
+    /// present tip, and is kept up to date here.
+    fn stand(&self, since: &mut (Hash256, Instant), now: Instant) -> Stand {
+        let claimed = self.max_announced_height();
+        let g = self.shared.lock().unwrap();
+        if since.0 != g.chain.tip_id() {
+            *since = (g.chain.tip_id(), now);
+        }
+        let age = unix_now().saturating_sub(g.chain.tip().time);
+        let called = g.peers.values().filter(|p| p.handshaked && p.outbound);
+        Stand {
+            height: g.chain.height(),
+            anchor: crate::validate::last_anchor_height(g.network),
+            // The chains of regtest are dated as the tests please.
+            old: g.network != Network::Regtest && age > crate::chain::RECENT_TIP_SECS,
+            still: now.saturating_duration_since(since.1),
+            called: called.count(),
+            claimed,
+        }
     }
 
     /// The thread of the seals.
@@ -285,12 +332,13 @@ impl Node {
         let mut tips = Tips::default();
         let mut next_look = Instant::now();
         let mut ready = false;
+        let mut since = (Hash256::ZERO, Instant::now());
         let mut random = unix_now() ^ self.shared.lock().unwrap().nonce;
         while !self.is_stopped() {
             let now = Instant::now();
             if now >= next_look {
                 next_look = now + LOOK_EVERY;
-                ready = self.at_the_tip();
+                ready = self.stand(&mut since, now).at_the_tip();
                 if ready {
                     random = random
                         .wrapping_mul(6_364_136_223_846_793_005)
@@ -507,6 +555,72 @@ mod tests {
     fn the_main_network_has_no_seals() {
         let all = [Network::Mainnet, Network::Testnet, Network::Regtest];
         assert_eq!(all.map(has_seals), [false, true, true]);
+    }
+
+    /// At the tip: nobody above, and a recent block; or an old one that has
+    /// stood for ten minutes before a peer that was called.
+    #[test]
+    fn a_tip_that_stands_still_is_the_tip() {
+        let rested = Stand {
+            height: 15_300,
+            anchor: 15_000,
+            old: true,
+            still: STILL,
+            called: 1,
+            claimed: 15_300,
+        };
+        let recent = Stand {
+            old: false,
+            still: Duration::ZERO,
+            called: 0,
+            claimed: 0,
+            ..rested
+        };
+        assert!(rested.at_the_tip() && recent.at_the_tip());
+        for s in [rested, recent] {
+            let behind = Stand {
+                claimed: 15_301,
+                ..s
+            };
+            assert!(!behind.at_the_tip(), "a peer is above");
+            let below = Stand {
+                height: 14_999,
+                claimed: 14_999,
+                ..s
+            };
+            assert!(!below.at_the_tip(), "below the last anchor");
+        }
+        let moves = Stand {
+            still: STILL - Duration::from_secs(1),
+            ..rested
+        };
+        assert!(!moves.at_the_tip());
+        // Who called it may be anybody, and says what it likes.
+        let alone = Stand {
+            called: 0,
+            ..rested
+        };
+        assert!(!alone.at_the_tip());
+    }
+
+    /// The time counts from the last block, whatever the peers do.
+    #[test]
+    fn a_new_block_begins_the_wait_again() {
+        use crate::chain::{genesis_block, Chain};
+        let net = Network::Regtest;
+        let node = Node::new(net, Chain::new(net, genesis_block(net)));
+        let start = Instant::now();
+        let mut since = (Hash256::ZERO, start);
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut still = |s| node.stand(&mut since, at(s)).still.as_secs();
+        assert_eq!([still(5), still(6), still(900)], [0, 1, 895]);
+        node.with_chain(|c| {
+            let t = c.tip().time + crate::consensus::TARGET_BLOCK_SECS;
+            let scheme = crate::sig::SchemeId::MlDsa87;
+            let b = c.mine_block(Hash256([1; 32]), scheme, &[], t, 5_000_000);
+            c.connect(&b.expect("mining"), t + 1).unwrap();
+        });
+        assert_eq!([still(901), still(960)], [0, 59]);
     }
 
     /// What is remembered has an end, and reaches past the deepest
