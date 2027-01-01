@@ -67,6 +67,63 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.11 to 0.6.12
+
+0.6.12 changes no rule of the chain: a 0.6.11 node and a 0.6.12 node accept
+the same blocks and relay the same transactions. The only deadline is the one
+of 0.6.11: **every node must run 0.6.11 or later before block 15,050**.
+Mining does not need to stop.
+
+The rest of the testnet schedule is unchanged: payment channels open since
+block 4,980, names since block 5,200, block timestamps strictly after their
+parent's from block 5,950, and the one-day maturity from block 7,000.
+
+It uses the rule that 0.6.11 scheduled. From **block 15,200** on the testnet,
+a private channel opened between two wallets of 0.6.12 is a **sealed
+channel**: if the other person puts an old balance on the chain, your wallet
+answers with a transaction that needs no signature (NETWORK.md, "Sealed
+channels"). It is the first step towards channels that anyone can protect
+while their holder is away. That is not there yet: **your wallet must still
+be running within the delay of the channel**, about two days on the testnet,
+as before.
+
+## What changes
+
+| | 0.6.11 | 0.6.12 |
+|---|---|---|
+| A private channel opened from block 15,200 | As always | Sealed when both wallets run 0.6.12. As always with a wallet of an older version, and for a channel worth more than 1,000 block rewards |
+| The private channels you already have | — | Unchanged, with the protection they have today. To get the new one, close the channel and open another |
+| The link between two wallets | — | Nothing to do: wallets connected since before block 15,200 open a sealed channel at it. In the agent string, the word `+seal1` |
+| `channellist`, `channelinfo` | — | `sealed`: the kind of each channel |
+| `getinfo`, `channelasks` | — | From block 15,200 the closing reserve announced is that of a sealed channel, a little larger |
+| The wallet page, **Receive** | "requested" and "mining" addresses | The addresses to give, and the automatic ones, each explained in plain words |
+
+## Who should upgrade, and when
+
+The people who use private channels, both sides of each. For everyone else
+0.6.11 is enough. Nothing has to happen at the same time: until both wallets
+run 0.6.12, they open channels as before.
+
+## The data folder
+
+Nothing is converted. A wallet that never opened a sealed channel goes back to
+0.6.11 as it came.
+
+**With a sealed channel open, do not go back.** An older version cannot read
+that channel: it says "this channel is not loaded" in its log, leaves its file
+as it is, and does not watch it. Nobody then answers an old balance put on the
+chain. The channel is not lost: start 0.6.12 again on the same folder within
+the delay, and it goes on. If the other person closes it meanwhile, your share
+comes back to your wallet, in the older version too. Your other channels work
+in both.
+
+## The servers
+
+Same steps as for 0.6.11. A server that holds no channel gains nothing from
+0.6.12. Nothing changes in the services, their ceilings or Caddy.
+
+---
+
 # Upgrading from 0.6.10 to 0.6.11
 
 0.6.11 schedules one new rule of the chain on the testnet. From **block
