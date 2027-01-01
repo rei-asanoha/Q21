@@ -432,8 +432,8 @@ own.
 - miners who leave the penalty out of every block for the whole delay;
 - the first payment of a channel, if the block that closes it comes while that
   payment is being made: no node knows the channel yet;
-- a chain that stands still: no seal is passed on while the last block is
-  older than a day;
+- a chain that stands still, its last block older than a day, for a wallet that
+  has called no peer, or stops in the ten minutes after it started;
 - a reorganization of six blocks or more, if the person who opened the channel
   spends the coins of the opening elsewhere: see [WALLET.md](WALLET.md);
 - a network, or a node, that carries more channels than it has room for, all

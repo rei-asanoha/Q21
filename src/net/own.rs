@@ -16,8 +16,9 @@ use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// What is left to a seal once it has left this program, before the links
-/// are cut: the Tor of this node may have to carry it.
-const LEAVE: Duration = Duration::from_millis(200);
+/// are cut: a link closed with something unread in it throws away what the
+/// other side has not read, and the Tor of this node may have to carry it.
+const LEAVE: Duration = Duration::from_millis(800);
 
 impl Node {
     /// What is told of this node's own channels: held for some lookups.
