@@ -55,6 +55,10 @@ use crate::tx::Transaction;
 /// offers a version-6 one a transaction that shows such a policy, which the
 /// older node would take for its sender's fault.
 ///
+/// **Every rule that lets the chain hold what an older program refuses takes a
+/// number of its own.** An older program so knows that the network left it
+/// behind, and says it: see [`crate::refused`].
+///
 /// The payment-channel protocol has versions of its own, carried inside
 /// [`Message::Channel`] and announced in the user agent rather than here:
 /// [`CHANNELS_CAPABILITY`] (`+chanv3`) for its version 3, where every frame

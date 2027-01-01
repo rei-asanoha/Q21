@@ -825,6 +825,20 @@ const CLOCK_SIGN_TTL: u64 = 3600;
 /// onion name and every peer on this machine being one of its own: one
 /// operator holding two addresses side by side is one sign.
 fn clock_sign_source(peer: &Peer, id: u64) -> Option<u64> {
+    dialed_source(peer, id)
+}
+
+/// Who `peer` is counted for among those that show a chain this program
+/// refuses, or `None`: one this node chose to dial, by address group, that
+/// speaks a later protocol. See [`crate::refused`].
+fn refused_source(peer: &Peer, id: u64) -> Option<u64> {
+    (peer.version > PROTOCOL_VERSION)
+        .then(|| dialed_source(peer, id))
+        .flatten()
+}
+
+/// The address group of a peer this node dialed, as a number.
+fn dialed_source(peer: &Peer, id: u64) -> Option<u64> {
     if !peer.outbound {
         return None;
     }
@@ -915,6 +929,9 @@ fn deep_fork_refused(g: &Shared, header: &crate::block::BlockHeader, source: u64
             .get(&source)
             .is_some_and(|p| p.outbound && p.deep_forks < DEEP_FORK_BUDGET)
 }
+
+/// How much of the reason of a refused block is kept to be shown.
+const REFUSED_REASON_MAX: usize = 120;
 
 /// Is a refusal of the chain about our own state rather than the block?
 ///
@@ -3122,6 +3139,9 @@ struct Shared {
     /// soon as their parent is connected. Bounded, and only for bodies this
     /// node asked for.
     parked: Vec<(u64, Box<CompactBlock>)>,
+    /// The chains that start with a block this program refused: see
+    /// [`crate::refused`].
+    refused: crate::refused::Refused,
     /// True once a payment-channel service is installed; gates the collection
     /// below so a node without channels pays nothing.
     channels_active: bool,
@@ -3617,6 +3637,7 @@ impl Node {
                 journal: None,
                 snapshot_cache: None,
                 parked: Vec::new(),
+                refused: Default::default(),
                 channels_active: false,
                 channel_scan: Vec::new(),
                 channel_unscan: Vec::new(),
@@ -6674,6 +6695,13 @@ impl Node {
                             drop_peer = true;
                         }
                     } else {
+                        // What builds on a block we refused is followed by its
+                        // headers alone: no body of it is of any use, and
+                        // asking for more headers would bring these again.
+                        let beyond = g.refused.among(&v);
+                        if !beyond.is_empty() {
+                            Self::follow_refused(&mut g, &v, id);
+                        }
                         let Shared {
                             ref chain,
                             ref mut peers,
@@ -6710,10 +6738,11 @@ impl Node {
                             p.bodies_to_request.extend(
                                 v.iter()
                                     .map(|h| h.block_id())
-                                    .filter(|bid| !chain.has_block(bid))
+                                    .filter(|bid| !chain.has_block(bid) && !beyond.contains(bid))
                                     .take(MAX_PENDING_BODIES),
                             );
-                            p.more_expected = v.len() >= crate::wire::MAX_HEADERS;
+                            p.more_expected =
+                                v.len() >= crate::wire::MAX_HEADERS && beyond.is_empty();
                             // A body of its that waits here for its parent, and
                             // is not among the next ones to connect, holds no
                             // slot any more. Kept, sixteen blocks announced
@@ -6765,6 +6794,10 @@ impl Node {
                     let mut skipped = false;
                     for i in v {
                         match i.kind {
+                            InvKind::Block | InvKind::CompactBlock if g.refused.holds(&i.hash) => {
+                                let source = g.peers.get(&id).and_then(|p| refused_source(p, id));
+                                g.refused.announced(&i.hash, source, Instant::now());
+                            }
                             InvKind::Block | InvKind::CompactBlock => {
                                 if !g.chain.has_block(&i.hash) {
                                     if far_behind {
@@ -7048,6 +7081,15 @@ impl Node {
                                 p.continue_sync(id, chain, &mut outgoing, Instant::now(), true);
                             }
                         }
+                    } else if handshaked
+                        && (g.refused.holds(&bid) || g.refused.holds(&c.header.prev_block))
+                    {
+                        // Built on a block we refused: its header says all we
+                        // can use of it.
+                        if let Some(p) = g.peers.get_mut(&id) {
+                            p.requested_bodies.remove(&bid);
+                        }
+                        Self::follow_refused(&mut g, &[c.header], id);
                     } else if handshaked
                         && !g.chain.has_block(&c.header.prev_block)
                         && g.peers
@@ -8273,6 +8315,11 @@ impl Node {
                         p.requested_bodies.remove(&bid);
                     }
                 }
+                crate::chain::ChainError::Validation(v)
+                    if Self::refused_by_age(g, &c.header, None, &v, id) =>
+                {
+                    stats.invalid_blocks.fetch_add(1, Ordering::Relaxed);
+                }
                 _ => {
                     stats.invalid_blocks.fetch_add(1, Ordering::Relaxed);
                     if let Some(p) = g.peers.get_mut(&id) {
@@ -8394,6 +8441,19 @@ impl Node {
         if g.chain.has_block(&bid) {
             Self::body_arrived(g, source, outgoing);
             return true;
+        }
+        // Refused already, or built on what was, and asked from this peer
+        // before that: its answer is no fault, and its header is all we can
+        // use. It is not asked for again; sent all the same, it is one.
+        if g.refused.holds(&bid) || g.refused.holds(&b.header.prev_block) {
+            let asked = g
+                .peers
+                .get_mut(&source)
+                .is_some_and(|p| p.requested_bodies.remove(&bid).is_some());
+            Self::follow_refused(g, &[b.header], source);
+            if asked {
+                return true;
+            }
         }
         let before = g.chain.height();
         // --- While catching up, a deep fork only from a peer we dialed, and
@@ -8565,6 +8625,7 @@ impl Node {
                 // the operator once, and we do not count the block as invalid
                 // — it may well not be.
                 report_unverifiable_scheme(locally_unverifiable_scheme(&v).expect("guarded"));
+                Self::note_refused(g, &b.header, Some(b), &v, source);
                 true
             }
             // Refused for where we stand, not for what it is: the peer is not
@@ -8627,8 +8688,20 @@ impl Node {
                 }
                 true
             }
-            Err(_) => {
+            Err(e) => {
                 stats.invalid_blocks.fetch_add(1, Ordering::Relaxed);
+                if let crate::chain::ChainError::Validation(v) = &e {
+                    if Self::refused_by_age(g, &b.header, Some(b), v, source) {
+                        // Its slot is free, and the rest of the batch, built
+                        // on it, is not asked for.
+                        if let Some(p) = g.peers.get_mut(&source) {
+                            if p.requested_bodies.remove(&bid).is_some() {
+                                p.bodies_to_request.clear();
+                            }
+                        }
+                        return true;
+                    }
+                }
                 if let Some(p) = g.peers.get_mut(&source) {
                     p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BAD_BLOCK);
                     if p.ban_score >= BAN_THRESHOLD {
@@ -8639,6 +8712,90 @@ impl Node {
                 true
             }
         }
+    }
+
+    /// Remembers that this program refused the block of `header` under a rule,
+    /// if that may be one it does not have: see [`crate::refused`]. `body` is
+    /// what came with it, if that is what was refused. Returns whether it is
+    /// the first time, for a block whose work was done.
+    ///
+    /// Not a body that is not the one of its header: that header may be the
+    /// network's own, and a forged body under it would pass the whole chain
+    /// off as refused. Nor a block that spends what this node does not have:
+    /// that is its own state or the sender's fault, in any version.
+    fn note_refused(
+        g: &mut Shared,
+        header: &crate::block::BlockHeader,
+        body: Option<&Block>,
+        why: &crate::validate::ValidationError,
+        source: u64,
+    ) -> bool {
+        use crate::validate::ValidationError as V;
+        let parent = g.chain.header_of(&header.prev_block).map(|p| p.height);
+        if matches!(why, V::MissingInput(_) | V::DoubleSpend(_))
+            || parent.and_then(|h| h.checked_add(1)) != Some(header.height)
+            || body.is_some_and(|b| !b.is_of_its_header())
+            || !g.chain.proves_work(header)
+        {
+            return false;
+        }
+        let Some(before) = g.chain.work_at(&header.prev_block) else {
+            return false;
+        };
+        let reason: String = format!("{why:?}")
+            .chars()
+            .take(REFUSED_REASON_MAX)
+            .collect();
+        let tip = g.chain.tip().bits;
+        if !g
+            .refused
+            .note_first(header, before, tip, reason, Instant::now())
+        {
+            return false;
+        }
+        Self::follow_refused(g, &[*header], source);
+        true
+    }
+
+    /// Is a refusal under `why` not to be charged to peer `id`? The work of
+    /// that block was done, and the peer speaks a later protocol: a rule this
+    /// program does not have, for all it can tell. The first block of a chain
+    /// only, and no other is asked for.
+    fn refused_by_age(
+        g: &mut Shared,
+        header: &crate::block::BlockHeader,
+        body: Option<&Block>,
+        why: &crate::validate::ValidationError,
+        id: u64,
+    ) -> bool {
+        Self::note_refused(g, header, body, why, id)
+            && g.peers
+                .get(&id)
+                .is_some_and(|p| p.version > PROTOCOL_VERSION)
+    }
+
+    /// Follows the headers of a refused chain that peer `id` shows.
+    fn follow_refused(g: &mut Shared, headers: &[crate::block::BlockHeader], id: u64) {
+        let Shared {
+            ref chain,
+            ref peers,
+            ref mut refused,
+            ..
+        } = *g;
+        let source = peers.get(&id).and_then(|p| refused_source(p, id));
+        let clock = unix_now().saturating_add(crate::consensus::MAX_FUTURE_TIME);
+        refused.follow(headers, chain.tip().bits, source, Instant::now(), |h| {
+            h.time <= clock && chain.proves_work(h)
+        });
+    }
+
+    /// The chain with more work than ours that this program refuses, if there
+    /// is one: see [`crate::refused`].
+    pub fn refused_chain(&self) -> Option<crate::refused::RefusedChain> {
+        let g = self.shared.lock().unwrap();
+        let tip = g.chain.tip();
+        g.refused
+            .ahead(g.chain.total_work(), tip.bits, Instant::now())
     }
 
     /// Whether `peer` may still write a new address (or onion name) into a
@@ -10027,7 +10184,7 @@ mod tests {
     /// A fake peer, to test admission on addresses that a machine without
     /// IPv6 cannot open. The socket is real — a `Peer` holds one — but the
     /// address is whatever we want.
-    fn fake_peer(n: &Node, id: u64, addr: SocketAddr, outbound: bool) {
+    pub(super) fn fake_peer(n: &Node, id: u64, addr: SocketAddr, outbound: bool) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
         let stream = TcpStream::connect(listener.local_addr().unwrap()).expect("socket");
         let mut g = n.shared.lock().unwrap();
@@ -16886,5 +17043,263 @@ mod tests_handler_review {
         }
         assert!(n.handle(9, Message::Addr(group_batch(0))));
         assert_eq!(n.address_count(), crate::addr::MAX_GROUPS);
+    }
+}
+
+/// A chain that this program refuses, as the node sees it come: see
+/// [`crate::refused`].
+#[cfg(test)]
+mod tests_refused_chain {
+    use super::*;
+    use crate::block::BlockHeader;
+    use crate::chain::{genesis_block, Chain};
+    use crate::consensus::TARGET_BLOCK_SECS;
+    use crate::sig::SchemeId;
+
+    const NET: crate::address::Network = crate::address::Network::Regtest;
+    const LATER: u32 = PROTOCOL_VERSION + 1;
+
+    /// A node with three blocks.
+    fn node() -> Node {
+        let n = Node::new(NET, Chain::new(NET, genesis_block(NET)));
+        for _ in 0..3 {
+            let b = next(&n);
+            n.with_chain(|c| c.connect(&b, b.header.time + 1)).unwrap();
+        }
+        n
+    }
+
+    fn next(n: &Node) -> Block {
+        n.with_chain(|c| {
+            let t = c.tip().time + TARGET_BLOCK_SECS;
+            c.mine_block(Hash256([2; 32]), SchemeId::MlDsa87, &[], t, 50_000_000)
+        })
+        .expect("mined")
+    }
+
+    fn work(h: &mut BlockHeader) {
+        crate::pow::mine(&crate::pow::Q21Pow::new(NET), h, 50_000_000).expect("mined");
+    }
+
+    /// The next block of `n`, which pays its miner `extra` units too many:
+    /// refused under a rule, its work done.
+    fn refused(n: &Node, extra: u64) -> Block {
+        let mut b = next(n);
+        let more = b.transactions[0].outputs[0].value.units() + extra;
+        b.transactions[0].outputs[0].value = crate::amount::Amount::from_units(more);
+        b.header.merkle_root = b.compute_merkle_root();
+        work(&mut b.header);
+        b
+    }
+
+    /// `n` headers on `b`, their work done.
+    fn after(b: &Block, n: u64) -> Vec<BlockHeader> {
+        let mut out: Vec<BlockHeader> = vec![b.header];
+        for _ in 0..n {
+            let last = out[out.len() - 1];
+            let mut h = BlockHeader {
+                prev_block: last.block_id(),
+                height: last.height + 1,
+                time: last.time + TARGET_BLOCK_SECS,
+                nonce: 0,
+                ..last
+            };
+            work(&mut h);
+            out.push(h);
+        }
+        out
+    }
+
+    /// A peer past its handshake, called by us or not.
+    fn peer(n: &Node, id: u64, version: u32, outbound: bool) {
+        super::tests::fake_peer(n, id, "127.0.0.1:1".parse().unwrap(), outbound);
+        let mut g = n.shared.lock().unwrap();
+        let p = g.peers.get_mut(&id).unwrap();
+        (p.version, p.handshaked, p.version_received) = (version, true, true);
+        p.expected_headers = 1;
+    }
+
+    fn score(n: &Node, id: u64) -> u32 {
+        n.shared.lock().unwrap().peers[&id].ban_score
+    }
+
+    /// Headers from `id`, which was asked for them; what we then ask for.
+    fn headers(n: &Node, id: u64, v: &[BlockHeader]) -> usize {
+        {
+            let mut g = n.shared.lock().unwrap();
+            g.peers.get_mut(&id).unwrap().expected_headers = 1;
+        }
+        assert!(n.handle(id, Message::Headers(v.to_vec())));
+        let g = n.shared.lock().unwrap();
+        let p = &g.peers[&id];
+        p.requested_bodies.len() + p.bodies_to_request.len()
+    }
+
+    /// The network left for a rule we do not have: two peers that speak a later
+    /// protocol show a chain ahead of ours, past a block we refused. The node
+    /// knows it, keeps them, and asks for no body it could not use.
+    #[test]
+    fn a_node_left_behind_by_a_rule_knows_it() {
+        let n = node();
+        let bad = refused(&n, 1);
+        let chain = after(&bad, 7);
+        for id in [1, 2] {
+            peer(&n, id, LATER, true);
+            assert_eq!(headers(&n, id, &chain[..1]), 1, "asked for, once");
+        }
+        assert_eq!(n.refused_chain(), None, "nothing refused yet");
+        for id in [1, 2] {
+            assert!(n.handle(id, Message::Block(Box::new(bad.clone()))));
+            assert_eq!(score(&n, id), 0, "no fault of peer {id}");
+        }
+        assert_eq!(n.refused_chain(), None, "a block alone is no chain");
+        for id in [1, 2] {
+            assert_eq!(headers(&n, id, &chain), 0, "no body of it is asked for");
+        }
+        let said = n.refused_chain().expect("it is ahead");
+        assert_eq!((said.first_height, said.height, said.sources), (4, 11, 2));
+        assert!(said.too_old && said.reason.contains("Subsidy"), "{said:?}");
+        // The next block of it is an announcement and a header.
+        let more = after(&bad, 8);
+        let tip = more[8].block_id();
+        let inv = |hash| {
+            let kind = InvKind::CompactBlock;
+            Message::Inv(vec![InvItem { kind, hash }])
+        };
+        assert_eq!(more[..8], chain[..]);
+        let body = Block {
+            header: more[8],
+            transactions: bad.transactions.clone(),
+            uncles: Vec::new(),
+        };
+        let c = CompactBlock::from_block(&body, 7);
+        assert!(n.handle(1, Message::CmpctBlock(Box::new(c))));
+        assert!(n.handle(2, inv(tip)));
+        assert_eq!(n.refused_chain().unwrap().height, 12);
+        assert!(n.shared.lock().unwrap().parked.is_empty());
+        // A third one that only announces that block follows that chain too:
+        // nothing is asked of it, and it counts.
+        peer(&n, 3, LATER, true);
+        assert!(n.handle(3, inv(tip)));
+        assert_eq!(n.refused_chain().unwrap().sources, 3);
+        let asked = n.shared.lock().unwrap().peers[&3].requested_bodies.len();
+        assert_eq!(asked, 0);
+        assert_eq!(n.height(), 3);
+        assert_eq!((score(&n, 1), score(&n, 2)), (0, 0));
+        n.shutdown();
+    }
+
+    /// A whole batch beyond a refused block: as many again would be the same
+    /// ones, since the node stays where it is. None is asked for, at once and
+    /// over and over.
+    #[test]
+    fn a_full_batch_beyond_a_refused_block_is_asked_for_once() {
+        let n = node();
+        let bad = refused(&n, 1);
+        peer(&n, 1, LATER, true);
+        assert!(n.handle(1, Message::Block(Box::new(bad.clone()))));
+        let mut v = vec![bad.header];
+        while v.len() < crate::wire::MAX_HEADERS {
+            let last = v[v.len() - 1];
+            v.push(BlockHeader {
+                prev_block: last.block_id(),
+                height: last.height + 1,
+                ..last
+            });
+        }
+        assert_eq!(headers(&n, 1, &v), 0);
+        let g = n.shared.lock().unwrap();
+        let p = &g.peers[&1];
+        assert_eq!((p.more_expected, p.expected_headers), (false, 0));
+        drop(g);
+        n.shutdown();
+    }
+
+    /// Who counts: a peer this node called, that speaks a later protocol.
+    /// Twenty that called it, or two of its own version, make it say nothing.
+    #[test]
+    fn strangers_and_equals_make_it_say_nothing() {
+        let n = node();
+        let bad = refused(&n, 1);
+        let chain = after(&bad, 7);
+        peer(&n, 1, LATER, true);
+        assert!(n.handle(1, Message::Block(Box::new(bad))));
+        for id in 2..22 {
+            peer(&n, id, LATER, false);
+            headers(&n, id, &chain);
+        }
+        for id in [30, 31] {
+            peer(&n, id, PROTOCOL_VERSION, true);
+            headers(&n, id, &chain);
+        }
+        let said = n.refused_chain().unwrap();
+        assert_eq!((said.sources, said.too_old), (0, false));
+        headers(&n, 1, &chain);
+        assert!(!n.refused_chain().unwrap().too_old, "one alone");
+        n.shutdown();
+    }
+
+    /// A forged body under a good header, and a block that spends what is not
+    /// there, are faults as ever: the chain on that header is not refused, and
+    /// its true block is taken.
+    #[test]
+    fn a_forged_body_does_not_pass_a_good_chain_off_as_refused() {
+        let n = node();
+        let good = next(&n);
+        let chain = after(&good, 7);
+        for id in [1, 2] {
+            peer(&n, id, LATER, true);
+        }
+        let mut forged = good.clone();
+        forged.transactions[0].outputs[0].value = crate::amount::Amount::from_units(1);
+        assert!(n.handle(1, Message::Block(Box::new(forged))));
+        assert_eq!(score(&n, 1), MISCONDUCT_BAD_BLOCK);
+        let mut spends = good.clone();
+        let nothing = crate::tx::OutPoint {
+            txid: Hash256([9; 32]),
+            index: 0,
+        };
+        let mut tx = spends.transactions[0].clone();
+        tx.inputs[0].prev_out = nothing;
+        spends.transactions.push(tx);
+        spends.header.merkle_root = spends.compute_merkle_root();
+        work(&mut spends.header);
+        assert!(n.handle(2, Message::Block(Box::new(spends))));
+        assert_eq!(score(&n, 2), MISCONDUCT_BAD_BLOCK);
+        for id in [1, 2] {
+            headers(&n, id, &chain);
+        }
+        assert_eq!(n.refused_chain(), None);
+        assert!(n.handle(1, Message::Block(Box::new(good))));
+        assert_eq!(n.height(), 4, "taken");
+        n.shutdown();
+    }
+
+    /// Not charged once, for a block whose work was done and a peer of a later
+    /// protocol: sent again unasked, or by a peer of our own version, it is
+    /// the fault it always was.
+    #[test]
+    fn a_refused_block_is_free_once_and_from_a_later_program_only() {
+        let n = node();
+        let bad = refused(&n, 1);
+        for (id, version) in [(1, PROTOCOL_VERSION), (2, LATER)] {
+            peer(&n, id, version, true);
+        }
+        let send = |id, b: &Block| n.handle(id, Message::Block(Box::new(b.clone())));
+        assert!(send(2, &bad));
+        assert_eq!(score(&n, 2), 0);
+        assert!(send(2, &bad));
+        assert_eq!(score(&n, 2), MISCONDUCT_BAD_BLOCK, "nobody asked for it");
+        let other = refused(&n, 2);
+        assert!(send(1, &other));
+        assert_eq!(score(&n, 1), MISCONDUCT_BAD_BLOCK);
+        // Without its work, no block is anything but a fault.
+        let mut idle = refused(&n, 3);
+        idle.header.time += 1;
+        while n.with_chain(|c| c.proves_work(&idle.header)) {
+            idle.header.nonce += 1;
+        }
+        assert!(!send(2, &idle), "two faults: let go");
+        n.shutdown();
     }
 }
