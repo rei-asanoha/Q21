@@ -48,7 +48,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The name of the file, in the folder of the node.
 pub const FILE: &str = "seals.log";
@@ -202,6 +202,8 @@ pub struct Log {
     next: Option<Instant>,
     /// The last write failed, and it was said.
     failing: bool,
+    /// When this run last wrote it.
+    written: Option<SystemTime>,
     #[cfg(test)]
     trial: Trial,
 }
@@ -243,6 +245,7 @@ impl Log {
             unread,
             next: None,
             failing: false,
+            written: None,
             #[cfg(test)]
             trial: Trial::default(),
         };
@@ -256,6 +259,17 @@ impl Log {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// When this run last wrote it.
+    pub fn written(&self) -> Option<SystemTime> {
+        self.written
+    }
+
+    /// The last write of a run: whatever the time.
+    pub fn close(mut self, table: &Mutex<Table>) {
+        self.next = None;
+        self.tend(table, Instant::now());
     }
 
     /// Writes what the table has learned, if a second has passed since the
@@ -273,6 +287,7 @@ impl Log {
                     eprintln!("{} is written again", self.path.display());
                 }
                 self.failing = false;
+                self.written = Some(SystemTime::now());
                 EVERY
             }
             Err(e) => {
@@ -446,7 +461,7 @@ struct Trial {
 }
 
 #[cfg(test)]
-type Between = Box<dyn FnMut(&Mutex<Table>)>;
+type Between = Box<dyn FnMut(&Mutex<Table>) + Send>;
 
 #[cfg(test)]
 mod tests {

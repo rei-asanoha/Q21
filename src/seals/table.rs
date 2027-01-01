@@ -28,6 +28,7 @@
 //! time.
 
 use super::log::Record;
+use super::page::Told;
 use super::{standing, Entry, Held, Outputs, Seal, Side};
 use crate::channel::MAX_DELAY;
 use crate::consensus::MAX_REORG_DEPTH;
@@ -303,6 +304,21 @@ impl Table {
         let from = after.map_or(Bound::Unbounded, Bound::Excluded);
         let next = self.kept.range((from, Bound::Unbounded)).take(most);
         next.map(|(o, _)| *o).collect()
+    }
+
+    /// What another node is told, of the entries after `after`: `most` of
+    /// them, and whether more follow. Not those whose output is gone, which
+    /// nobody could check, nor those without any state given up.
+    pub fn told(&self, after: Option<OutPoint>, most: usize) -> (Vec<Told>, bool) {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let mut next = self
+            .kept
+            .range((from, Bound::Unbounded))
+            .filter(|(_, k)| k.gone.is_none() && k.entry.latest.iter().any(Option::is_some))
+            .map(|(o, k)| Told::new(*o, &k.entry));
+        let page: Vec<Told> = next.by_ref().take(most).collect();
+        let more = !page.is_empty() && next.next().is_some();
+        (page, more)
     }
 
     /// Brings entries in line with the chain: which of their outputs are

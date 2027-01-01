@@ -93,6 +93,13 @@ impl Waiting {
         ready.into_iter().map(|e| (e.from, e.seal)).collect()
     }
 
+    /// Puts back those that came while these were looked at.
+    pub(super) fn and(&mut self, others: Waiting, now: Instant) {
+        for e in others.0 {
+            self.put(e.seal, e.from, now);
+        }
+    }
+
     fn expire(&mut self, now: Instant) {
         self.0
             .retain(|e| now.saturating_duration_since(e.since) < PATIENCE);

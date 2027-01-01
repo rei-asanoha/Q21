@@ -9,7 +9,8 @@
 //! This module holds the seal itself, what a node checks before it believes
 //! one, and what it keeps of it. It opens no connection and sends nothing.
 //! The seals kept are in [`table`], their file in [`log`], and those that came
-//! a block too early in [`waiting`].
+//! a block too early in [`waiting`]. What passes between nodes is in
+//! [`relay`], [`page`] and [`round`], and [`desk`] puts it all together.
 //!
 //! # A seal
 //!
@@ -46,7 +47,11 @@ use crate::sig::SchemeId;
 use crate::tx::OutPoint;
 use crate::utxo::{UtxoEntry, UtxoSet};
 
+pub mod desk;
 pub mod log;
+pub mod page;
+pub mod relay;
+pub mod round;
 pub mod table;
 pub mod waiting;
 
@@ -204,9 +209,11 @@ pub struct Entry {
     starts: [Hash256; 2],
     delay: u16,
     value: u64,
-    /// For each side, the number and the secret of the latest state given up.
-    latest: [Option<(u32, [u8; 32])>; 2],
+    latest: Latest,
 }
+
+/// For each side, the number and the secret of the latest state given up.
+type Latest = [Option<(u32, [u8; 32])>; 2];
 
 /// The size of an entry in the file: 238 bytes with the output it is of, and
 /// the value.
@@ -302,10 +309,7 @@ impl Entry {
             w.bytes(h.as_bytes());
         }
         w.bytes(&self.delay.to_le_bytes()).u64(self.value);
-        for latest in &self.latest {
-            let (k, x) = latest.unwrap_or_default();
-            w.u32(k).bytes(&x);
-        }
+        self.write_latest(w);
     }
 
     /// Reads back what [`Entry::write`] wrote. The secrets are not hashed
@@ -315,14 +319,7 @@ impl Entry {
         let (keys, starts) = (hashes()?, hashes()?);
         let delay = u16::from_le_bytes([r.u8()?, r.u8()?]);
         let value = r.u64()?;
-        let mut latest = [None; 2];
-        for of_side in &mut latest {
-            let (k, x) = (r.u32()?, r.array32()?);
-            if u64::from(k) > LAST {
-                return Err(ReadError::InvalidValue);
-            }
-            *of_side = (k > 0).then_some((k, x));
-        }
+        let latest = Self::read_latest(r)?;
         if delay == 0 {
             return Err(ReadError::InvalidValue);
         }
@@ -561,8 +558,17 @@ mod tests {
         C.get_or_init(|| [3u8, 4].map(|n| Chain::new(&[n; 32])))
     }
 
-    fn x(side: Side, k: u32) -> [u8; 32] {
-        chains()[side.at()].secret(k.into())
+    pub(super) fn x(side: Side, k: u32) -> [u8; 32] {
+        // The first ones are asked for again and again.
+        static NEAR: OnceLock<[Vec<[u8; 32]>; 2]> = OnceLock::new();
+        let near = NEAR.get_or_init(|| {
+            let of = |c: &Chain| (0..=1_024).map(|k| c.secret(k)).collect();
+            [of(&chains()[0]), of(&chains()[1])]
+        });
+        match near[side.at()].get(k as usize) {
+            Some(x) => *x,
+            None => chains()[side.at()].secret(k.into()),
+        }
     }
 
     const FUNDING: OutPoint = OutPoint {
@@ -570,7 +576,7 @@ mod tests {
         index: 1,
     };
     const DELAY: u16 = 1_440;
-    const VALUE: u64 = 5_000_000;
+    pub(super) const VALUE: u64 = 5_000_000;
 
     fn key(b: u8) -> Policy {
         Policy::Key {
@@ -581,7 +587,7 @@ mod tests {
 
     /// The funding condition of a sealed channel, as the channel builds it:
     /// written here again, to be compared with what an entry says.
-    fn policy() -> Policy {
+    pub(super) fn policy() -> Policy {
         let start = |s: Side| Policy::Preimage(Hash256(x(s, 0)));
         Policy::Any(vec![
             Policy::All(vec![key(0xf1), key(0xa1)]),
@@ -595,7 +601,7 @@ mod tests {
         ])
     }
 
-    fn condition() -> [u8; CONDITION_LEN] {
+    pub(super) fn condition() -> [u8; CONDITION_LEN] {
         policy().encode().try_into().unwrap()
     }
 
