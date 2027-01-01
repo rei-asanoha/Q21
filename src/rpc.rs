@@ -2057,8 +2057,18 @@ pub const SYNC_IN_PROGRESS: &str =
 pub const SYNC_NO_PEER_GROUP_FULL: &str = "No peer connected: an entry point refused this \
      connection because too many nodes from your network are already connected to it (at most \
      4 per home connection).";
+/// The network follows a chain that this program refuses: see
+/// [`crate::refused`]. Said where the last half is true: see
+/// `too_old_note`.
+pub const SYNC_TOO_OLD: &str =
+    "This program is too old to follow the network. Update it: your Q21 are safe.";
+/// The same where something depends on following the network in time.
+pub const SYNC_TOO_OLD_NOW: &str =
+    "This program is too old to follow the network. Update it without waiting.";
 /// All of them, for the checks.
-pub const SYNC_NOTES: [&str; 4] = [
+pub const SYNC_NOTES: [&str; 6] = [
+    SYNC_TOO_OLD,
+    SYNC_TOO_OLD_NOW,
     SYNC_NO_PEER,
     SYNC_UP_TO_DATE,
     SYNC_IN_PROGRESS,
@@ -4850,6 +4860,24 @@ impl RpcContext {
                     )
                     .build()
             })
+            // A chain with more work than ours that this program refuses:
+            // from which block, how high its work is proven, how many of the
+            // peers we called show it, why the first block was refused, and
+            // whether all that means that this program is too old for the
+            // network. Null while there is none. See `refused`.
+            .set(
+                "refused_chain",
+                match self.node.refused_chain() {
+                    Some(r) => Json::obj()
+                        .set("first_height", Json::u64(r.first_height))
+                        .set("height", Json::u64(r.height))
+                        .set("peers", Json::u64(r.sources as u64))
+                        .set("reason", Json::str(r.reason))
+                        .set("too_old", Json::Bool(r.too_old))
+                        .build(),
+                    None => Json::Null,
+                },
+            )
             .set(
                 "clock_behind_seconds",
                 crate::net::clock_behind()
@@ -7348,7 +7376,13 @@ impl RpcContext {
     fn getsyncstatus(&self) -> Json {
         let height = self.node.height();
         let peers = self.node.peer_count() as u64;
-        let target = self.node.max_announced_height().max(height);
+        // A chain this program cannot take is no chain to catch up with.
+        let too_old = self.node.refused_chain().filter(|r| r.too_old);
+        let target = self
+            .node
+            .max_announced_height()
+            .max(too_old.as_ref().map_or(0, |r| r.height))
+            .max(height);
         let remaining = target.saturating_sub(height);
         let refused_group = self
             .node
@@ -7359,7 +7393,11 @@ impl RpcContext {
             .set("network_height", Json::u64(target))
             .set("blocks_remaining", Json::u64(remaining))
             .set("peers", Json::u64(peers))
-            .set("synced", Json::Bool(remaining == 0 && peers > 0))
+            .set(
+                "synced",
+                Json::Bool(remaining == 0 && peers > 0 && too_old.is_none()),
+            )
+            .set("too_old", Json::Bool(too_old.is_some()))
             // Alone because an entry point turned this node away, and said
             // why: the reason code, else null.
             .set(
@@ -7372,7 +7410,9 @@ impl RpcContext {
             )
             .set(
                 "note",
-                Json::str(if peers == 0 && refused_group {
+                Json::str(if let Some(r) = &too_old {
+                    self.too_old_note(r)
+                } else if peers == 0 && refused_group {
                     SYNC_NO_PEER_GROUP_FULL
                 } else if peers == 0 {
                     SYNC_NO_PEER
@@ -7383,6 +7423,33 @@ impl RpcContext {
                 }),
             )
             .build()
+    }
+
+    /// What a holder reads when this program is too old to follow the network.
+    ///
+    /// Their Q21 are safe as far as they were theirs before the chains parted.
+    /// What a block brought since may be on no other chain; and a private
+    /// channel is watched on the chain this program follows, which is no longer
+    /// the one where the other side can close it.
+    fn too_old_note(&self, r: &crate::refused::RefusedChain) -> &'static str {
+        #[cfg(feature = "mldsa")]
+        let channels = self.channels.as_ref().is_some_and(|m| {
+            use crate::channel::machine::Phase;
+            m.list().iter().any(|c| c.phase != Phase::Closed)
+        });
+        #[cfg(not(feature = "mldsa"))]
+        let channels = false;
+        let parted = r.first_height.saturating_sub(1);
+        let received = self.wallet.as_ref().is_some_and(|w| {
+            w.lock().map_or(true, |w| {
+                self.node.with_chain(|c| w.received_above(&c.utxo, parted))
+            })
+        });
+        if channels || received {
+            SYNC_TOO_OLD_NOW
+        } else {
+            SYNC_TOO_OLD
+        }
     }
 
     /// Mining status: what the machine is doing right now.
@@ -11805,6 +11872,102 @@ mod tests {
         assert_eq!(r.get("active"), Some(&Json::Bool(true)));
         let tip = call_ok(&c, "getblock", "{}");
         assert_eq!(tip.get("active"), Some(&Json::Bool(true)));
+    }
+
+    /// A program too old for the network says it, in `getinfo` and in the
+    /// state of synchronization, and no longer that it is up to date. That the
+    /// holder's Q21 are safe is said only where nothing came from a block that
+    /// the network does not have.
+    #[test]
+    fn a_program_too_old_says_so_and_promises_only_what_is_true() {
+        let c = context_with_funds();
+        let tip = c.node.height();
+        let status = || {
+            let s = call_ok(&c, "getsyncstatus", "{}");
+            let is = |k: &str| matches!(s.get(k), Some(Json::Bool(true)));
+            let note = s.get("note").and_then(|n| n.as_str()).unwrap().to_string();
+            (is("synced"), is("too_old"), note)
+        };
+        let chain = || call_ok(&c, "getinfo", "{}").get("refused_chain").cloned();
+        assert_eq!((status().1, chain()), (false, Some(Json::Null)));
+        // One peer shows it: known, and nothing said to the holder.
+        c.node.show_refused_chain(tip, 9, None, 1);
+        let known = chain().unwrap();
+        assert_eq!(known.get("height").and_then(|h| h.as_u64()), Some(tip + 9));
+        assert_eq!(known.get("too_old"), Some(&Json::Bool(false)));
+        assert!(!status().1);
+        // Two: said, and true. The chains part at our own tip.
+        c.node.show_refused_chain(tip, 9, None, 2);
+        let known = chain().unwrap();
+        assert_eq!(known.get("too_old"), Some(&Json::Bool(true)));
+        assert_eq!(known.get("peers").and_then(|h| h.as_u64()), Some(2));
+        assert_eq!(known.get("reason"), Some(&Json::str("a rule")));
+        assert_eq!(status(), (false, true, SYNC_TOO_OLD.to_string()));
+        // They part below a reward of this wallet: it may be on no other chain.
+        let c = context_with_funds();
+        c.node.show_refused_chain(tip - 1, 9, None, 2);
+        let s = call_ok(&c, "getsyncstatus", "{}");
+        let said = s.get("note").and_then(|n| n.as_str());
+        assert_eq!(said, Some(SYNC_TOO_OLD_NOW));
+        // Fewer blocks than ours, each with more work: no height is missing,
+        // a peer is there, and it is not up to date all the same.
+        let c = context_with_funds();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        c.node.connect(listener.local_addr().unwrap()).unwrap();
+        let synced = || call_ok(&c, "getsyncstatus", "{}").get("synced").cloned();
+        assert_eq!(synced(), Some(Json::Bool(true)), "before it is shown");
+        let harder = 0x1f00_ffff;
+        c.node.show_refused_chain(tip - 3, 2, Some(harder), 2);
+        assert_eq!(synced(), Some(Json::Bool(false)));
+    }
+
+    /// Nor is it promised with a private channel open, which this program no
+    /// longer watches where the other side can close it. Closed, it is again.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_program_too_old_with_a_channel_open_promises_nothing() {
+        use crate::channel::machine::Machine;
+        use crate::channel::manager::{ChannelManager, Hooks};
+        use crate::channel::tests::{akey, tmpdir};
+        let dir = tmpdir();
+        let manager = || {
+            let hooks = Hooks {
+                splice: Box::new(|_, _, _, _, _| Err("no splices here".into())),
+                fund: Box::new(|_, _| Err("no".into())),
+                broadcast: Box::new(|_| Ok(())),
+                sweep_address: Box::new(|| crate::hash::Hash256::ZERO),
+                payout_address: Box::new(|| crate::hash::Hash256::ZERO),
+                reserve: Box::new(|_, _| {}),
+            };
+            ChannelManager::new(NETWORK, 10, [0x5c; 32], dir.clone(), 12, 2, hooks)
+        };
+        let c = context(true);
+        c.node.show_refused_chain(0, 9, None, 2);
+        let note = |m: ChannelManager| {
+            let c = RpcContext {
+                channels: Some(Arc::new(m)),
+                node: c.node.clone(),
+                ..context(true)
+            };
+            let s = call_ok(&c, "getsyncstatus", "{}");
+            s.get("note").and_then(|n| n.as_str()).unwrap().to_string()
+        };
+        assert_eq!(note(manager()), SYNC_TOO_OLD);
+        // One opened, as its journal says it after a start.
+        let (ours, to) = (manager().signer(0), crate::hash::Hash256([9; 32]));
+        let keys = [ours.pubkey_hash(), akey().pubkey_hash()];
+        let cid = crate::channel::machine::channel_id(&keys);
+        let path = dir.join(format!("{}.jrnl", cid.to_hex()));
+        let theirs = akey().pubkey().to_vec();
+        let (mut f, open) =
+            Machine::new_funder(&path, NETWORK, ours, theirs, 50_000_000, 12, 2, 10, to, to)
+                .unwrap();
+        let peer = dir.join("peer");
+        let (_a, answer) = Machine::accept(peer, NETWORK, akey(), 10, &open, to, to).unwrap();
+        f.on_accept(&answer).unwrap();
+        drop(f);
+        assert_eq!(note(manager()), SYNC_TOO_OLD_NOW);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Alone because an entry point turned this node away for its home

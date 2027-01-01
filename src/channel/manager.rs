@@ -1701,7 +1701,7 @@ impl ChannelManager {
             .unwrap_or(0)
     }
 
-    fn signer(&self, index: u32) -> Box<dyn Signer> {
+    pub(crate) fn signer(&self, index: u32) -> Box<dyn Signer> {
         Box::new(ChannelKey::derive(&self.wallet_seed, index))
     }
 

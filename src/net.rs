@@ -8789,6 +8789,39 @@ impl Node {
         });
     }
 
+    /// As if `sources` peers had shown a refused chain of `blocks` blocks from
+    /// our block at `parent`, each of the work that `bits` says or of that of
+    /// our tip, for the tests of what is said of it.
+    #[cfg(test)]
+    pub(crate) fn show_refused_chain(
+        &self,
+        parent: u64,
+        blocks: u64,
+        bits: Option<u32>,
+        sources: u64,
+    ) {
+        let mut g = self.shared.lock().unwrap();
+        let (from, tip) = (g.chain.headers()[parent as usize], g.chain.tip());
+        let mut v: Vec<crate::block::BlockHeader> = Vec::new();
+        for _ in 0..blocks {
+            let last = v.last().copied().unwrap_or(from);
+            v.push(crate::block::BlockHeader {
+                prev_block: last.block_id(),
+                height: last.height + 1,
+                merkle_root: Hash256([0xfe; 32]),
+                bits: bits.unwrap_or(tip.bits),
+                ..last
+            });
+        }
+        let before = g.chain.work_at(&from.block_id()).expect("our block");
+        let now = Instant::now();
+        g.refused
+            .note_first(&v[0], before, tip.bits, "a rule".into(), now);
+        for s in 1..=sources {
+            g.refused.follow(&v, tip.bits, Some(s), now, |_| true);
+        }
+    }
+
     /// The chain with more work than ours that this program refuses, if there
     /// is one: see [`crate::refused`].
     pub fn refused_chain(&self) -> Option<crate::refused::RefusedChain> {

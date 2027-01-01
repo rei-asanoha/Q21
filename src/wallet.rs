@@ -894,6 +894,12 @@ impl Wallet {
         self.known.keys().any(|h| utxo.knows(h))
     }
 
+    /// Has this wallet a coin that a block above `height` brought?
+    pub fn received_above(&self, utxo: &crate::utxo::UtxoSet, height: u64) -> bool {
+        utxo.iter()
+            .any(|(_, e)| e.height > height && self.known.contains_key(&e.output.pubkey_hash))
+    }
+
     /// Has this index already been used to sign?
     ///
     /// For a one-time scheme, a `true` answer is final: the key is dead.
