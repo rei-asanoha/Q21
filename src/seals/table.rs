@@ -264,6 +264,13 @@ impl Table {
                 _ => return false,
             }
         }
+        // While the file is read, an entry may come before the one it took the
+        // place of has left: twice the room, whatever the file holds.
+        if self.changes.reading && self.kept.len() >= self.limit.saturating_mul(2).max(1) {
+            if let Some(&(_, least)) = self.by_value.first() {
+                self.remove(&least);
+            }
+        }
         self.changes
             .add(|| Record::Entry(funding, Box::new(entry.clone())));
         self.by_value.insert((entry.value, funding));
@@ -319,14 +326,23 @@ impl Table {
 
     /// What another node is told, of the entries after `after`: `most` of
     /// them, and whether more follow. Not those whose output is gone, which
-    /// nobody could check, nor those without any state given up.
+    /// nobody could check, nor those without any state given up. A side read
+    /// from the file is left out until it is proven: a false one would be
+    /// this node's fault for who reads it.
     pub fn told(&self, after: Option<OutPoint>, most: usize) -> (Vec<Told>, bool) {
         let from = after.map_or(Bound::Unbounded, Bound::Excluded);
         let mut next = self
             .kept
             .range((from, Bound::Unbounded))
-            .filter(|(_, k)| k.gone.is_none() && k.entry.latest.iter().any(Option::is_some))
-            .map(|(o, k)| Told::new(*o, &k.entry));
+            .filter(|(_, k)| k.gone.is_none())
+            .filter_map(|(o, k)| {
+                let mut entry = k.entry.clone();
+                for (latest, proven) in entry.latest.iter_mut().zip(k.proven) {
+                    *latest = latest.filter(|_| proven);
+                }
+                let any = entry.latest.iter().any(Option::is_some);
+                any.then(|| Told::new(*o, &entry))
+            });
         let page: Vec<Told> = next.by_ref().take(most).collect();
         let more = !page.is_empty() && next.next().is_some();
         (page, more)
@@ -379,6 +395,25 @@ impl Table {
         let kept = self.kept.get(funding)?;
         let (k, x) = kept.entry.latest(side)?;
         (!kept.proven[side.at()]).then_some((k, x, kept.entry.starts[side.at()]))
+    }
+
+    /// The first side to prove of the next page of entries after `after`, and
+    /// where to look next: after that entry, or the page; `None` at the end.
+    pub(super) fn to_prove(
+        &self,
+        after: Option<OutPoint>,
+    ) -> (Option<(OutPoint, Side)>, Option<OutPoint>) {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let (mut last, mut before) = (None, after);
+        for (o, kept) in self.kept.range((from, Bound::Unbounded)).take(PAGE) {
+            let side = |s: &Side| !kept.proven[s.at()] && kept.entry.latest[s.at()].is_some();
+            if let Some(side) = Side::BOTH.into_iter().find(side) {
+                // This entry again: its other side may be to prove too.
+                return (Some((*o, side)), before);
+            }
+            (last, before) = (Some(*o), Some(*o));
+        }
+        (None, last)
     }
 
     /// That secret was hashed down to its start: `right`, it stays; else the

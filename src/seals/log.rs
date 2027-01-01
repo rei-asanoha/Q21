@@ -220,14 +220,18 @@ impl Log {
             Err(_) => Some(u64::MAX),
         };
         let mut good = 0;
+        // This program writes the file again whole at twice what lives: one of
+        // four times the largest table is not its own, and is not read.
+        let most = 4 * size(limit, limit) + SMALL;
+        let small = found.is_some_and(|n| n <= most);
         let table = match File::open(path) {
-            Ok(file) => {
+            Ok(file) if small => {
                 let mut records = Records::new(BufReader::with_capacity(1 << 16, file));
                 let table = Table::read(limit, records.by_ref());
                 good = records.good;
                 table
             }
-            Err(_) => Table::new(limit),
+            _ => Table::new(limit),
         };
         // Its first bytes alone are a whole file, of an empty table.
         let header = MAGIC.len() as u64;
@@ -542,6 +546,28 @@ mod tests {
             |t| put(t, 1, 1, 0),
             |t| found(t, 3, false, 4_000),
         ]
+    }
+
+    /// A file far larger than any this program writes is not read, and set
+    /// aside like one that is no file of seals.
+    #[test]
+    fn a_file_of_any_size_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("q21-seals-large-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        for (more, read) in [(0, true), (1, false)] {
+            let _ = std::fs::remove_file(&path);
+            let (mut log, _) = Log::open(&path, 2);
+            let (o, entry, chain) = super::super::tests::a_channel();
+            let table = Mutex::new(Table::new(2));
+            assert!(super::super::table::lock(&table).keep(o, entry, &chain));
+            log.tend(&table, Instant::now());
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(4 * size(2, 2) + SMALL + more).unwrap();
+            let (log, table) = Log::open(&path, 2);
+            assert_eq!((table.len(), log.unread), (usize::from(read), !read));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The bytes of the file, against another program (see the vectors of

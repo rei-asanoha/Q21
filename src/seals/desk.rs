@@ -45,6 +45,9 @@ struct Desk {
     /// Whose turn it is, when both have work: the walks.
     walks_turn: bool,
     counts: Counts,
+    /// After which entry to go on proving what was read from the file; `None`
+    /// once all is.
+    proving: Option<Option<OutPoint>>,
 }
 
 /// What a node did with seals since its start.
@@ -122,6 +125,7 @@ impl Seals {
                 rested: now,
                 walks_turn: false,
                 counts: Counts::default(),
+                proving: Some(None),
             }),
         }
     }
@@ -405,6 +409,34 @@ impl Seals {
         }
     }
 
+    /// When there is nothing else to do: proves what was read from the file, a
+    /// side after the other, for it to be told to others. A false one is
+    /// dropped. `false`: nothing left, or the time to rest.
+    pub fn prove(&self, clock: impl Fn() -> Instant) -> bool {
+        let began = clock();
+        let after = {
+            let desk = self.desk();
+            match desk.proving {
+                Some(after) if began >= desk.rested => after,
+                _ => return false,
+            }
+        };
+        let (found, next) = lock(&self.table).to_prove(after);
+        let mut steps = 0;
+        if let Some((o, side)) = found {
+            let repaired = self.confirm(&o, side, &mut steps).is_some();
+            self.desk().counts.repaired += u64::from(repaired);
+        }
+        let now = clock();
+        let mut desk = self.desk();
+        desk.counts.steps += steps;
+        desk.proving = (found.is_some() || next.is_some()).then_some(next);
+        if steps > LONG {
+            desk.rested = now + now.saturating_duration_since(began) * REST;
+        }
+        true
+    }
+
     /// Hashes a secret read from the file down to its start, if nothing has
     /// confirmed it since. `Some`, with what is held instead, if it was wrong.
     fn confirm(&self, o: &OutPoint, side: Side, steps: &mut u64) -> Option<super::Held> {
@@ -534,6 +566,49 @@ mod tests {
         fn counts(&self) -> Counts {
             self.seals.state().counts
         }
+    }
+
+    /// What was read from the file is told to nobody before it is proven, and
+    /// a false secret never: who reads it would charge this node.
+    #[test]
+    fn what_the_file_says_is_proven_before_it_is_told() {
+        let mut lab = Lab::new(1..=1);
+        for n in 1..=3 {
+            lab.hear(1, &of(n, 40));
+            lab.hear(1, &seal(n, Side::Acceptor, 6, true));
+        }
+        lab.run();
+        let entries = (1..=3).map(|n| {
+            let mut e = lock(&lab.seals.table).get(&out(n)).unwrap().clone();
+            if n == 2 {
+                e.latest[0] = Some((40, [9; 32]));
+            }
+            super::super::log::Record::Entry(out(n), Box::new(e))
+        });
+        let table = Table::read(LIMIT, entries.collect::<Vec<_>>().into_iter());
+        lab.seals = Seals::new(table, LIMIT, lab.now);
+        lab.seals.new_tip(&CHAIN, u64::MAX, lab.now);
+        let told = || lock(&lab.seals.table).told(None, 9).0;
+        assert!(told().is_empty(), "told on the word of the file");
+        let mut turns = 0;
+        while lab.seals.prove(|| lab.now) {
+            turns += 1;
+            assert!(turns < 20, "without end");
+        }
+        let all: Vec<_> = told().iter().map(|t| t.seals().count()).collect();
+        assert_eq!(all, [2, 1, 2]);
+        assert!(told()
+            .iter()
+            .flat_map(|t| t.seals().collect::<Vec<_>>())
+            .all(|s| {
+                s == seal(
+                    u64::from_be_bytes(s.funding().txid.0[..8].try_into().unwrap()),
+                    s.side(),
+                    s.k(),
+                    true,
+                )
+            }));
+        assert_eq!(lab.counts().repaired, 1);
     }
 
     /// An entry of the file that lies about its channel, by its starts or by

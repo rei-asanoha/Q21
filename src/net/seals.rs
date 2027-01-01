@@ -386,6 +386,7 @@ impl Node {
             for (peer, seal) in leaving {
                 self.send_to(peer, &Message::Seal(seal));
             }
+            busy |= !busy && ready && seals.prove(Instant::now);
             if !busy {
                 let now = Instant::now();
                 let wake = seals.wake().into_iter().chain(tower.wake());
