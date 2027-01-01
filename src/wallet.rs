@@ -896,8 +896,11 @@ impl Wallet {
 
     /// Has this wallet a coin that a block above `height` brought?
     pub fn received_above(&self, utxo: &crate::utxo::UtxoSet, height: u64) -> bool {
-        utxo.iter()
-            .any(|(_, e)| e.height > height && self.known.contains_key(&e.output.pubkey_hash))
+        // By the index: this is asked every few seconds, the node being held.
+        self.known.keys().any(|hash| {
+            let held = utxo.outputs_of(hash);
+            held.iter().any(|(_, e)| e.height > height)
+        })
     }
 
     /// Has this index already been used to sign?
@@ -2609,6 +2612,34 @@ mod mldsa_wallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A coin of this wallet in a block above a height: found by the index,
+    /// key by key, and never by a walk through the coins of everybody.
+    #[test]
+    fn a_coin_received_above_a_height_is_found_by_the_index() {
+        let mut w = Wallet::from_seed([7u8; 32], Network::Regtest);
+        let _ = w.new_address();
+        let mine = w.known_hashes()[0];
+        let mut utxo = crate::utxo::UtxoSet::new();
+        for (n, hash, height) in [(1, mine, 50), (2, Hash256([9; 32]), 90), (3, mine, 60)] {
+            let txid = Hash256([n; 32]);
+            let output = crate::channel::txbuild::key_output(hash, 20_000);
+            let is_coinbase = false;
+            utxo.insert(
+                OutPoint { txid, index: 0 },
+                crate::utxo::UtxoEntry {
+                    output,
+                    height,
+                    is_coinbase,
+                },
+            );
+        }
+        assert!(w.received_above(&utxo, 59));
+        assert!(!w.received_above(&utxo, 60), "a coin of somebody else");
+        let code = include_str!("wallet.rs");
+        let body = &code[code.find("pub fn received_above(").unwrap()..];
+        assert!(!body[..body.find("\n    }").unwrap()].contains("utxo.iter()"));
+    }
 
     /// The name transactions survive the wallet file, bounded, and a damaged
     /// entry is dropped alone.
