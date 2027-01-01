@@ -277,9 +277,9 @@ pub fn is_open(network: Network, tip: u64) -> bool {
             || tip >= crate::forfeit::activation_height(network).saturating_add(MARGIN))
 }
 
-/// Does this version open and accept sealed channels? Not yet: everything
-/// is there but the word that says so to the peers.
-pub const OFFERED: bool = false;
+/// This version opens and accepts sealed channels, and says so to its peers.
+/// Off, every channel it opens is classic; those it has go on as they are.
+pub const OFFERED: bool = true;
 
 /// How many block rewards a sealed channel may hold at most.
 const MOST_REWARDS: u64 = 1_000;

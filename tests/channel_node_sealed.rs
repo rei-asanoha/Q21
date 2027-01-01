@@ -61,7 +61,6 @@ fn opening(network: Network, funder: Side, acceptor: Side, capacity: u64) -> (bo
             terms.funding_depth,
             idle_hooks(),
         );
-        assert!(!m.offers_seals() || q21_core::seal::OFFERED);
         m.set_offers_seals(side.offers);
         m.note_chain(side.tip, false);
         m
@@ -618,8 +617,8 @@ fn a_penalty_kept_out_by_the_cheater_is_told_and_by_a_penalty_is_not() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A manager opens no sealed channel by itself in a version that does not
-/// offer them; this file sets it, and says so here when that changes.
+/// The tests set whether a manager offers sealed channels. This version does,
+/// with nothing set.
 #[test]
 fn what_this_version_offers() {
     let m = ChannelManager::new(
@@ -631,5 +630,6 @@ fn what_this_version_offers() {
         DEPTH,
         idle_hooks(),
     );
-    assert_eq!(m.offers_seals(), q21_core::seal::OFFERED);
+    assert!(m.offers_seals());
+    assert!(m.takes_sealed(0), "from the first block of a regtest");
 }

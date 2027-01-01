@@ -1350,7 +1350,7 @@ mod sessions {
 
     /// Below `H` a wallet's node introduces itself as any node does: neither
     /// the channel capability nor an id tells it apart. At `H` it advertises
-    /// the capability, alone.
+    /// the capability, with the words of what its channels can do, alone.
     #[test]
     fn a_wallet_node_is_not_told_apart_before_h() {
         let (mut c, _) = at_h_minus_2();
@@ -1364,9 +1364,10 @@ mod sessions {
         assert_eq!(
             introduced_as(&s),
             format!(
-                "{base}{}{}",
+                "{base}{}{}{}",
                 q21_core::wire::CHANNELS_CAPABILITY,
-                q21_core::wire::SPLICE_CAPABILITY
+                q21_core::wire::SPLICE_CAPABILITY,
+                q21_core::wire::SEAL_CAPABILITY
             ),
             "at H"
         );
