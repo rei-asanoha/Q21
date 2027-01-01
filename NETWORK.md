@@ -404,8 +404,10 @@ fee is the most the rule allows: 0.0002 Q21, or one part in 10,000 above 2
 Q21. It enters their pools even when those are full, goes to the peers, earlier
 releases included, and is given again at each new block until no
 reorganization can undo it ([`src/seals/tower.rs`](src/seals/tower.rs)). A
-node that was off, or that starts from a snapshot, looks for the old balances
-of the last 2,736 blocks when it starts.
+node that was off looks, when it starts, for the old balances of the last 2,736
+blocks; one that has not those blocks, for what an old balance leaves among
+the unspent outputs. It answers for the channels whose seal it had before:
+nobody tells it, after, of a channel already spent.
 
 **A wallet tells the seals of its channels.** Within a second of each payment,
 to all its peers but one, drawn among those it has called. When that one says
