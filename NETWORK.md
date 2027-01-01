@@ -405,9 +405,16 @@ disk, a file that cannot be read, a crash in the middle of a write: the node
 goes on, and what is missing comes again from its peers. A file that is not
 one of seals is set aside as `seals.log.unread-1`.
 
+A node passes on the latest state of a side once a minute, and no more to a
+peer than that peer reads. When there is more to say than a link can carry,
+the channels worth the most go first: filling the links with small ones holds
+back nobody else.
+
 A node that starts asks three of the peers it has called for all they have,
 then again once a day. One that starts from a snapshot, or that is pruned,
-does the same: all it needs is the set of unspent outputs.
+does the same: all it needs is the set of unspent outputs. None of this waits
+for a new block: when the miners rest, a node whose last block has stood for
+ten minutes, and that has called a peer with no higher one, goes on.
 
 A node of an earlier release is never sent a seal, and misses nothing else:
 going back to one is safe, and it leaves the file where it is.
