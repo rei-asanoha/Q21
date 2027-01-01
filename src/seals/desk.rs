@@ -750,6 +750,16 @@ mod tests {
         lab.hear(1, &seal(9, Side::Funder, 1, false));
         lab.run();
         assert_eq!(lab.asks.len(), 3);
+        // It answers that it has no such thing: it is not asked again.
+        let none = Page {
+            after: Question::only(&out(9)).after,
+            more: false,
+            entries: Vec::new(),
+        };
+        assert!(lab.seals.answered(2, none, lab.now));
+        lab.hear(2, &seal(9, Side::Funder, 2, false));
+        lab.run();
+        assert_eq!(lab.asks.len(), 3);
     }
 
     /// A first seal a block too early is checked again at the next tip, even
@@ -1030,6 +1040,30 @@ mod tests {
         );
     }
 
+    /// Two that say they have nothing, one honest: three are asked, so it is.
+    #[test]
+    fn two_that_say_nothing_hide_nothing() {
+        let honest = holding((0..40).map(|n| (n, 9)));
+        let tell = |q: &Question, now: Instant| honest.seals.asked(1, q, now.max(honest.now));
+        let empty = |q: &Question, _: Instant| {
+            Some(Page {
+                after: q.after,
+                more: false,
+                entries: Vec::new(),
+            })
+        };
+        for peers in [
+            [(1, &empty as Peer), (2, &empty), (3, &tell)],
+            [(1, &tell), (2, &empty), (3, &empty)],
+            [(1, &empty), (2, &tell), (3, &empty)],
+        ] {
+            let mut lab = Lab::new(1..=3);
+            let asked = walk(&mut lab, &peers, 1);
+            assert_eq!(asked.len(), TABLES);
+            assert_eq!(lab.seals.state().channels, 40);
+        }
+    }
+
     /// Three whole tables, then nothing for a day; what the second and the
     /// third tell again costs no hash.
     #[test]
@@ -1252,16 +1286,14 @@ mod tests {
         lab.seals.new_tip(&Fundings(8, 300), u64::MAX, lab.now);
         let mut seen = Vec::new();
         let mut after = None;
-        loop {
-            let q = Question { after, most: 3 };
+        for more in [true, false] {
+            let q = Question { after, most: 4 };
             let page = lab.seals.asked(2, &q, lab.now).unwrap();
             assert_eq!(page.after, after);
             assert_eq!(Page::decode(&page.encode()).as_ref(), Ok(&page));
             seen.extend(page.entries.iter().map(Told::funding));
             after = page.entries.last().map(Told::funding);
-            if !page.more {
-                break;
-            }
+            assert_eq!(page.more, more);
         }
         assert_eq!(seen, (0..8).map(out).collect::<Vec<_>>());
         let end = Question { after, most: 3 };

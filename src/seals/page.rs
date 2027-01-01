@@ -346,7 +346,12 @@ mod tests {
         let good = page(Some(0), true, vec![told(1, 1, 0), told(2, 1, 0)]).encode();
         assert!(Page::decode(&good).is_ok());
         for n in 0..good.len() {
-            assert!(Page::decode(&good[..n]).is_err(), "cut at {n}");
+            let read = Page::decode(&good[..n]);
+            assert!(read.is_err(), "cut at {n}");
+            // What is announced and not there is refused before it is read.
+            if n >= 40 {
+                assert_eq!(read, Err(ReadError::InvalidValue), "cut at {n}");
+            }
         }
         let mut longer = good.clone();
         longer.push(0);
