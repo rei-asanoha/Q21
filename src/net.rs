@@ -3327,6 +3327,14 @@ pub trait ChannelSink: Send + Sync {
         false
     }
 
+    /// The latest state that the other side gave up in each sealed channel
+    /// of this component, as its peers are told it ([`crate::seals::own`]):
+    /// one for each output that an old state could spend. Asked once a
+    /// second. The default has none.
+    fn latest_seals(&self) -> Vec<crate::seals::Seal> {
+        Vec::new()
+    }
+
     /// Called once, when the component is installed, with the handle it may
     /// send through at any time. The default ignores it.
     fn attach(&self, _sender: ChannelSender) {}
@@ -8931,6 +8939,7 @@ fn must_deliver(m: &Message) -> bool {
     )
 }
 
+mod own;
 mod seals;
 mod tower;
 pub use seals::{SealInfo, MISCONDUCT_FALSE_SEAL, MISCONDUCT_UNASKED_SEALS};

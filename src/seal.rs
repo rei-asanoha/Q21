@@ -206,6 +206,11 @@ impl Revealed {
         self.latest.map_or(0, |(k, _)| k)
     }
 
+    /// The latest secret held, and its number.
+    pub fn latest(&self) -> Option<(u64, [u8; 32])> {
+        self.latest
+    }
+
     /// Takes the secret of `k`, if it is a later value of the same chain: it
     /// must hash down to the one held, or to the start.
     pub fn take(&mut self, k: u64, secret: [u8; 32]) -> bool {

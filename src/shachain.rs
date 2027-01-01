@@ -108,6 +108,11 @@ impl Store {
         }
     }
 
+    /// In a sealed channel, the number of the latest secret and that secret.
+    pub fn latest_seal(&self) -> Option<(u64, [u8; 32])> {
+        self.chain.as_ref()?.latest()
+    }
+
     /// Records the secret of `index`, after checking that it derives every
     /// secret it is meant to replace.
     pub fn insert(&mut self, secret: [u8; 32], index: u64) -> Result<(), ShachainError> {

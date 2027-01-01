@@ -15,6 +15,7 @@ use crate::address::Network;
 use crate::hash::Hash256;
 use crate::seals::desk::{Seals, State, NAP};
 use crate::seals::log::{Log, FILE};
+use crate::seals::own::Own;
 use crate::seals::relay::Heard;
 use crate::seals::table::LIMIT;
 use crate::seals::tower::Tower;
@@ -59,6 +60,8 @@ fn has_seals(network: Network) -> bool {
 #[derive(Default)]
 pub(super) struct Service {
     seals: OnceLock<Seals>,
+    /// What is told of this node's own channels.
+    pub(super) own: Mutex<Own>,
     /// The old states this node has answered since its start.
     pub(super) penalties: AtomicU64,
     /// Rung when something lies on the desk.
@@ -292,6 +295,7 @@ impl Node {
         let now = Instant::now();
         match m {
             Message::Seal(seal) => {
+                self.seal_said(id, &seal);
                 // Rung for the first of a queue only: a flood does not wake
                 // that thread for nothing.
                 if seals.heard(id, seal, now) == Heard::First {
@@ -301,6 +305,9 @@ impl Node {
             }
             Message::GetSeals(question) => Ok(seals.asked(id, &question, now).map(Message::Seals)),
             Message::Seals(page) => {
+                for seal in page.entries.iter().flat_map(|told| told.seals()) {
+                    self.seal_said(id, &seal);
+                }
                 if !seals.answered(id, page, now) {
                     return Err(MISCONDUCT_UNASKED_SEALS);
                 }
@@ -403,6 +410,7 @@ impl Node {
             seals.new_tip(&View(self), sure, Instant::now());
             tower.new_tip(height, sure, seals.table());
         }
+        self.tell_own_seals(seals, tower, random);
         let called: Vec<(u64, SocketAddr)> = {
             let g = self.shared.lock().unwrap();
             g.peers

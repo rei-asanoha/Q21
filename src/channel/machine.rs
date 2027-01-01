@@ -78,6 +78,7 @@ use crate::channel::txbuild::{self, ChannelParams, Commitment, FeeTier, ACCEPTOR
 use crate::channel::watcher::{OutputRef, Watch};
 use crate::hash::{tagged_hash_parts, Hash256};
 use crate::seal;
+use crate::seals::{Seal, Side};
 use crate::sha256::sha256;
 use crate::shachain;
 use crate::tx::{OutPoint, Transaction, TxOut};
@@ -3979,6 +3980,24 @@ impl Machine {
     }
     pub fn revocation_store(&self) -> &shachain::Store {
         &self.store
+    }
+    /// The latest state that the other side gave up, as the network is told
+    /// it ([`crate::seals`]): one seal for each funding output that a state of
+    /// this channel may spend. None in a classic channel.
+    pub fn seals(&self) -> Vec<Seal> {
+        let latest = self.store.latest_seal().filter(|_| self.sealed());
+        let Some((k, x)) = latest else {
+            return Vec::new();
+        };
+        let Ok(condition) = self.params.funding_policy().encode().try_into() else {
+            return Vec::new();
+        };
+        let (k, side) = (k as u32, Side::BOTH[1 - self.our_index]);
+        let of = |o| Seal::new(o, side, k, x, Some(condition)).ok();
+        self.watched_outpoints()
+            .into_iter()
+            .filter_map(of)
+            .collect()
     }
     pub fn funding_output(&self) -> TxOut {
         self.params.funding_output()

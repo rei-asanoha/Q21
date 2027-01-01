@@ -94,6 +94,15 @@ pub struct Done {
     pub learned: Option<OutPoint>,
 }
 
+/// What becomes of a seal of one's own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OwnSeal {
+    /// The table has learned something.
+    pub learned: bool,
+    /// Another node could take it.
+    pub to_tell: bool,
+}
+
 /// The seals of a node: what is kept, and what is going on.
 pub struct Seals {
     table: Mutex<Table>,
@@ -356,6 +365,35 @@ impl Seals {
         }
         desk.round.close(now);
         Some(done)
+    }
+
+    /// A seal of one of this node's own channels: it is kept like any other,
+    /// at whatever cost, and passed on to nobody, which is for
+    /// [`super::own`].
+    pub fn own(&self, seal: &Seal, chain: &impl Outputs) -> OwnSeal {
+        let (o, side) = (seal.funding(), seal.side());
+        let held = lock(&self.table).held(&o);
+        let mut checked = check(seal, &held, chain, Allowance::FREE);
+        if checked.verdict == Verdict::Misconduct(Misconduct::FalseSecret) {
+            if let Some(held) = self.confirm(&o, side, &mut 0) {
+                checked = check(seal, &held, chain, Allowance::FREE);
+            }
+        }
+        match checked.verdict {
+            Verdict::Accepted(entry) => OwnSeal {
+                learned: lock(&self.table).keep(o, entry, chain),
+                to_tell: true,
+            },
+            // Spent before its first seal, or not in a block yet: no node
+            // would take it. A table that is full here may not be elsewhere.
+            verdict => OwnSeal {
+                learned: false,
+                to_tell: matches!(
+                    verdict,
+                    Verdict::NothingNew | Verdict::Dropped(Dropped::NoRoom)
+                ),
+            },
+        }
     }
 
     /// Hashes a secret read from the file down to its start, if nothing has

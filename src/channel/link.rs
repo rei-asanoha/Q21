@@ -1074,6 +1074,10 @@ impl ChannelSink for ChannelTransport {
         self.mgr.offers_seals()
     }
 
+    fn latest_seals(&self) -> Vec<crate::seals::Seal> {
+        self.mgr.latest_seals()
+    }
+
     fn attach(&self, sender: ChannelSender) {
         let gate = sender.clone();
         self.set_gate(Box::new(move || gate.channels_open()));

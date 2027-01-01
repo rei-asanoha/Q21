@@ -628,6 +628,101 @@ fn every_state_given_up_is_taken_back_without_a_signature() {
     });
 }
 
+/// What the network is told of a channel: nothing before a state is given up,
+/// then the last one of the other side, which a node that knows only the
+/// chain takes; it answers every old state of it, and with the penalty that
+/// this wallet makes. After an addition, for the new output as well.
+#[test]
+fn the_seals_of_a_channel_are_what_other_nodes_take() {
+    use crate::seals::{check, Allowance, Held, Verdict};
+    on_a_sealed_pair(|_, mut f, mut a| {
+        assert!(f.seals().is_empty() && a.seals().is_empty());
+        let mut old = Vec::new();
+        let mut bal = [CAP - 5_000_000, 5_000_000];
+        for n in 0..4u64 {
+            for (m, funder) in [(&f, true), (&a, false)] {
+                if funder || n > 0 {
+                    old.push((funder, m.signed_commitment_at(n, FeeTier::High).unwrap()));
+                }
+            }
+            pay(&mut f, &mut a, bal);
+            bal = [bal[0] - 200_000, bal[1] + 200_000];
+            for m in [&f, &a] {
+                let all = m.seals();
+                assert_eq!(all.len(), 1);
+                assert_eq!(all[0].k() as u64, n + 1);
+                assert_eq!(all[0].funding(), FUNDING);
+                assert_eq!(all[0].side() as usize, 1 - m.our_index());
+            }
+        }
+        let on_chain = |m: &Machine, o| {
+            let mut u = crate::utxo::UtxoSet::new();
+            let (output, height, is_coinbase) = (m.funding_output(), 1, false);
+            let held = crate::utxo::UtxoEntry {
+                output,
+                height,
+                is_coinbase,
+            };
+            u.insert(o, held);
+            u
+        };
+        let take = |m: &Machine, seal: &crate::seals::Seal| {
+            let (u, held) = (
+                on_chain(m, m.funding_outpoint().unwrap()),
+                Held::Nothing { above: 0 },
+            );
+            match check(seal, &held, &(&u, 9), Allowance::FREE).verdict {
+                Verdict::Accepted(entry) => entry,
+                refused => panic!("{refused:?}"),
+            }
+        };
+        for (funder, tx) in &old {
+            let victim = if *funder { &a } else { &f };
+            let entry = take(victim, &victim.seals()[0]);
+            let spent = entry.read_spend(tx, 10).expect("a state");
+            let target = entry.answer(&spent, &mut 0).expect("a penalty");
+            let watch = victim.identify_spend(tx);
+            let most = crate::forfeit::most_fee(tx.outputs[0].value.units());
+            let own = victim.build_penalty(&watch, Hash256([0xee; 32]), most);
+            assert_eq!(target.penalty.encode(), own.unwrap().encode());
+            // The one who cheated has nothing to say against itself.
+            let cheater = if *funder { &f } else { &a };
+            let entry = take(cheater, &cheater.seals()[0]);
+            assert_eq!(entry.answer(&spent, &mut 0), None);
+        }
+        for m in [&f, &a] {
+            let last = m.closing_commitment(FeeTier::Low).unwrap();
+            for teller in [&f, &a] {
+                let entry = take(teller, &teller.seals()[0]);
+                let spent = entry.read_spend(&last, 10).unwrap();
+                assert_eq!(entry.answer(&spent, &mut 0), None, "the last state");
+            }
+        }
+
+        // An addition: both outputs, until nothing can spend the first.
+        let c = super::splice_tests::coin(FUNDER as u8);
+        super::splice_tests::splice(&mut f, &mut a, &c, 2_000_000);
+        let both: Vec<OutPoint> = a.seals().iter().map(|s| s.funding()).collect();
+        assert_eq!(both, [a.funding_outpoint().unwrap(), FUNDING]);
+        super::splice_tests::lock(&mut f, &mut a);
+        let now = a.balances();
+        pay(&mut f, &mut a, [now[0] - 100_000, now[1] + 100_000]);
+        let seals = a.seals();
+        assert_eq!(seals[0].funding(), a.funding_outpoint().unwrap());
+        take(&a, &seals[0]);
+    });
+}
+
+/// A classic channel has nothing to tell.
+#[test]
+fn a_classic_channel_has_no_seal() {
+    on_channels(Kind::Classic, || {
+        let (mut f, mut a) = open_pair(&tmpdir());
+        pay(&mut f, &mut a, [CAP - 5_000_000, 5_000_000]);
+        assert!(f.seals().is_empty() && a.seals().is_empty());
+    });
+}
+
 /// The peer gave a start that is no chain's. Nothing shows it at the opening;
 /// its first revocation does, and is refused. The channel stops there: this
 /// side reveals nothing, makes no other payment, and closes alone.

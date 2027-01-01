@@ -16,19 +16,21 @@ use q21_core::channel::{ChannelKey, ChannelParams, Signer};
 use q21_core::consensus::TARGET_BLOCK_SECS;
 use q21_core::forfeit::{least_output, most_fee};
 use q21_core::hash::Hash256;
-use q21_core::net::{magic_for, Node};
+use q21_core::net::{magic_for, ChannelLink, ChannelOutcome, ChannelSink, Node};
 use q21_core::seal;
+use q21_core::seals::own::Telling;
 use q21_core::seals::table::lock;
 use q21_core::seals::{Seal, Side};
 use q21_core::sha256::sha256;
 use q21_core::sig::SchemeId;
 use q21_core::tx::{OutPoint, Transaction, TxOut};
 use q21_core::utxo::UtxoEntry;
-use q21_core::wire::{Message, SEALS_VERSION};
-use std::io::Write;
-use std::net::TcpStream;
+use q21_core::wire::{Message, WireError, FORFEIT_VERSION, SEALS_VERSION};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const NET: Network = Network::Regtest;
@@ -432,4 +434,235 @@ fn a_penalty_lost_is_given_again() {
         mine(&a, &[], false);
         wait("there again", || holds(&a, &real));
     }
+}
+
+// --- The seals of this node's own channels -----------------------------------
+
+/// The channels of a wallet, as far as its node asks them for seals.
+#[derive(Default)]
+struct Channels {
+    seals: Mutex<Vec<Seal>>,
+    asked: AtomicUsize,
+}
+
+impl ChannelSink for Channels {
+    fn deliver(&self, _: u64, _: &ChannelLink, _: &[u8]) -> ChannelOutcome {
+        panic!("no channel speaks here")
+    }
+
+    fn latest_seals(&self) -> Vec<Seal> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        self.seals.lock().unwrap().clone()
+    }
+}
+
+impl Channels {
+    /// The other side of channel `c` gives up its state of secret `k`.
+    fn paid(&self, c: u32, k: u32) {
+        let mut seals = self.seals.lock().unwrap();
+        seals.retain(|s| s.funding() != made(c));
+        seals.push(seal_of(c, Side::Funder, k));
+    }
+}
+
+fn seal_of(c: u32, side: Side, k: u32) -> Seal {
+    let condition = params().funding_policy().encode().try_into().unwrap();
+    let x = chains()[side as usize].secret(k.into());
+    Seal::new(made(c), side, k, x, Some(condition)).unwrap()
+}
+
+/// A node that has channels, and has looked at them once: what they give up
+/// from now on is a payment of this run.
+fn wallet(seals: &[(u32, u32)]) -> (Alive, Arc<Channels>) {
+    let (n, channels) = (keeper(chain(), None), Arc::new(Channels::default()));
+    for (c, k) in seals {
+        channels.paid(*c, *k);
+    }
+    n.set_channel_sink(channels.clone());
+    wait("the first look", || {
+        channels.asked.load(Ordering::Relaxed) > 1
+    });
+    (n, channels)
+}
+
+/// A peer that the node calls, or that calls it, and that does only what the
+/// test says.
+struct Hand {
+    link: TcpStream,
+    unread: Vec<u8>,
+}
+
+impl Hand {
+    fn new(node: &Node, called: bool, version: u32, nonce: u64) -> Hand {
+        let before = node.peer_count_established();
+        let link = if called {
+            let door = TcpListener::bind("127.0.0.1:0").unwrap();
+            let (n, addr) = (node.clone(), door.local_addr().unwrap());
+            std::thread::spawn(move || n.connect(addr));
+            door.accept().unwrap().0
+        } else {
+            TcpStream::connect(node.listen("127.0.0.1:0").unwrap()).unwrap()
+        };
+        link.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let unread = Vec::new();
+        let mut hand = Hand { link, unread };
+        hand.say(&Message::Version {
+            version,
+            timestamp: 0,
+            nonce,
+            user_agent: "q21:test".into(),
+            start_height: 3,
+        });
+        hand.say(&Message::VerAck);
+        wait("established", || node.peer_count_established() > before);
+        hand
+    }
+
+    fn say(&mut self, m: &Message) {
+        self.link.write_all(&m.frame(magic_for(NET))).unwrap();
+    }
+
+    /// The seals that have come.
+    fn seals(&mut self) -> Vec<Seal> {
+        let mut chunk = [0u8; 64 * 1024];
+        if let Ok(n) = self.link.read(&mut chunk) {
+            self.unread.extend_from_slice(&chunk[..n]);
+        }
+        let mut all = Vec::new();
+        loop {
+            match Message::parse(&self.unread, magic_for(NET)) {
+                Ok((m, used)) => {
+                    self.unread.drain(..used);
+                    if let Message::Seal(seal) = m {
+                        all.push(seal);
+                    }
+                }
+                Err(WireError::Incomplete) => return all,
+                Err(e) => panic!("unreadable frame: {e:?}"),
+            }
+        }
+    }
+}
+
+/// A payment received: every peer but one has its seal at once; the one left
+/// out says it back, and the wallet knows that it went through.
+#[test]
+fn a_payment_is_told_to_all_but_one_and_heard_back() {
+    let (n, channels) = wallet(&[]);
+    let mut hands: Vec<Hand> = (1..=4)
+        .map(|i| Hand::new(&n, true, SEALS_VERSION, i))
+        .collect();
+    // On a machine that stands still for three seconds, the last one is told
+    // before it can say anything: then the next payment shows it.
+    for k in 1.. {
+        assert!(k < 20, "always told before it could say it back");
+        channels.paid(0, k);
+        let mut has = [false; 4];
+        wait("three of the four", || {
+            for (hand, has) in hands.iter_mut().zip(&mut has) {
+                *has |= hand.seals().contains(&seal_of(0, Side::Funder, k));
+            }
+            has.iter().filter(|h| **h).count() >= 3
+        });
+        let Some(left) = has.iter().position(|h| !h) else {
+            continue;
+        };
+        assert_eq!(n.seal_told(&made(0)).map(|t| t.number), Some(k));
+        hands[left].say(&Message::Seal(seal_of(0, Side::Funder, k)));
+        let told = || n.seal_told(&made(0)).unwrap();
+        wait("heard back, or told", || {
+            told().heard_back || told().told == 4
+        });
+        if told().heard_back {
+            assert_eq!(told().told, 3);
+            break;
+        }
+    }
+}
+
+/// Two peers: both at once, and nothing is ever heard back. An older one is
+/// told nothing, and does not count.
+#[test]
+fn a_payment_is_told_to_both_of_two_peers() {
+    let (n, channels) = wallet(&[]);
+    let mut two = [1, 2].map(|i| Hand::new(&n, true, SEALS_VERSION, i));
+    let mut older = Hand::new(&n, true, FORFEIT_VERSION, 3);
+    channels.paid(0, 7);
+    for hand in &mut two {
+        wait("the seal", || hand.seals() == [seal_of(0, Side::Funder, 7)]);
+    }
+    let telling = Telling {
+        number: 7,
+        told: 2,
+        heard_back: false,
+    };
+    wait("as the wallet says", || {
+        n.seal_told(&made(0)) == Some(telling)
+    });
+    assert!(older.seals().is_empty());
+    assert_eq!(n.seal_told(&made(1)), None);
+}
+
+/// A seal crosses from the wallet to nodes that it has never met, and they
+/// punish for it once it is off; its own node keeps it too.
+#[test]
+fn the_network_punishes_for_a_wallet_that_is_off() {
+    let (n, channels) = wallet(&[]);
+    let (a, b) = (keeper(chain(), None), keeper(chain(), None));
+    link(&a, &n);
+    link(&b, &a);
+    channels.paid(0, 9);
+    let number = |n: &Node| {
+        let table = lock(n.seals().unwrap().table());
+        table.get(&made(0)).map_or(0, |e| e.number(Side::Funder))
+    };
+    wait("two nodes away", || number(&b) == 9);
+    assert_eq!(number(&n), 9);
+    drop(n);
+    let cheat = state(0, FUNDER, 4);
+    mine(&b, std::slice::from_ref(&cheat.tx), false);
+    let real = penalty(&cheat, FUNDER, 4, None);
+    wait("the penalty", || holds(&a, &real) && holds(&b, &real));
+}
+
+/// At a start the wallet says nothing of its channels; if it stops before its
+/// minute of silence is over, all goes, and it waits for it to leave.
+#[test]
+fn what_is_untold_goes_when_the_wallet_stops() {
+    let (n, _) = wallet(&[(0, 5), (1, 6)]);
+    let mut hand = Hand::new(&n, true, SEALS_VERSION, 1);
+    let start = Instant::now();
+    n.tell_seals_before_stop(Duration::from_secs(60));
+    assert!(
+        start.elapsed() < Duration::from_secs(50),
+        "it waited for nothing"
+    );
+    n.shutdown();
+    let mut came = Vec::new();
+    wait("both", || {
+        came.extend(hand.seals());
+        came.len() == 2
+    });
+    came.sort_by_key(|s| s.k());
+    assert_eq!(
+        came,
+        [seal_of(0, Side::Funder, 5), seal_of(1, Side::Funder, 6)]
+    );
+}
+
+/// A channel whose funding is in no block, or spent, is told to nobody.
+#[test]
+fn what_no_node_would_take_is_not_told() {
+    let (n, channels) = wallet(&[]);
+    let mut hand = Hand::new(&n, true, SEALS_VERSION, 1);
+    channels.paid(77, 3);
+    channels.paid(0, 3);
+    let mut came = Vec::new();
+    wait("the other one", || {
+        came.extend(hand.seals());
+        !came.is_empty()
+    });
+    assert_eq!(came, [seal_of(0, Side::Funder, 3)]);
+    assert_eq!(n.seal_told(&made(77)), None);
 }

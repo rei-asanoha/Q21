@@ -7523,6 +7523,9 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // half-second after `stop`). From here on every new send is refused, and
     // those in progress finish first — while the node still relays them.
     q21_core::shutdown::drain_sends();
+    // A payment received a moment ago: what protects it leaves before the
+    // links are cut.
+    node.tell_seals_before_stop(std::time::Duration::from_secs(1));
     node.shutdown();
     // The Tor this node started goes with it.
     if let Some(t) = &managed_tor {

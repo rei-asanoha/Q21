@@ -55,7 +55,7 @@ pub const ENTRIES_A_MINUTE: u64 = 6 * super::page::MOST as u64;
 /// The least a question counts for.
 const LEAST_ENTRIES: u64 = 50;
 
-const MINUTE: Duration = Duration::from_secs(60);
+pub(super) const MINUTE: Duration = Duration::from_secs(60);
 /// How often a side is passed on, and how many times at once after a silence.
 const SIDE_EVERY: Duration = MINUTE;
 const SIDE_BURST: u32 = 10;
@@ -88,11 +88,11 @@ pub type Key = (OutPoint, Side);
 
 /// A budget that fills with time: when all of it is there again.
 #[derive(Clone, Copy, Debug)]
-struct Pace(Instant);
+pub(super) struct Pace(pub(super) Instant);
 
 impl Pace {
     /// Takes `cost` from what `full` holds, or nothing if it is not there.
-    fn take(&mut self, now: Instant, cost: Duration, full: Duration) -> bool {
+    pub(super) fn take(&mut self, now: Instant, cost: Duration, full: Duration) -> bool {
         let used = self.0.saturating_duration_since(now) + cost;
         if used > full {
             return false;
@@ -107,7 +107,7 @@ impl Pace {
 }
 
 /// The part of a minute that `n` are, of `most` a minute.
-fn part(n: u64, most: u64) -> Duration {
+pub(super) fn part(n: u64, most: u64) -> Duration {
     Duration::from_nanos(n.saturating_mul(MINUTE.as_nanos() as u64) / most)
 }
 

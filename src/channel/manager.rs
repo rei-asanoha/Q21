@@ -2744,6 +2744,16 @@ impl ChannelManager {
         self.sealed.load(Ordering::Relaxed)
     }
 
+    /// The latest state that the other side gave up, in every sealed channel
+    /// of this wallet: see [`Machine::seals`].
+    pub fn latest_seals(&self) -> Vec<crate::seals::Seal> {
+        let g = self.inner.lock().unwrap();
+        g.channels
+            .values()
+            .flat_map(|c| c.machine.seals())
+            .collect()
+    }
+
     /// Overrides [`crate::seal::OFFERED`] for this manager: the tests of
     /// either kind of channel set the one they are about.
     #[doc(hidden)]

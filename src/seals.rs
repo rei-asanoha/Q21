@@ -49,6 +49,7 @@ use crate::utxo::{UtxoEntry, UtxoSet};
 
 pub mod desk;
 pub mod log;
+pub mod own;
 pub mod page;
 pub mod penalty;
 pub mod relay;
