@@ -313,10 +313,15 @@ fn a_dead_channel_that_is_fed_does_not_hold_the_penalties() {
     p.complete_funding_spend(&mut dead, [&sigs[0], &sigs[1]], pubkeys);
     let mut hand = Hand::new(&a, false, SEALS_VERSION, 1);
     mine(&a, &[dead], false);
+    let gone = || lock(a.seals().unwrap().table()).gone(&made(0)).is_some();
+    wait("the dead channel is seen", gone);
     let cheat = state(1, FUNDER, 2);
     let real = penalty(&cheat, FUNDER, 2, None);
-    mine(&a, std::slice::from_ref(&cheat.tx), false);
     for k in 1..=600 {
+        // Looked at again and again, without the guard, when the other comes.
+        if k == 40 {
+            mine(&a, std::slice::from_ref(&cheat.tx), false);
+        }
         if holds(&a, &real) {
             return;
         }

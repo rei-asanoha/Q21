@@ -874,6 +874,7 @@ mod tests {
         let mut dead = old_after(5, 1, FUNDER, 1);
         dead.outputs[0].pubkey_hash = Hash256([8; 32]);
         lab.mine(&[dead]);
+        assert!(lab.look().is_empty());
         let cheat = old(2, FUNDER, 1);
         lab.mine(std::slice::from_ref(&cheat));
         lab.told();

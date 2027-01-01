@@ -17603,7 +17603,7 @@ async function add(attr, value){
   links = [];
   for (const [o, why] of [[{closed_by_peer: null}, "nobody knows who closed"], [{closed_by_peer: by({news: false})}, "another run told it"], [{closed_by_peer: by({off: false})}, "this wallet was on"]]){
     instArchived = null; answers.channelarchive = () => [over(o)];
-    await instTick();
+    await instTick(); await instTick();
     check(told() === "", why + ": " + told());
   }
   instArchived = null; answers.channelarchive = () => [over()];
