@@ -411,6 +411,11 @@ pub(crate) mod tests {
         assert_eq!(r.number(), 3);
         assert!(r.take(LAST, c.secret(LAST)), "to the very end");
         // A false start is found at the first secret.
+        // A chain longer than any channel's: nothing is taken past the end.
+        let far = [7; 32];
+        let mut long = Revealed::new(Hash256(down(&far, LAST + 1)));
+        assert!(long.take(LAST, down(&far, 1)));
+        assert!(!long.take(LAST + 1, far));
         let mut lied = Revealed::new(Hash256([1; 32]));
         assert!(!lied.take(1, c.secret(1)));
     }
