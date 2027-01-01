@@ -9,6 +9,7 @@
 
 use q21_core::address::Network;
 use q21_core::amount::Amount;
+use q21_core::block::Block;
 use q21_core::chain::{genesis_block, Chain, GENESIS_TIME};
 use q21_core::channel::link::ChannelTransport;
 use q21_core::channel::manager::{ChannelManager, Hooks};
@@ -52,26 +53,32 @@ fn new_manager(
 }
 
 /// Transactions a manager hook wants on chain, mined by the next `sync_mine`.
-type Pending = Arc<Mutex<Vec<Transaction>>>;
+pub(crate) type Pending = Arc<Mutex<Vec<Transaction>>>;
 
 /// Mines one block (with the pending channel transactions) on `a`'s chain, then
 /// connects the identical block to `b`'s chain and runs both nodes' real block
 /// hook — the same path a mined or received block takes in production.
 fn sync_mine(a: &Node, b: &Node, pending: &Pending, miner: Hash256) {
+    let block = next_block(a, pending, miner);
+    take_block(a, &block);
+    take_block(b, &block);
+}
+
+pub(crate) fn next_block(a: &Node, pending: &Pending, miner: Hash256) -> Block {
     let txs = std::mem::take(&mut *pending.lock().unwrap());
-    let block = a.with_chain(|c| {
+    a.with_chain(|c| {
         let h = c.height() + 1;
         let t = GENESIS_TIME + h * TARGET_BLOCK_SECS;
         c.mine_block(miner, SchemeId::MlDsa87, &txs, t, ATTEMPTS)
             .expect("mine")
-    });
+    })
+}
+
+pub(crate) fn take_block(node: &Node, block: &Block) {
     let t = block.header.time + 1;
-    a.with_chain(|c| c.connect(&block, t).expect("connect a"));
-    b.with_chain(|c| c.connect(&block, t).expect("connect b"));
-    a.note_local_block_for_channels(&block);
-    a.scan_connected_blocks_for_channels();
-    b.note_local_block_for_channels(&block);
-    b.scan_connected_blocks_for_channels();
+    node.with_chain(|c| c.connect(block, t).expect("connect"));
+    node.note_local_block_for_channels(block);
+    node.scan_connected_blocks_for_channels();
 }
 
 fn hooks(wallet: Arc<Mutex<Wallet>>, node: Node, pending: Pending, can_fund: bool) -> Hooks {
@@ -141,29 +148,29 @@ fn hooks(wallet: Arc<Mutex<Wallet>>, node: Node, pending: Pending, can_fund: boo
     }
 }
 
-struct Net {
-    a: Node,
-    b: Node,
-    fmgr: Arc<ChannelManager>,
-    amgr: Arc<ChannelManager>,
-    fwallet: Arc<Mutex<Wallet>>,
-    bwallet: Arc<Mutex<Wallet>>,
-    pending: Pending,
-    miner: Hash256,
-    bid: u64, // A's connection id for B
-    fseed: [u8; 32],
-    aseed: [u8; 32],
-    dir: std::path::PathBuf,
-    b_listen: std::net::SocketAddr,
+pub(crate) struct Net {
+    pub(crate) a: Node,
+    pub(crate) b: Node,
+    pub(crate) fmgr: Arc<ChannelManager>,
+    pub(crate) amgr: Arc<ChannelManager>,
+    pub(crate) fwallet: Arc<Mutex<Wallet>>,
+    pub(crate) bwallet: Arc<Mutex<Wallet>>,
+    pub(crate) pending: Pending,
+    pub(crate) miner: Hash256,
+    pub(crate) bid: u64, // A's connection id for B
+    pub(crate) fseed: [u8; 32],
+    pub(crate) aseed: [u8; 32],
+    pub(crate) dir: std::path::PathBuf,
+    pub(crate) b_listen: std::net::SocketAddr,
     /// The funder's transport, as installed at setup.
-    ft: Arc<ChannelTransport>,
+    pub(crate) ft: Arc<ChannelTransport>,
 }
 
 /// These tests each stand up two mining nodes; run serially so one test's
 /// proof-of-work search never starves another's networking on the shared CPUs.
-static SERIAL: Mutex<()> = Mutex::new(());
+pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
 
-fn wait(cond: impl Fn() -> bool, secs: u64) -> bool {
+pub(crate) fn wait(cond: impl Fn() -> bool, secs: u64) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(secs) {
         if cond() {
@@ -174,7 +181,7 @@ fn wait(cond: impl Fn() -> bool, secs: u64) -> bool {
     cond()
 }
 
-fn setup(tag: &str, funder_seed: [u8; 32], acceptor_seed: [u8; 32]) -> Net {
+pub(crate) fn setup(tag: &str, funder_seed: [u8; 32], acceptor_seed: [u8; 32]) -> Net {
     setup_as(tag, funder_seed, acceptor_seed, false)
 }
 
@@ -308,13 +315,13 @@ fn wait_vec(f: impl Fn() -> Vec<u64>, secs: u64) -> Vec<u64> {
 }
 
 impl Net {
-    fn height(&self) -> u64 {
+    pub(crate) fn height(&self) -> u64 {
         self.a.height()
     }
-    fn mine(&self) {
+    pub(crate) fn mine(&self) {
         sync_mine(&self.a, &self.b, &self.pending, self.miner);
     }
-    fn pending_len(&self) -> usize {
+    pub(crate) fn pending_len(&self) -> usize {
         self.pending.lock().unwrap().len()
     }
     /// Puts a raw transaction on chain at the next mine — a cheating funder
@@ -335,7 +342,7 @@ impl Net {
     }
 
     /// Opens a channel A→B over the wire and drives it to `open` on both sides.
-    fn open(&self, capacity: u64) -> Hash256 {
+    pub(crate) fn open(&self, capacity: u64) -> Hash256 {
         let known: Vec<Hash256> = self.fmgr.list().iter().map(|c| c.channel_id).collect();
         let hello = self.fmgr.open(self.bid, capacity, None, None).unwrap();
         assert!(self.fmgr.send(self.bid, hello));

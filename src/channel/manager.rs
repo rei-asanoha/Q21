@@ -832,6 +832,10 @@ struct PendingAcceptor {
     funder_payout: Hash256,
     our_payout: Hash256,
     peer_identity: String,
+    /// The opening that followed, of a sealed channel and come before this
+    /// node's tip lets one open: answered at the block that does, see
+    /// [`ChannelManager::answer_early`].
+    early: Option<(Hash256, ChMsg)>,
 }
 
 /// A connection whose session is established: what it authenticated.
@@ -3020,6 +3024,7 @@ impl ChannelManager {
                 funder_payout,
                 our_payout,
                 peer_identity: peer_identity.to_string(),
+                early: None,
             },
         );
         if let Some(old) = replaced {
@@ -3607,10 +3612,23 @@ impl ChannelManager {
             return Ok(Vec::new());
         }
         // The funder believes a sealed channel may open; this node's own tip
-        // decides here. Not answered, and the opening lapses: at the block
-        // that lets them open, one of the two may see it first.
-        if matches!(open, ChMsg::OpenSealed { .. }) && !self.takes_sealed(g.tip) {
-            return Ok(Vec::new());
+        // decides here. At the block that lets them open, one of the two sees
+        // it first: kept, and answered when this node has that block too.
+        if let ChMsg::OpenSealed { capacity, .. } = &open {
+            if !self.takes_sealed(g.tip) {
+                if let (true, Some(p)) = (self.offers_seals(), g.pending_acceptor.get_mut(&peer)) {
+                    p.early = Some((cid, open));
+                }
+                return Ok(Vec::new());
+            }
+            // An honest funder asked for no more than its own tip allows; the
+            // two tips may be some blocks apart, and the reward moves.
+            let apart = crate::seal::MARGIN;
+            let most = [g.tip.saturating_sub(apart), g.tip.saturating_add(apart)]
+                .map(|tip| crate::seal::most_capacity(self.network, tip));
+            if *capacity > most[0].max(most[1]) {
+                return Ok(Vec::new());
+            }
         }
         let pending = g
             .pending_acceptor
@@ -3787,7 +3805,33 @@ impl ChannelManager {
         self.advance_closes(txs, height);
         self.expire_unfunded(height, depth_of);
         frames.extend(self.tend_fundings(depth_of));
+        frames.extend(self.answer_early());
         frames
+    }
+
+    /// Answers the openings of sealed channels that came a block too early,
+    /// once this node's tip lets one open.
+    fn answer_early(&self) -> Vec<(u64, Vec<u8>)> {
+        let early: Vec<(u64, String, Hash256, ChMsg)> = {
+            let mut g = self.inner.lock().unwrap();
+            if !self.takes_sealed(g.tip) {
+                return Vec::new();
+            }
+            g.expire_pending();
+            let waiting = g.pending_acceptor.iter_mut();
+            waiting
+                .filter_map(|(peer, p)| {
+                    let (cid, open) = p.early.take()?;
+                    Some((*peer, p.peer_identity.clone(), cid, open))
+                })
+                .collect()
+        };
+        let mut out = Vec::new();
+        for (peer, identity, cid, open) in early {
+            let answer = self.accept_open(peer, &identity, cid, open);
+            out.extend(answer.unwrap_or_default().into_iter().map(|f| (peer, f)));
+        }
+        out
     }
 
     /// Follows the fundings in the block at `height`: ours not yet open
@@ -5880,6 +5924,32 @@ mod tests {
         assert_eq!(victim.deliver(7, &open).frames.len(), 1, "Accept");
         assert_eq!(victim.list().len(), 1);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The one asked holds a sealed channel to the same size as the one who
+    /// asks, whose program may be another: a larger one is not answered.
+    #[cfg(feature = "mldsa")]
+    #[test]
+    fn a_sealed_opening_too_large_is_not_answered() {
+        use crate::seal::tests::LESS_CAPACITY;
+        let dir = crate::channel::tests::tmpdir();
+        let asked = quiet_manager(0x5a, &dir.join("asked"));
+        let asks = quiet_manager(0x5b, &dir.join("asks"));
+        const CONN: u64 = 9;
+        for m in [&asked, &asks] {
+            m.set_offers_seals(true);
+            m.note_peer_seals(CONN, true);
+        }
+        let open = open_frame(&asks, &asked, CONN, None);
+        assert!(asks.list()[0].sealed);
+        LESS_CAPACITY.with(|l| l.set(Some(999_999)));
+        let answer = asked.deliver(CONN, &open);
+        assert_eq!((answer.penalize, answer.frames.len()), (0, 0));
+        assert_eq!(journals(&dir.join("asked")), 0);
+        LESS_CAPACITY.with(|l| l.set(Some(1_000_000)));
+        assert_eq!(asked.deliver(CONN, &open).frames.len(), 1, "no more: taken");
+        LESS_CAPACITY.with(|l| l.set(None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A sealed channel at the end of its chain of secrets: the holder reads

@@ -390,14 +390,18 @@ pub fn user_agent_advertises_splices(user_agent: &str) -> bool {
 }
 
 /// Announced, after [`SPLICE_CAPABILITY`], by a node that opens and accepts
-/// sealed channels ([`crate::seal`]), and only while its own tip lets it
-/// ([`crate::seal::is_open`]). The two messages that open one go only to a
-/// peer that announces it. Without it on either side a channel is classic.
+/// sealed channels ([`crate::seal`]), on a network that has their rule or will
+/// have it. It is read once, when two nodes connect: so it does not wait for
+/// the block from which one may open, which each side checks at the opening
+/// itself ([`crate::seal::is_open`]). The two messages that open one go only
+/// to a peer that announces it. Without it on either side a channel is
+/// classic.
 pub const SEAL_CAPABILITY: &str = "+seal1";
 
 /// Whether a user agent announces [`SEAL_CAPABILITY`].
 pub fn user_agent_advertises_seals(user_agent: &str) -> bool {
-    user_agent_advertises_channels(user_agent) && user_agent.contains(SEAL_CAPABILITY)
+    let word = SEAL_CAPABILITY.trim_start_matches('+');
+    user_agent_advertises_channels(user_agent) && user_agent.split('+').any(|w| w == word)
 }
 
 /// Does this user agent advertise the channel capability (version 3)?

@@ -67,11 +67,10 @@ fn opening(network: Network, funder: Side, acceptor: Side, capacity: u64) -> (bo
         m
     };
     let (f, a) = (make("f", 0x61, funder), make("a", 0x62, acceptor));
-    // What each one's node announces: the word, where its own tip lets it.
-    let word = |s: Side| s.offers && q21_core::seal::is_open(network, s.tip);
+    // What each one's node announces, wherever its tip is.
     let binding = [7; 32];
-    f.note_peer_seals(A_PEER, word(acceptor));
-    a.note_peer_seals(F_PEER, word(funder));
+    f.note_peer_seals(A_PEER, acceptor.offers);
+    a.note_peer_seals(F_PEER, funder.offers);
     f.on_session(A_PEER, &a.node_id(), "", binding);
     a.on_session(F_PEER, &f.node_id(), "", binding);
     let hello = f.open(A_PEER, capacity, None, None).unwrap();
@@ -101,10 +100,9 @@ fn a_channel_is_sealed_only_between_two_that_know_how() {
     }
 }
 
-/// On testnet, not before the margin past the height of the rule,
-/// and each side decides by its own tip: at the block that opens them, one that
-/// has it answers to nothing the other cannot take yet, and the other lets a
-/// sealed opening lapse without a word. Never on the main network.
+/// On testnet, not before the margin past the height of the rule, each side by
+/// its own tip: the one that asks has the last word on what it asks, the one
+/// asked answers no sealed opening its tip does not let it take yet.
 #[test]
 fn a_sealed_channel_waits_for_the_rule_to_be_out_of_reach() {
     let capacity = 5_000_000;
@@ -113,15 +111,16 @@ fn a_sealed_channel_waits_for_the_rule_to_be_out_of_reach() {
     let test = |f, a| opening(Network::Testnet, at(f), at(a), capacity);
     assert_eq!(test(gate - 200, gate - 200), (false, true));
     assert_eq!(test(gate - 1, gate - 1), (false, true));
-    assert_eq!(test(gate, gate - 1), (false, true));
+    assert_eq!(test(gate, gate - 1), (true, false), "not answered yet");
     assert_eq!(test(gate - 1, gate), (false, true));
     assert_eq!(test(gate, gate), (true, true));
     assert_eq!(test(gate + 5_000, gate + 5_000), (true, true));
 }
 
-/// Announced at the handshake, and no longer so when the opening comes — a
-/// reorganization at the very height, or a peer that lies: a sealed opening is
-/// not answered, costs nothing and leaves nothing.
+/// The side that asks has the block that lets them open, the one asked not
+/// yet, or it will never have it: a sealed opening is not answered below it,
+/// costs nothing and leaves nothing on the disk. Kept meanwhile, it is
+/// answered at that very block.
 #[test]
 fn a_sealed_opening_is_not_answered_below_the_gate() {
     let gate = q21_core::consensus::FORFEIT_ACTIVATION_TESTNET + q21_core::seal::MARGIN;
@@ -157,11 +156,16 @@ fn a_sealed_opening_is_not_answered_below_the_gate() {
     assert!(a.list().is_empty());
     let left = std::fs::read_dir(dir.join("a")).unwrap().flatten();
     assert!(left.map(|e| e.path()).all(|p| p.extension().is_none()));
-    // A block later the same opening is taken.
+    let none = |_: &OutPoint| None;
+    assert!(a.on_connected_block(&[], gate - 1, &none).is_empty());
+    // A block later it is answered, once.
     a.note_chain(gate, false);
-    let answer = a.deliver(F_PEER, &open.frames[0]);
-    assert_eq!((answer.penalize, answer.frames.len()), (0, 1));
+    let answer = a.on_connected_block(&[], gate, &none);
+    assert_eq!((answer.len(), answer[0].0), (1, F_PEER));
     assert!(a.list()[0].sealed);
+    assert!(a.on_connected_block(&[], gate, &none).is_empty());
+    let funding = f.deliver(A_PEER, &answer[0].1);
+    assert_eq!(funding.penalize, 0, "taken as any answer");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

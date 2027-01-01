@@ -3652,15 +3652,15 @@ impl Node {
     /// never carries an id: the node id is what a channel session
     /// authenticates, and a stable one in the user agent would link every
     /// address the wallet connects from, through Tor or not. The token of
-    /// sealed channels comes after it, where one may open at `tip`
-    /// ([`crate::seal::is_open`]).
-    fn user_agent(&self, network: Network, tip: u64, open: bool) -> String {
+    /// sealed channels comes after it, on a network that has their rule.
+    fn user_agent(&self, network: Network, open: bool) -> String {
         let mut agent = user_agent_base();
         if open && self.channels_enabled() {
             agent.push_str(crate::wire::CHANNELS_CAPABILITY);
             agent.push_str(crate::wire::SPLICE_CAPABILITY);
             let sink = self.channel_sink();
-            if crate::seal::is_open(network, tip) && sink.is_some_and(|s| s.offers_seals()) {
+            let rule = crate::forfeit::may_appear_on(network);
+            if rule && sink.is_some_and(|s| s.offers_seals()) {
                 agent.push_str(crate::wire::SEAL_CAPABILITY);
             }
         }
@@ -5672,8 +5672,7 @@ impl Node {
             let (nonce, height, user_agent) = {
                 let g = self.shared.lock().unwrap();
                 let open = open && crate::policy::reached(g.network, g.chain.height());
-                let tip = g.chain.height();
-                (g.nonce, tip, self.user_agent(g.network, tip, open))
+                (g.nonce, g.chain.height(), self.user_agent(g.network, open))
             };
             let v = Message::Version {
                 version: PROTOCOL_VERSION,
@@ -6339,11 +6338,7 @@ impl Node {
                                             version: PROTOCOL_VERSION,
                                             timestamp: unix_now(),
                                             nonce: local_nonce,
-                                            user_agent: self.user_agent(
-                                                network,
-                                                height,
-                                                open_at_handshake,
-                                            ),
+                                            user_agent: self.user_agent(network, open_at_handshake),
                                             start_height: height,
                                         },
                                     });
@@ -9289,10 +9284,10 @@ mod tests {
     }
 
     /// The word of sealed channels is said by a node whose channels offer them,
-    /// where its own tip lets one open, and by no other: a peer that reads it
-    /// sends what an older one takes for a fault.
+    /// where their rule has a height, and by no other: a peer that reads it
+    /// sends what an older one takes for a fault. It is read whole.
     #[test]
-    fn sealed_channels_are_announced_only_where_one_may_open() {
+    fn sealed_channels_are_announced_only_by_who_offers_them() {
         struct Offers(bool);
         impl ChannelSink for Offers {
             fn deliver(&self, _: u64, _: &ChannelLink, _: &[u8]) -> ChannelOutcome {
@@ -9303,22 +9298,22 @@ mod tests {
             }
         }
         use crate::wire::user_agent_advertises_seals as announced;
-        let gate = crate::consensus::FORFEIT_ACTIVATION_TESTNET + crate::seal::MARGIN;
         let (a, b) = node_pair();
-        let says = |n: &Node, net, tip| announced(&n.user_agent(net, tip, true));
-        assert!(!says(&a, Network::Regtest, 5), "no channels at all");
+        let says = |n: &Node, net| announced(&n.user_agent(net, true));
+        assert!(!says(&a, Network::Regtest), "no channels at all");
         a.set_channel_sink(Arc::new(Offers(true)));
         b.set_channel_sink(Arc::new(Offers(false)));
-        assert!(says(&a, Network::Regtest, 5));
-        assert!(!says(&b, Network::Regtest, 5));
-        assert!(!says(&a, Network::Testnet, gate - 1));
-        assert!(says(&a, Network::Testnet, gate));
-        assert!(!says(&a, Network::Mainnet, u64::MAX));
-        let whole = a.user_agent(Network::Regtest, 5, true);
+        assert!(says(&a, Network::Regtest));
+        assert!(says(&a, Network::Testnet), "from the first link");
+        assert!(!says(&b, Network::Regtest));
+        assert!(!says(&a, Network::Mainnet));
+        let whole = a.user_agent(Network::Regtest, true);
         assert!(whole.ends_with("+chanv3+splice1+seal1"), "{whole}");
         assert!(whole.len() <= crate::wire::MAX_USER_AGENT);
         assert_eq!(shown_agent(&whole), format!("\"{whole}\""));
-        assert!(!announced(&a.user_agent(Network::Regtest, 5, false)));
+        assert!(!announced(&a.user_agent(Network::Regtest, false)));
+        assert!(!announced(&format!("{whole}0")), "another word");
+        assert!(announced(&format!("{whole}+more")));
         // The word alone, without channels, is nothing.
         assert!(!announced("q21:0.6.12+seal1"));
     }
