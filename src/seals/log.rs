@@ -214,7 +214,10 @@ impl Log {
     /// written or renamed yet.
     pub fn open(path: &Path, limit: usize) -> (Log, Table) {
         let found = match std::fs::metadata(path) {
-            Ok(m) => Some(m.len()),
+            Ok(m) if m.is_file() => Some(m.len()),
+            // Not a file: a folder is of no length on Windows, and would be
+            // taken for an empty file, which nothing sets aside.
+            Ok(_) => Some(u64::MAX),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             // Something is there, that cannot even be looked at.
             Err(_) => Some(u64::MAX),
@@ -844,6 +847,22 @@ mod tests {
             assert_eq!(f.bytes(), MAGIC);
             assert_eq!(f.names().len(), 1 + 6);
         }
+    }
+
+    /// A folder that says it is of no length, as they all do on Windows, is
+    /// no empty file: it gives way like the others.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_of_no_length_is_set_aside() {
+        assert_eq!(std::fs::metadata("/proc").unwrap().len(), 0);
+        let f = Folder::new();
+        std::os::unix::fs::symlink("/proc", f.file()).unwrap();
+        let (mut log, t) = f.open();
+        keep(&t, 1, 1, 0);
+        log.tend(&t, Instant::now());
+        assert!(f.aside(1).is_dir());
+        assert!(std::fs::symlink_metadata(f.file()).unwrap().is_file());
+        assert_eq!(f.read(), state(&lock(&t)));
     }
 
     /// A disk full when a file of rubbish has to give way: it stays where it
