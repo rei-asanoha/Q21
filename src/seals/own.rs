@@ -22,6 +22,16 @@
 //! What is heard back proves no more than that. Whoever pays knows their own
 //! secret, and can say it back from a peer of theirs.
 //!
+//! # How often
+//!
+//! At each look, so once a second at the most for a channel, and only its
+//! latest seal. The seals of others are passed on once a minute after the
+//! first ten ([`super::relay`]); at that pace, the eleventh payment of ten
+//! minutes would wait up to a minute for its seal, and a wallet that dies
+//! meanwhile would lose what it was told it had received. A peer is sent
+//! fifty of them a minute at the most: with the 540 passed on, less than the
+//! 600 it reads.
+//!
 //! # At a start
 //!
 //! Nothing is told for [`QUIET`]: to tell a new peer, all at once, every
