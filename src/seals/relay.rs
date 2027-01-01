@@ -7,6 +7,9 @@
 //! itself. It may send [`SEALS_A_MINUTE`], and cost [`STEPS_A_MINUTE`] hashes:
 //! what comes above is dropped, without blame.
 //!
+//! What it sent before it left is checked all the same, in its turn: a wallet
+//! that tells its last seal and goes is the one that needs it the most.
+//!
 //! # To the peers
 //!
 //! Only the latest state of a side matters. So a peer is owed a *channel and
@@ -60,6 +63,8 @@ const SIDE_BURST: u32 = 10;
 /// Seals of one peer that wait for a check: all that it may send at once. An
 /// honest one that passes on a burst loses none of it.
 const QUEUE: usize = SEALS_A_MINUTE as usize;
+/// Peers that have left, and whose queue is not empty yet.
+const GONE: usize = 32;
 /// Sides owed to one peer: two minutes of sending.
 const OWED: usize = 1_200;
 /// Channels remembered as known to one peer.
@@ -129,6 +134,10 @@ impl Known {
 
 /// What is between this node and one peer.
 struct Link {
+    /// It has left: only its queue is still of use.
+    gone: bool,
+    /// It told something false: nothing it sent is worth a check any more.
+    lied: bool,
     /// What it sent, waiting for a check.
     queue: VecDeque<Seal>,
     /// What it may still send, and cost; what it may still be told, and ask.
@@ -151,6 +160,8 @@ type Place = (Reverse<u64>, u64);
 impl Link {
     fn new(now: Instant) -> Link {
         Link {
+            gone: false,
+            lied: false,
             queue: VecDeque::new(),
             seals: Pace(now),
             steps: Pace(now),
@@ -249,16 +260,44 @@ impl Relay {
         self.links.entry(peer).or_insert_with(|| Link::new(now));
     }
 
-    /// It has left. What it sent and was not checked goes with it.
+    /// It has left. What it sent is still checked, in its turn, unless it
+    /// lied. When too many are gone, the one that left the most to check goes.
     pub fn left(&mut self, peer: u64) {
-        if peer != NOBODY {
+        let Some(link) = self.links.get_mut(&peer).filter(|_| peer != NOBODY) else {
+            return;
+        };
+        if link.lied || link.queue.is_empty() {
             self.links.remove(&peer);
+            return;
+        }
+        link.gone = true;
+        link.known = Known::default();
+        link.wanted = HashSet::new();
+        link.owed = BTreeMap::new();
+        link.order = BTreeSet::new();
+        let gone = || self.links.iter().filter(|(_, l)| l.gone);
+        if gone().count() > GONE {
+            if let Some((peer, _)) = gone().max_by_key(|(_, l)| l.queue.len()) {
+                let peer = *peer;
+                self.links.remove(&peer);
+            }
         }
     }
 
-    /// The peers that read seals.
+    /// A peer told something false. If it has left, nothing else it sent is
+    /// checked.
+    pub fn lied(&mut self, peer: u64) {
+        if let Some(link) = self.links.get_mut(&peer).filter(|_| peer != NOBODY) {
+            link.lied = true;
+            if link.gone {
+                self.links.remove(&peer);
+            }
+        }
+    }
+
+    /// The peers that read seals, and are there.
     pub fn peers(&self) -> usize {
-        self.links.len() - 1
+        self.links.values().filter(|l| !l.gone).count() - 1
     }
 
     /// The seals that wait for a check.
@@ -325,10 +364,14 @@ impl Relay {
         })
     }
 
-    /// What a seal of that peer has cost.
+    /// What a seal of that peer has cost, its check being over. One that has
+    /// left is forgotten after its last.
     pub fn charge(&mut self, peer: u64, steps: u64, now: Instant) {
         if let Some(l) = self.links.get_mut(&peer) {
             l.steps.take(now, part(steps, STEPS_A_MINUTE), MINUTE);
+            if l.gone && l.queue.is_empty() {
+                self.links.remove(&peer);
+            }
         }
     }
 
@@ -354,7 +397,8 @@ impl Relay {
     /// May this peer be asked for that entry? Once.
     pub fn may_ask(&mut self, peer: u64, o: &OutPoint) -> bool {
         let channel = self.channel(o);
-        let l = self.links.get_mut(&peer).filter(|_| peer != NOBODY);
+        let l = self.links.get_mut(&peer);
+        let l = l.filter(|l| peer != NOBODY && !l.gone);
         l.is_some_and(|l| l.wanted.len() < KNOWN && l.wanted.insert(channel))
     }
 
@@ -423,7 +467,7 @@ impl Relay {
     fn owe(&mut self, key: Key, value: u64, from: u64) {
         self.turn += 1;
         for (peer, link) in &mut self.links {
-            if *peer != from && *peer != NOBODY {
+            if *peer != from && *peer != NOBODY && !link.gone {
                 link.owe(key, (Reverse(value), self.turn));
             }
         }
@@ -462,6 +506,12 @@ impl Relay {
             }
         }
         out
+    }
+
+    /// All that is remembered of peers, there or gone.
+    #[cfg(test)]
+    pub fn links(&self) -> usize {
+        self.links.len() - 1
     }
 
     /// How many times a side was passed on of late; `None`, its pace is not

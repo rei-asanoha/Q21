@@ -331,6 +331,7 @@ impl Seals {
             }
             Verdict::Misconduct(why) => {
                 desk.counts.false_ones += 1;
+                desk.relay.lied(job.from);
                 if walk {
                     desk.round.failed_with(job.from);
                 }
@@ -600,10 +601,59 @@ mod tests {
         assert_eq!(lab.number(5_000, Side::Funder), 1);
         assert_eq!(lab.number(6_000, Side::Funder), 1);
         assert_eq!(lab.seals.state().queued, 598);
-        // Gone, its queue goes too.
         assert_eq!(lab.seals.state().peers, 3);
+    }
+
+    /// Who tells a seal and leaves at once is heard: a wallet that is turned
+    /// off after a payment. It is told nothing any more, and then forgotten;
+    /// a liar that leaves is not listened to further.
+    #[test]
+    fn what_a_peer_sent_before_it_left_is_checked() {
+        let mut lab = Lab::new(1..=3);
+        lab.hear(1, &of(7, 5));
+        lab.hear(1, &seal(8, Side::Funder, 1, false));
         lab.seals.left(1);
-        assert_eq!(lab.seals.state().queued, 0);
+        assert_eq!(lab.seals.state().peers, 2);
+        lab.hear(2, &of(9, 5));
+        let sent = lab.run();
+        let to: Vec<_> = sent.iter().map(|(p, s)| (*p, s.funding())).collect();
+        assert_eq!(to, [(2, out(7)), (3, out(7)), (3, out(9))]);
+        assert_eq!(lab.asks, [], "nobody is there to answer");
+        assert_eq!(lab.seals.desk().relay.links(), 2);
+
+        // A liar: what it had told after its lie is worth nothing.
+        for gone in [false, true] {
+            lab.seals.joined(5, lab.now);
+            lab.hear(5, &false_one(20, 3));
+            lab.hear(5, &of(21, 3));
+            if gone {
+                lab.seals.left(5);
+                lab.run();
+            } else {
+                lab.seals.work(&CHAIN, || lab.now);
+                lab.seals.left(5);
+                lab.run();
+            }
+            assert_eq!(lab.number(21, Side::Funder), 0);
+            assert_eq!(lab.seals.desk().relay.links(), 2);
+        }
+
+        // Many that come, flood and go: the one that left little is heard.
+        lab.seals.joined(10, lab.now);
+        lab.hear(10, &of(30, 3));
+        lab.seals.left(10);
+        for p in 100..1_000 {
+            lab.seals.joined(p, lab.now);
+            for n in 0..50 {
+                lab.hear(p, &of(1_000 + n, 1));
+            }
+            lab.seals.left(p);
+        }
+        assert_eq!(lab.seals.desk().relay.links(), 2 + 32);
+        assert!(lab.seals.state().queued <= 32 * 50 + 1);
+        lab.run();
+        assert_eq!(lab.number(30, Side::Funder), 3);
+        assert_eq!(lab.seals.desk().relay.links(), 2);
         assert_eq!(lab.seals.state().peers, 2);
     }
 
