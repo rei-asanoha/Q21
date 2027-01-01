@@ -295,7 +295,7 @@ impl Node {
         let now = Instant::now();
         match m {
             Message::Seal(seal) => {
-                self.seal_said(id, &seal);
+                self.own_seals().said(id, &seal);
                 // Rung for the first of a queue only: a flood does not wake
                 // that thread for nothing.
                 if seals.heard(id, seal, now) == Heard::First {
@@ -305,9 +305,7 @@ impl Node {
             }
             Message::GetSeals(question) => Ok(seals.asked(id, &question, now).map(Message::Seals)),
             Message::Seals(page) => {
-                for seal in page.entries.iter().flat_map(|told| told.seals()) {
-                    self.seal_said(id, &seal);
-                }
+                self.own_seals().shown(id, &page.entries);
                 if !seals.answered(id, page, now) {
                     return Err(MISCONDUCT_UNASKED_SEALS);
                 }

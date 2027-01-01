@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 const LEAVE: Duration = Duration::from_millis(200);
 
 impl Node {
-    fn own_seals(&self) -> MutexGuard<'_, Own> {
+    /// What is told of this node's own channels: held for some lookups.
+    pub(super) fn own_seals(&self) -> MutexGuard<'_, Own> {
         let own = &self.seals.own;
         own.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -107,11 +108,6 @@ impl Node {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(LEAVE.min(most.saturating_sub(start.elapsed())));
-    }
-
-    /// A peer says a seal, or shows it in its table.
-    pub(super) fn seal_said(&self, peer: u64, seal: &Seal) {
-        self.own_seals().said(peer, seal);
     }
 
     /// How far the latest seal of one of this node's channels went. `None` if

@@ -41,7 +41,8 @@
 //!
 //! Nothing here sends, or reads a clock.
 
-use super::relay::{part, Pace, MINUTE};
+use super::page::Told;
+use super::relay::{self, part, Pace, MINUTE};
 use super::{Seal, Side};
 use crate::tx::OutPoint;
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,7 +59,9 @@ pub const ENOUGH: usize = 3;
 
 /// One's own seals sent to a peer in a minute: with those passed on
 /// ([`super::relay`]), less than it reads.
-const SENT_A_MINUTE: u64 = super::relay::SEALS_A_MINUTE / 12;
+const SENT_A_MINUTE: u64 = relay::SEALS_A_MINUTE / 12;
+
+const _: () = assert!(relay::SENT_A_MINUTE + SENT_A_MINUTE < relay::SEALS_A_MINUTE);
 
 /// A peer that reads seals.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,6 +178,10 @@ impl Own {
         for (id, called) in now {
             self.peers.entry(id).or_default().0 = called;
         }
+        // One that came and said it since the last look was not known yet.
+        for m in self.mine.values_mut() {
+            m.heard_back |= m.have.iter().any(|id| chose(&self.peers, *id));
+        }
     }
 
     /// A peer says a seal: if it is the latest of one's own, it has it.
@@ -186,7 +193,20 @@ impl Own {
             return;
         }
         m.have.insert(peer);
-        m.heard_back |= self.peers.get(&peer).is_some_and(|(called, _)| *called);
+        m.heard_back |= chose(&self.peers, peer);
+    }
+
+    /// A peer shows its table, or a part of it.
+    pub fn shown(&mut self, peer: u64, entries: &[Told]) {
+        for told in entries {
+            let o = told.funding();
+            if Side::BOTH
+                .iter()
+                .any(|side| self.mine.contains_key(&(o, *side)))
+            {
+                told.seals().for_each(|seal| self.said(peer, &seal));
+            }
+        }
     }
 
     /// The channels of this node that have a seal.
@@ -206,6 +226,11 @@ impl Own {
             heard_back: m.heard_back,
         })
     }
+}
+
+/// Is this a peer that this node has called?
+fn chose(peers: &BTreeMap<u64, (bool, Option<Pace>)>, id: u64) -> bool {
+    peers.get(&id).is_some_and(|(called, _)| *called)
 }
 
 /// Tells a seal to a peer that has not got it, if it still reads any.
@@ -355,7 +380,16 @@ mod tests {
         let (mut own, now) = (Own::default(), Instant::now());
         let all = [seal(1, 5), seal(2, 5), seal(3, 5)];
         assert!(own.look(&all, &three, 0, now).is_empty());
-        own.said(2, &seal(2, 5));
+        // The table of a peer: that one, an older state, one of somebody else.
+        let told = |n, k| {
+            Told::new(
+                funding(n),
+                &super::super::tests::entry_of(&condition(), 1, [0, k]),
+            )
+        };
+        own.shown(2, &[told(1, 4), told(2, 5), told(9, 5)]);
+        assert!(own.telling(&funding(2)).unwrap().heard_back);
+        assert!(!own.telling(&funding(1)).unwrap().heard_back);
         let all = [seal(1, 5), seal(2, 5), seal(3, 6)];
         let out = own.look(&all, &three, 0, now + secs(1.0));
         assert!(out.iter().all(|(_, s)| *s == seal(3, 6)));
@@ -387,6 +421,22 @@ mod tests {
         assert_eq!(to(&own.stop(&[seal(1, 5)], &three, now)), [1, 2, 3]);
     }
 
+    /// A peer that comes and says the seal before this has heard of the peer:
+    /// it counts at the next look, if this node had called it.
+    #[test]
+    fn a_word_that_comes_before_its_peer_counts() {
+        for called in [true, false] {
+            let (one, two) = (peers(&[1], &[]), peers(&[1], &[]));
+            let (mut own, now) = running(&one);
+            own.look(&[seal(1, 5)], &one, 0, now);
+            own.said(2, &seal(1, 5));
+            assert!(!own.telling(&funding(1)).unwrap().heard_back);
+            let all = [two, vec![Peer { id: 2, called }]].concat();
+            assert!(own.look(&[seal(1, 5)], &all, 0, now).is_empty());
+            assert_eq!(own.telling(&funding(1)).unwrap().heard_back, called);
+        }
+    }
+
     /// A peer that comes, as long as nothing was heard back, is told too; one
     /// that left and came back has another number, and is another peer.
     #[test]
@@ -415,7 +465,6 @@ mod tests {
             sent += out.len();
         }
         assert_eq!(sent, 240);
-        assert!(super::super::relay::SEALS_A_MINUTE * 9 / 10 + SENT_A_MINUTE <= 600);
     }
 
     /// A channel that is no more is forgotten.

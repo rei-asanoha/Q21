@@ -49,7 +49,7 @@ pub const SEALS_A_MINUTE: u64 = 600;
 pub const STEPS_A_MINUTE: u64 = 8 * super::LAST;
 /// Seals sent to a peer in a minute: a little less than it reads, for those
 /// that a slow link delivers all at once.
-const SENT_A_MINUTE: u64 = SEALS_A_MINUTE * 9 / 10;
+pub(super) const SENT_A_MINUTE: u64 = SEALS_A_MINUTE * 9 / 10;
 /// Entries a peer may ask for in a minute: six pages.
 pub const ENTRIES_A_MINUTE: u64 = 6 * super::page::MOST as u64;
 /// The least a question counts for.
