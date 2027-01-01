@@ -474,13 +474,17 @@ last written, what waits, and what was heard, dropped, checked and passed on
 since the start; `penalties` is how many old balances this node has answered
 meanwhile. `channelinfo` says of one's own channel, under `seal`, the number of
 the last seal, how many peers were told it, and `heard_back`: whether a peer
-that was not told has said it.
+that was not told has said it. `with_called` is how many of the peers this node
+has called hold it, and `protected` says that there are two or more: what the
+wallet page shows as **Protected by the network**, when it is so for every open
+channel. `closed_by_peer`, of a channel that is over, says that the other side
+closed it alone at the last balance.
 
 ## A program too old for the network
 
 A change that lets the chain hold something new leaves behind the programs
 that do not have it: they refuse the first block that uses it, and every one
-after it. A node says so from the version after 0.6.12 on
+after it. A node says so from 0.6.13 on
 ([`src/refused.rs`](src/refused.rs)). Its page no longer says that it is up to
 date; it says that it is too old to follow the network, and its miner waits,
 since what it mined alone would be lost. Updated over the same folder, it joins

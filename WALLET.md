@@ -580,7 +580,18 @@ failure.
 channel is open, do not leave your wallet closed for longer than the page
 says (half the dispute delay of your channels, a day with the default of the
 test network): if the other person ever put an old balance on the chain, your
-wallet must be running to correct it in time. Adding Q21 to a channel opens
+wallet must be running to correct it in time. While the home screen says
+**Protected by the network**, under the people of the instant payment, that is
+done without you, and the page no longer asks it: every open channel is a
+[sealed one](NETWORK.md#seals-kept-by-every-node), and two computers that your
+wallet has called, or more, hold the proof of its last balance. Where the line
+is missing, the rule above is the one to follow: a channel opened before block
+15,200 or with an older wallet, no payment received yet, or too few computers
+connected. What the line does not promise is listed there too.
+
+**The other person closed while your wallet was off.** At the next start, when
+your share is back, the page says who closed and how much you have received;
+the line of that day in the History opens the details. Adding Q21 to a channel opens
 the dialog of the full screen.
 
 ---

@@ -67,6 +67,64 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.12 to 0.6.13
+
+0.6.13 changes no rule of the chain: a 0.6.12 node and a 0.6.13 node accept
+the same blocks and relay the same transactions. The only deadline is still
+the one of 0.6.11: **every node must run 0.6.11 or later before block
+15,050**. Mining does not need to stop.
+
+The rest of the testnet schedule is unchanged: payment channels open since
+block 4,980, names since block 5,200, block timestamps strictly after their
+parent's from block 5,950, and the one-day maturity from block 7,000. Sealed
+channels open from block 15,200.
+
+**From this version on, the whole network protects a sealed channel, not only
+your wallet.** Each time a payment is made in one, your wallet tells the
+computers it is connected to a secret that the other person has just given up.
+If they ever put an old balance on the chain, every node that holds the secret
+takes the money back for you, while your wallet is off, and even if you have
+lost your computer: your backup code gives it back. What this does not cover
+is listed in [NETWORK.md](NETWORK.md#seals-kept-by-every-node).
+
+## What changes
+
+| | 0.6.12 | 0.6.13 |
+|---|---|---|
+| An old balance put on the chain, in a sealed channel | Your wallet had to be running within the delay | Every node that holds the seal answers, and yours if it is running |
+| The fee of that answer | About 0.0001 Q21, rising | At most 0.0002 Q21, or one part in 10,000 above 2 Q21 |
+| The home screen of the wallet | — | **Protected by the network**, under the people of the instant payment, only while it is true. Where it is not, the line is missing and nothing else changes |
+| A channel the other person closed while you were off | "The channel is closed" | Who closed it, and your share; the details from the History |
+| A program too old for the network | The page said it was up to date | It says that it is too old and to update it, and its miner waits. `getinfo`: `refused_chain` |
+| What others can see | A channel is opened, added to, closed | Also that it has just made a payment, and how many it has made. Not who paid, nor how much |
+| Stopping the wallet | — | Up to one second more, just after a payment |
+| Between nodes | Protocol 7 | Protocol 8, with the messages `seal`, `getseals` and `seals`. Older nodes are never sent one |
+| The data folder | — | `seals.log`, 50 MB at the very most |
+| `channelinfo`, `channellist` | — | `seal`: how far the last one went; `closed_by_peer` |
+| `sealinfo` | — | What this node keeps, and `penalties`, the old balances it has answered |
+
+## Who should upgrade, and when
+
+**The servers first, the wallets after**: a wallet is protected by the nodes
+of this version it is connected to, two at the least. Nothing has to happen at
+the same time, and nothing breaks meanwhile.
+
+## The data folder
+
+Nothing is converted. Going back to 0.6.12 is as safe as staying on it:
+`seals.log` stays where it is and is not read, your seals are told no more, and
+your wallet must again be running within the delay of its channels.
+
+**Never close a channel from an older copy of your data folder**: the network
+takes back what it leaves you.
+
+## The servers
+
+Same steps as for 0.6.12. A server keeps the seals of others by itself: nothing
+to set. Nothing changes in the services, their ceilings or Caddy.
+
+---
+
 # Upgrading from 0.6.11 to 0.6.12
 
 0.6.12 changes no rule of the chain: a 0.6.11 node and a 0.6.12 node accept
