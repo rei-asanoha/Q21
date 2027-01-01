@@ -6765,6 +6765,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // Whether the miner is currently waiting for the wall clock to catch up
     // with a chain premined into the future, so the message is printed once.
     let mut waiting_for_clock = false;
+    let mut waiting_for_update = false;
 
     let mut recorded_tip = node.with_chain(|c| c.tip_id());
     // Recorded once, when the node becomes bound: see `finality_path`.
@@ -7081,6 +7082,21 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                 println!("  {change}");
             }
         }
+        let too_old = mining.is_active() && waits_for_an_update(node.refused_chain().as_ref());
+        if too_old != waiting_for_update {
+            waiting_for_update = too_old;
+            if !quiet {
+                println!(
+                    "  {}",
+                    if too_old {
+                        "mining paused: this program is too old to follow the network; what \
+                         it would mine alone is lost. Update it"
+                    } else {
+                        "mining resumed"
+                    }
+                );
+            }
+        }
         let clock_too_far = mining.is_active()
             && gate.allowed
             && too_far_in_future(node.with_chain(|c| c.tip().time), unix_now());
@@ -7102,7 +7118,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
-        } else if mining.is_active() && gate.allowed {
+        } else if mining.is_active() && gate.allowed && !too_old {
             if waiting_for_clock {
                 waiting_for_clock = false;
                 if !quiet {
@@ -8599,6 +8615,17 @@ fn invalid_outpoint(e: &q21_core::validate::ValidationError) -> Option<q21_core:
     }
 }
 
+/// Does the miner wait because this program is too old to follow the network?
+///
+/// What it mined would be on a chain of its own, and past a day of it the node
+/// could not even join the others again once updated. It waits only for a chain
+/// that has more work than its own and still grows, shown by several peers it
+/// called: whoever wants to hold a miner so has to out-mine it, six blocks
+/// first and then on and on, and every honest block it gets meanwhile ends it.
+fn waits_for_an_update(refused: Option<&q21_core::refused::RefusedChain>) -> bool {
+    refused.is_some_and(|r| r.too_old && r.growing)
+}
+
 /// Decides whether a node may mine now. See the comment where it is created.
 struct MiningGate {
     expects_peers: bool,
@@ -9023,6 +9050,24 @@ mod tests {
         assert!(super::too_far_in_future(now + MAX_FUTURE_TIME, now));
         // A tip far in the future (fast premine): wait.
         assert!(super::too_far_in_future(now + 10 * MAX_FUTURE_TIME, now));
+    }
+
+    /// The miner of a program too old for the network waits, and only then: not
+    /// for one peer, not for a chain that no longer grows, not without one.
+    #[test]
+    fn a_miner_left_behind_waits_for_an_update() {
+        let chain = |too_old, growing| q21_core::refused::RefusedChain {
+            first_height: 4,
+            height: 11,
+            sources: 2,
+            reason: String::new(),
+            too_old,
+            growing,
+        };
+        assert!(waits_for_an_update(Some(&chain(true, true))));
+        assert!(!waits_for_an_update(Some(&chain(false, true))));
+        assert!(!waits_for_an_update(Some(&chain(true, false))));
+        assert!(!waits_for_an_update(None));
     }
 
     /// A peer claiming a huge height cannot stop a miner for good: if the
