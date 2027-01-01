@@ -57,6 +57,10 @@ pub const QUIET: Duration = Duration::from_secs(60);
 /// How many peers there must be for one to be left out.
 pub const ENOUGH: usize = 3;
 
+/// In how many peers that this node called a seal must be for its channel to
+/// be said protected by the network.
+pub const PROTECTED_BY: usize = 2;
+
 /// One's own seals sent to a peer in a minute: with those passed on
 /// ([`super::relay`]), less than it reads.
 const SENT_A_MINUTE: u64 = relay::SEALS_A_MINUTE / 12;
@@ -80,13 +84,17 @@ pub struct Telling {
     pub told: usize,
     /// A peer that was not told has said it.
     pub heard_back: bool,
+    /// How many of the peers that this node called have it, by what was sent
+    /// to them or by their own word.
+    pub with_called: usize,
 }
 
 struct Mine {
     seal: Seal,
     /// Nobody is told before.
     quiet: Option<Instant>,
-    told: BTreeSet<u64>,
+    /// Those it was sent to, and whether this node had called them.
+    told: BTreeMap<u64, bool>,
     /// The peer left out, and until when.
     left: Option<(u64, Instant)>,
     /// Those that said it, and were not told.
@@ -99,18 +107,26 @@ impl Mine {
         Mine {
             seal,
             quiet,
-            told: BTreeSet::new(),
+            told: BTreeMap::new(),
             left: None,
             have: BTreeSet::new(),
             heard_back: false,
         }
     }
+
+    fn with_called(&self, peers: &Peers) -> usize {
+        let told = self.told.values().filter(|called| **called).count();
+        told + self.have.iter().filter(|id| chose(peers, **id)).count()
+    }
 }
+
+/// For each peer, whether this node called it, and what it may still be sent.
+type Peers = BTreeMap<u64, (bool, Option<Pace>)>;
 
 #[derive(Default)]
 pub struct Own {
     mine: BTreeMap<(OutPoint, Side), Mine>,
-    peers: BTreeMap<u64, (bool, Option<Pace>)>,
+    peers: Peers,
     started: bool,
 }
 
@@ -127,7 +143,10 @@ impl Own {
         self.take(latest, peers, now);
         let called: Vec<u64> = peers.iter().filter(|p| p.called).map(|p| p.id).collect();
         let mut out = Vec::new();
-        for m in self.mine.values_mut().filter(|m| !m.heard_back) {
+        let known = self.peers.clone();
+        // One peer is not enough to be protected, even if it says it back.
+        let missing = |m: &&mut Mine| !m.heard_back || m.with_called(&known) < PROTECTED_BY;
+        for m in self.mine.values_mut().filter(missing) {
             if m.quiet.is_some_and(|until| now < until) {
                 continue;
             }
@@ -139,9 +158,9 @@ impl Own {
                 m.left = Some((one, now + ECHO));
             }
             let left = m.left.map(|(id, _)| id);
-            for (id, (_, pace)) in &mut self.peers {
+            for (id, (called, pace)) in &mut self.peers {
                 if Some(*id) != left {
-                    tell(m, *id, pace, now, &mut out);
+                    tell(m, (*id, *called), pace, now, &mut out);
                 }
             }
         }
@@ -154,8 +173,8 @@ impl Own {
         self.take(latest, peers, now);
         let mut out = Vec::new();
         for m in self.mine.values_mut().filter(|m| !m.heard_back) {
-            for (id, (_, pace)) in &mut self.peers {
-                tell(m, *id, pace, now, &mut out);
+            for (id, (called, pace)) in &mut self.peers {
+                tell(m, (*id, *called), pace, now, &mut out);
             }
         }
         out
@@ -189,7 +208,7 @@ impl Own {
         let Some(m) = self.mine.get_mut(&(seal.funding(), seal.side())) else {
             return;
         };
-        if m.seal.k() != seal.k() || m.seal.x() != seal.x() || m.told.contains(&peer) {
+        if m.seal.k() != seal.k() || m.seal.x() != seal.x() || m.told.contains_key(&peer) {
             return;
         }
         m.have.insert(peer);
@@ -224,23 +243,30 @@ impl Own {
             number: m.seal.k(),
             told: m.told.len(),
             heard_back: m.heard_back,
+            with_called: m.with_called(&self.peers),
         })
     }
 }
 
 /// Is this a peer that this node has called?
-fn chose(peers: &BTreeMap<u64, (bool, Option<Pace>)>, id: u64) -> bool {
+fn chose(peers: &Peers, id: u64) -> bool {
     peers.get(&id).is_some_and(|(called, _)| *called)
 }
 
 /// Tells a seal to a peer that has not got it, if it still reads any.
-fn tell(m: &mut Mine, id: u64, pace: &mut Option<Pace>, now: Instant, out: &mut Vec<(u64, Seal)>) {
-    if m.told.contains(&id) || m.have.contains(&id) {
+fn tell(
+    m: &mut Mine,
+    (id, called): (u64, bool),
+    pace: &mut Option<Pace>,
+    now: Instant,
+    out: &mut Vec<(u64, Seal)>,
+) {
+    if m.told.contains_key(&id) || m.have.contains(&id) {
         return;
     }
     let pace = pace.get_or_insert(Pace(now));
     if pace.take(now, part(1, SENT_A_MINUTE), MINUTE) {
-        m.told.insert(id);
+        m.told.insert(id, called);
         out.push((id, m.seal.clone()));
     }
 }
@@ -306,6 +332,8 @@ mod tests {
                 number,
                 told,
                 heard_back,
+                // All but the one that called.
+                with_called: told - 1,
             };
             assert_eq!(own.telling(&funding(1)), Some(telling(1, 3, false)));
             for s in [1.0, 2.9] {
@@ -396,9 +424,39 @@ mod tests {
         assert_eq!(out.len(), 2);
         own.said(1, &seal(3, 6));
         assert!(own.look(&all, &three, 0, now + secs(59.0)).is_empty());
+        // One peer that shows it is not enough to be protected: two more are
+        // told of the second.
         let out = own.look(&all, &three, 0, now + QUIET);
-        assert!(out.iter().all(|(_, s)| *s == seal(1, 5)));
-        assert_eq!(out.len(), 2);
+        let of = |k: u8| {
+            out.iter()
+                .filter(move |(_, s)| s.funding() == funding(k))
+                .count()
+        };
+        assert_eq!((of(1), of(2), of(3)), (2, 2, 0));
+    }
+
+    /// Protected: in two peers that this node called, whatever those that
+    /// called it say, and as many as they are.
+    #[test]
+    fn two_called_peers_make_a_channel_protected() {
+        let with = |called: &[u64], callers: &[u64], said: &[u64]| {
+            let all = peers(called, callers);
+            let (mut own, now) = running(&all);
+            own.look(&[seal(1, 5)], &all, 0, now);
+            said.iter().for_each(|id| own.said(*id, &seal(1, 5)));
+            own.telling(&funding(1)).unwrap().with_called >= PROTECTED_BY
+        };
+        assert!(with(&[1, 2], &[], &[]));
+        assert!(!with(&[1], &[], &[]) && !with(&[1], &[7, 8, 9], &[7, 8, 9]));
+        assert!(!with(&[], &[], &[]));
+        // One is left out: it counts once it says it.
+        assert!(!with(&[1, 2], &[7], &[]) && with(&[1, 2], &[7], &[1]));
+        // One that left had it.
+        let (two, none) = (peers(&[1, 2], &[]), peers(&[], &[]));
+        let (mut own, now) = running(&two);
+        own.look(&[seal(1, 5)], &two, 0, now);
+        own.look(&[seal(1, 5)], &none, 0, now + secs(60.0));
+        assert_eq!(own.telling(&funding(1)).unwrap().with_called, 2);
     }
 
     /// A stop tells all that is not known to have gone through, to every peer

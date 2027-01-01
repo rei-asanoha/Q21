@@ -290,6 +290,17 @@ pub enum ClosedHow {
     Unknown,
 }
 
+/// A channel that the other side closed alone, at the last balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByPeer {
+    /// The height of the block that took the state.
+    pub height: u64,
+    /// When the program that first saw it had started, in seconds since 1970.
+    pub started: u64,
+    /// It is the one that runs.
+    pub this_run: bool,
+}
+
 impl ClosedHow {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1102,6 +1113,8 @@ pub struct ChannelManager {
     default_delay: u16,
     default_depth: u16,
     hooks: Hooks,
+    /// When this program started, in seconds since 1970.
+    started: u64,
     inner: Mutex<Inner>,
     /// Set while [`ChannelManager::rescan`] replays past blocks: reactions are
     /// computed but nothing is broadcast until the replay reaches the tip.
@@ -1162,6 +1175,7 @@ impl ChannelManager {
             default_delay,
             default_depth,
             hooks,
+            started: unix_now(),
             replaying: AtomicBool::new(false),
             sealed: AtomicBool::new(crate::seal::OFFERED),
             rescan_unread: std::sync::atomic::AtomicU64::new(0),
@@ -1786,6 +1800,35 @@ impl ChannelManager {
             .map_or_else(unix_now, |(_, t)| t);
         let line = format!("{height} {time} {}\n", how.as_str());
         let _ = crate::channel::journal::atomic_write(&self.end_path(cid), line.as_bytes());
+    }
+
+    /// Who closed: the sidecar of a channel that the other side closed alone,
+    /// at the last balance: the height of the block, and when the program that
+    /// first saw it there had started. Nothing else has one.
+    fn by_peer_path(&self, cid: Hash256) -> PathBuf {
+        self.journal_dir.join(format!("{}.bypeer", cid.to_hex()))
+    }
+
+    fn note_by_peer(&self, cid: Hash256, height: u64, by_peer: bool) {
+        let path = self.by_peer_path(cid);
+        if !by_peer {
+            let _ = std::fs::remove_file(path);
+        } else if self.closed_by_peer(cid).map(|c| c.height) != Some(height) {
+            let line = format!("{height} {}\n", self.started);
+            let _ = crate::channel::journal::atomic_write(&path, line.as_bytes());
+        }
+    }
+
+    /// Did the other side close this channel alone, at its last balance?
+    pub fn closed_by_peer(&self, cid: Hash256) -> Option<ByPeer> {
+        let text = std::fs::read_to_string(self.by_peer_path(cid)).ok()?;
+        let mut it = text.split_ascii_whitespace().map(|v| v.parse::<u64>().ok());
+        let (height, started) = (it.next()??, it.next()??);
+        Some(ByPeer {
+            height,
+            started,
+            this_run: started == self.started,
+        })
     }
 
     /// The sidecar dating the confirmation of the transaction that ends a
@@ -4696,6 +4739,7 @@ impl ChannelManager {
         chan.spend = Some(txid);
         // The cooperative close we agreed to, broadcast by the peer: settled.
         if chan.machine.is_cooperative_close(tx) {
+            self.note_by_peer(cid, height, false);
             let ours = chan.machine.our_payout();
             let back: u64 = tx
                 .outputs
@@ -4708,6 +4752,8 @@ impl ChannelManager {
             return;
         }
         let decision = classify_spend(chan, funding, tx);
+        let by_peer = matches!(decision, Watch::PeerLatest { .. });
+        self.note_by_peer(cid, height, by_peer);
         let sweep_to = (self.hooks.sweep_address)();
         match decision {
             Watch::RevokedByPeer { .. } => {

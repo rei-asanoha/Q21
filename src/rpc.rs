@@ -3041,9 +3041,59 @@ impl RpcContext {
         Ok(Json::array(
             mgr.list()
                 .into_iter()
-                .map(|s| channel_json(s).build())
+                .map(|s| self.channel_told(&mgr, s))
                 .collect(),
         ))
+    }
+
+    /// A channel, how far its last seal went, and whether the other side
+    /// closed it alone.
+    #[cfg(feature = "mldsa")]
+    fn channel_told(
+        &self,
+        mgr: &crate::channel::manager::ChannelManager,
+        s: crate::channel::manager::ChannelSummary,
+    ) -> Json {
+        use crate::channel::Phase;
+        let told = s.funding.and_then(|o| self.node.seal_told(&o));
+        let seal = told.map_or(Json::Null, |t| {
+            Json::obj()
+                .set("number", Json::u64(t.number.into()))
+                .set("told", Json::u64(t.told as u64))
+                .set("heard_back", Json::Bool(t.heard_back))
+                .set("with_called", Json::u64(t.with_called as u64))
+                .set(
+                    "protected",
+                    Json::Bool(t.with_called >= crate::seals::own::PROTECTED_BY),
+                )
+                .build()
+        });
+        let ending = matches!(s.phase, Phase::Forcing | Phase::Closed);
+        let cid = s.channel_id;
+        let by_peer = self.by_peer_json(ending.then(|| mgr.closed_by_peer(cid)).flatten());
+        channel_json(s)
+            .set("seal", seal)
+            .set("closed_by_peer", by_peer)
+            .build()
+    }
+
+    /// `off`: the block was made half an hour or more before the program that
+    /// first saw it started. `news`: first seen by the one that runs.
+    #[cfg(feature = "mldsa")]
+    fn by_peer_json(&self, by: Option<crate::channel::manager::ByPeer>) -> Json {
+        const BEFORE: u64 = 1_800;
+        by.map_or(Json::Null, |by| {
+            let time = self.node.with_chain(|c| {
+                let id = c.active_at(by.height)?;
+                c.header_of(&id).map(|h| h.time)
+            });
+            let off = time.is_some_and(|t| t.saturating_add(BEFORE) <= by.started);
+            Json::obj()
+                .set("height", Json::u64(by.height))
+                .set("off", Json::Bool(off))
+                .set("news", Json::Bool(by.this_run))
+                .build()
+        })
     }
 
     #[cfg(feature = "mldsa")]
@@ -3051,15 +3101,7 @@ impl RpcContext {
         let mgr = self.channels()?;
         let cid = self.channel_id_param(params)?;
         let info = mgr.info(cid);
-        let told = info.as_ref().and_then(|s| self.node.seal_told(&s.funding?));
-        let seal = told.map_or(Json::Null, |t| {
-            Json::obj()
-                .set("number", Json::u64(t.number.into()))
-                .set("told", Json::u64(t.told as u64))
-                .set("heard_back", Json::Bool(t.heard_back))
-                .build()
-        });
-        info.map(|s| channel_json(s).set("seal", seal).build())
+        info.map(|s| self.channel_told(&mgr, s))
             .ok_or_else(|| rpc_error(ERR_NOT_FOUND, "unknown channel"))
     }
 
@@ -3109,7 +3151,9 @@ impl RpcContext {
             mgr.archived()
                 .into_iter()
                 .map(|a| {
+                    let by_peer = self.by_peer_json(mgr.closed_by_peer(a.channel_id));
                     Json::obj()
+                        .set("closed_by_peer", by_peer)
                         .set("channel_id", Json::str(a.channel_id.to_hex()))
                         .set("peer_identity", Json::str(a.peer_identity))
                         .set("peer_owner", Json::str(a.peer_owner))

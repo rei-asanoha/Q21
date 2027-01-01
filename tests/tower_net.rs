@@ -894,6 +894,7 @@ fn a_payment_is_told_to_both_of_two_peers() {
         number: 7,
         told: 2,
         heard_back: false,
+        with_called: 2,
     };
     wait("as the wallet says", || {
         n.seal_told(&made(0)) == Some(telling)
@@ -961,6 +962,7 @@ fn a_peer_that_shows_its_table_is_not_told() {
         number: 5,
         told: 0,
         heard_back: true,
+        with_called: 1,
     };
     wait("it is there already", || {
         n.seal_told(&made(0)) == Some(telling)
