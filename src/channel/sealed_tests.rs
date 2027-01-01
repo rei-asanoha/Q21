@@ -145,6 +145,11 @@ fn the_conditions_are_frozen_and_read_back() {
         );
         assert!(Policy::decode(&bytes).is_err());
     }
+    // And so asked of every channel before it is one: a delay of nothing is
+    // a condition nobody reads.
+    assert!(p.reads_back());
+    let unread = ChannelParams { delay: 0, ..p };
+    assert!(!unread.reads_back());
 }
 
 /// A commitment carries the number of its secret, from 1 on; each kind reads

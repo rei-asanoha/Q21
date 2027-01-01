@@ -14,7 +14,7 @@ use crate::amount::Amount;
 use crate::channel::keys::{Signer, CHANNEL_SCHEME};
 use crate::consensus::{MIN_OUTPUT_VALUE, WITNESS_DISCOUNT};
 use crate::hash::Hash256;
-use crate::policy::{self, Policy, Satisfaction};
+use crate::policy::{self, Nodes, Policy, Satisfaction};
 use crate::sha256::sha256;
 use crate::tx::{OutPoint, Transaction, TxIn, TxOut, Witness};
 
@@ -189,6 +189,20 @@ impl ChannelParams {
     /// The funding output, locked to the funding policy.
     pub fn funding_output(&self) -> TxOut {
         self.funding_policy().output(self.capacity)
+    }
+
+    /// Are the conditions of this channel read back as they were written, by
+    /// whoever will judge a spend? An output only shows the hash of its
+    /// condition: one that no reader takes would hold its coins for good.
+    pub fn reads_back(&self) -> bool {
+        let same = |p: Policy, nodes: Nodes| {
+            Policy::decode_with(&p.encode(), nodes).is_ok_and(|read| read == p)
+        };
+        same(self.funding_policy(), Nodes::Original)
+            && (0..2).all(|holder| {
+                let p = self.to_local_policy(holder, Hash256::ZERO);
+                same(p, Nodes::WithForfeit)
+            })
     }
 
     /// The 48-bit mask that obscures the state number in a commitment's

@@ -863,8 +863,15 @@ impl Machine {
             Some(_) => return Err(ChannelError::Unexpected),
             None => {}
         }
+        let params = ChannelParams {
+            seal: Some(starts),
+            ..self.params.clone()
+        };
+        if !params.reads_back() {
+            return Err(ChannelError::Invariant("a condition nobody could read"));
+        }
         self.journal.append(&Record::Start { start })?;
-        self.params.seal = Some(starts);
+        self.params = params;
         self.store = shachain::Store::chained(start);
         Ok(())
     }
