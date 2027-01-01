@@ -11,7 +11,7 @@
 //!
 //! Here a node sixty-four blocks behind, each block carrying a transaction
 //! of about twenty kilobytes, catches up from two nodes through relays that
-//! pass 48 KiB a second toward it: each block takes about twice the body
+//! pass about ten KiB a second toward it: each block takes about twice the body
 //! timeout, which is shortened with the silence timeouts (audit hook). All
 //! three nodes run their maintenance as the node's loop does. Nobody may be
 //! dropped, and every block must arrive.
@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 const NETWORK: Network = Network::Regtest;
 
 /// What each relay lets through toward the node catching up.
-const RATE: u64 = 48 * 1024;
+const RATE: u64 = 48 * 1024 / 5;
 
 /// Blocks the node catching up is behind: four times the sixteen bodies in
 /// flight per peer, so that it asks for whole blocks, sixteen at a time, and
@@ -43,14 +43,17 @@ const BEHIND: u64 = 64;
 /// Far more than a ping takes to come out of the socket buffers a relay
 /// keeps full: the silence rules are not what this test is about. Once every
 /// block is asked for, a serving node hears nothing until its ping gets
-/// through: up to five seconds on a quiet machine, nine and a half on a
-/// loaded one, and ten were allowed. A macOS runner went past them.
-const PING_AFTER: Duration = Duration::from_millis(3000);
-const MAX_SILENCE: Duration = Duration::from_millis(60_000);
+/// through, which takes as long as the buffers hold bytes at [`RATE`].
+const PING_AFTER: Duration = Duration::from_millis(15_000);
+const MAX_SILENCE: Duration = Duration::from_millis(300_000);
 /// About half the time one block takes through a relay: every body is
 /// overdue long before it arrives, and each still arrives within the three
 /// body timeouts that exempt its sender while it is arriving.
-const BODY_TIMEOUT: Duration = Duration::from_millis(230);
+///
+/// What is under test is the proportion of the two. Their length is what a
+/// machine may stand still without a peer looking silent: three timeouts.
+/// They were of 230 ms, and macOS runners stood still for a second.
+const BODY_TIMEOUT: Duration = Duration::from_millis(1_150);
 
 /// Copies `from` into `to`, at most `rate` bytes a second (0: no limit),
 /// until either side closes.
@@ -155,7 +158,7 @@ fn a_slow_catch_up_from_two_peers_drops_nobody() {
 
     let start = Instant::now();
     let mut dropped = 0;
-    while h.height() < target && start.elapsed() < Duration::from_secs(120) {
+    while h.height() < target && start.elapsed() < Duration::from_secs(600) {
         std::thread::sleep(Duration::from_millis(50));
         dropped += h.maintain_peers() + s1.maintain_peers() + s2.maintain_peers();
         assert_eq!(dropped, 0, "a peer dropped at height {}", h.height());
