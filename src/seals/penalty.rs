@@ -221,12 +221,10 @@ pub(super) mod tests {
     use super::super::tests::{entry_of, x};
     use super::*;
     use crate::address::Network;
-    use crate::channel::keys::{ChannelKey, Signer};
     use crate::channel::txbuild::{self, ACCEPTOR, FUNDER};
     use crate::consensus::WITNESS_DISCOUNT;
     use crate::utxo::{UtxoEntry, UtxoSet};
     use std::collections::HashSet;
-    use std::sync::OnceLock;
 
     const NET: Network = Network::Regtest;
     pub const CAP: u64 = 50_000_000;
@@ -236,11 +234,6 @@ pub(super) mod tests {
         index: 0,
     };
 
-    fn keys() -> &'static [ChannelKey; 2] {
-        static K: OnceLock<[ChannelKey; 2]> = OnceLock::new();
-        K.get_or_init(|| [1u8, 2].map(|n| ChannelKey::from_seed(&[n; 32])))
-    }
-
     fn params() -> ChannelParams {
         waiting(DELAY)
     }
@@ -248,7 +241,8 @@ pub(super) mod tests {
     /// The channel of these tests, a side waiting `delay` blocks.
     pub fn waiting(delay: u16) -> ChannelParams {
         ChannelParams {
-            funding: [0, 1].map(|i| keys()[i].pubkey_hash()),
+            // No signature is checked here: the hash of a key is enough.
+            funding: [1u8, 2].map(|n| Hash256(sha256(&[n; 32]))),
             capacity: Amount::from_units(CAP),
             delay,
             seal: Some(Side::BOTH.map(|s| Hash256(x(s, 0)))),
