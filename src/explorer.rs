@@ -147,6 +147,7 @@ a.flat:hover{text-decoration:underline}
 .languages button:hover{opacity:.9;background:var(--accent-bg)}
 .languages button[aria-pressed="true"]{opacity:1;border-color:var(--border-strong)}
 .languages button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.languages .flag{display:block;width:1.3rem;height:.87rem;border-radius:2px}
 </style>
 </head>
 <body>
@@ -156,9 +157,9 @@ a.flat:hover{text-decoration:underline}
   <div class="header-top">
     <h1><a href="#/">Q21</a> <span class="net-tag" id="network">…</span></h1>
     <div class="languages" id="languages" role="group" aria-label="Language">
-      <button type="button" data-lang="en" aria-pressed="true" title="English">&#127482;&#127480;</button>
-      <button type="button" data-lang="fr" aria-pressed="false" title="Français">&#127467;&#127479;</button>
-      <button type="button" data-lang="ja" aria-pressed="false" title="&#26085;&#26412;&#35486;">&#127471;&#127477;</button>
+      <button type="button" data-lang="en" aria-pressed="true" title="English"><svg class="flag" viewBox="0 0 24 16" aria-hidden="true"><path fill="#fff" d="M0 0h24v16H0z"/><path fill="#b22234" d="M0 0.00h24v1.23H0z"/><path fill="#b22234" d="M0 2.46h24v1.23H0z"/><path fill="#b22234" d="M0 4.92h24v1.23H0z"/><path fill="#b22234" d="M0 7.38h24v1.23H0z"/><path fill="#b22234" d="M0 9.85h24v1.23H0z"/><path fill="#b22234" d="M0 12.31h24v1.23H0z"/><path fill="#b22234" d="M0 14.77h24v1.23H0z"/><path fill="#3c3b6e" d="M0 0h10.5v8.62H0z"/><g fill="#fff"><circle cx="1.5" cy="1.6" r=".6"/><circle cx="4" cy="1.6" r=".6"/><circle cx="6.5" cy="1.6" r=".6"/><circle cx="9" cy="1.6" r=".6"/><circle cx="1.5" cy="4.3" r=".6"/><circle cx="4" cy="4.3" r=".6"/><circle cx="6.5" cy="4.3" r=".6"/><circle cx="9" cy="4.3" r=".6"/><circle cx="1.5" cy="7" r=".6"/><circle cx="4" cy="7" r=".6"/><circle cx="6.5" cy="7" r=".6"/><circle cx="9" cy="7" r=".6"/></g></svg></button>
+      <button type="button" data-lang="fr" aria-pressed="false" title="Français"><svg class="flag" viewBox="0 0 24 16" aria-hidden="true"><path fill="#fff" d="M0 0h24v16H0z"/><path fill="#0055a4" d="M0 0h8v16H0z"/><path fill="#ef4135" d="M16 0h8v16h-8z"/></svg></button>
+      <button type="button" data-lang="ja" aria-pressed="false" title="&#26085;&#26412;&#35486;"><svg class="flag" viewBox="0 0 24 16" aria-hidden="true"><path fill="#fff" d="M0 0h24v16H0z"/><circle cx="12" cy="8" r="4.8" fill="#bc002d"/></svg></button>
     </div>
   </div>
   <div class="sub">
