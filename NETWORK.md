@@ -359,11 +359,14 @@ answer.
 
 A sealed channel opens from 150 blocks after the height of the rule: block
 15,200 on testnet, the first block on regtest ([`src/seal.rs`](src/seal.rs)).
-From there a node says so in its agent string, with the word `+seal1`. The
-side that opens chooses: sealed when both are past that block and the other
-shows the word, a channel as before otherwise, byte for byte. A channel keeps
-the kind it was opened with, through every addition: one opened before is
-closed, and another opened, to change it.
+A node that knows how says so in its agent string from the first connection,
+with the word `+seal1`: two wallets connected since before that block open a
+sealed channel at it without connecting again. The side that opens chooses:
+sealed when its own chain is there and the other shows the word, a channel as
+before otherwise, byte for byte. The other side answers once its own chain is
+there too: a few seconds later when it is a block behind. A channel keeps the
+kind it was opened with, through every addition: one opened before is closed,
+and another opened, to change it.
 
 If a reorganization ever took such a channel back under block 15,050, an old
 balance published there would wait for that block, on both sides: the person
@@ -372,9 +375,12 @@ again after block 15,050, within the delay of the channel.
 
 The secrets of a side are one chain, each the hash of the next: the latest
 says all those before it. The chain holds 262,144 of them, about as many
-payments; at its end the channel still closes, and takes no more payments. A
-channel worth more than 1,000 block rewards is opened as before: keeping its
-penalty out of the blocks would be worth too much.
+payments; at its end the channel takes no more payments, and still closes.
+
+A channel worth more than 1,000 block rewards is opened as before. To be sure
+to enter a block, a penalty may leave the miner up to one part in 10,000 of
+what it takes back: 1,000 rewards keep that under a tenth of one reward, never
+worth undoing a block for.
 
 The message that opens a sealed channel is a new one, and so are the first
 records of its journal. An older node never gets the message. A person who
