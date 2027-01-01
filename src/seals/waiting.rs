@@ -217,7 +217,7 @@ mod tests {
     }
 
     /// One peer sends a hundred thousand of them: what the others sent stays,
-    /// and its own first ones; a newcomer finds room.
+    /// and its own first ones; newcomers find room, each at its cost alone.
     #[test]
     fn a_flood_waits_outside() {
         let now = Instant::now();
@@ -229,14 +229,17 @@ mod tests {
         }
         assert_eq!(w.len(), ROOM);
         w.put(seal(3, 5), 42, now);
+        w.put(seal(4, 5), 43, now);
+        w.put(seal(999_999, 1), 66, now);
         assert_eq!(w.len(), ROOM);
         let left = all(&mut w, now);
         assert_eq!(left[0], (40, seal(1, 5)));
         assert_eq!(left[1], (41, seal(2, 5)));
-        assert_eq!(left[ROOM - 1], (42, seal(3, 5)));
-        // The first of the flood, less one for the newcomer.
+        assert_eq!(left[ROOM - 2], (42, seal(3, 5)));
+        assert_eq!(left[ROOM - 1], (43, seal(4, 5)));
+        // The first of the flood, less one for each newcomer.
         assert_eq!(left[2], (66, seal(1_000, 1)));
-        assert_eq!(left[ROOM - 2], (66, seal(1_000 + ROOM as u64 - 4, 1)));
+        assert_eq!(left[ROOM - 3], (66, seal(1_000 + ROOM as u64 - 5, 1)));
         // As many peers as places: a newcomer takes the last one's.
         for from in 0..=ROOM as u64 {
             w.put(seal(from, 1), from, now);

@@ -610,15 +610,22 @@ mod tests {
     #[test]
     fn what_a_peer_sent_before_it_left_is_checked() {
         let mut lab = Lab::new(1..=3);
-        lab.hear(1, &of(7, 5));
         lab.hear(1, &seal(8, Side::Funder, 1, false));
+        lab.hear(1, &of(7, 5));
         lab.seals.left(1);
         assert_eq!(lab.seals.state().peers, 2);
         lab.hear(2, &of(9, 5));
-        let sent = lab.run();
-        let to: Vec<_> = sent.iter().map(|(p, s)| (*p, s.funding())).collect();
-        assert_eq!(to, [(2, out(7)), (3, out(7)), (3, out(9))]);
-        assert_eq!(lab.asks, [], "nobody is there to answer");
+        // Its first, which nobody is there to explain, and that of another:
+        // while it has one left, it is asked nothing and told nothing.
+        for _ in 0..2 {
+            let done = lab.seals.work(&CHAIN, || lab.now).unwrap();
+            assert_eq!(done.ask, None, "nobody is there to answer");
+        }
+        assert_eq!(lab.seals.desk().relay.links(), 3);
+        let now = lab.now;
+        assert_eq!(lab.seals.leaving(usize::MAX, now), [(3, of(9, 5))]);
+        assert_eq!(lab.run(), [2, 3].map(|p| (p, of(7, 5))));
+        assert_eq!(lab.asks, []);
         assert_eq!(lab.seals.desk().relay.links(), 2);
 
         // A liar: what it had told after its lie is worth nothing.
