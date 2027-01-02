@@ -171,6 +171,58 @@ impl ValidationError {
             _ => None,
         }
     }
+
+    /// Is this refusal about what the block holds, the same on every node and
+    /// for good, whatever the clock and wherever the node stands? Only such a
+    /// block is remembered as refused (see [`crate::chain::Chain::is_refused`]).
+    ///
+    /// Every case is named: a new one has to be thought about. `false` for a
+    /// body that is not the one of its header (another body may be the good
+    /// one), for what the header's place decides (checked again for nothing),
+    /// for what this node lacks.
+    pub fn is_final(&self) -> bool {
+        use ValidationError as V;
+        match self {
+            V::Structure(_)
+            | V::ProofOfWork(_)
+            | V::BadHeight { .. }
+            | V::BadParent
+            | V::BadDifficulty { .. }
+            | V::TimestampTooOld { .. }
+            | V::TimestampInFuture { .. }
+            | V::TimestampNotAfterParent { .. }
+            | V::NotTheAnchor { .. }
+            | V::BlockTooLarge { .. }
+            | V::IncompleteHistory
+            | V::Signature(VerifyError::SchemeUnavailable(_)) => false,
+            V::Transaction(_)
+            | V::MissingInput(_)
+            | V::DoubleSpend(_)
+            | V::CoinbaseImmature { .. }
+            | V::ValueNotConserved { .. }
+            | V::ExcessiveSubsidy { .. }
+            | V::FeeOverflow
+            | V::TooManyUncles { .. }
+            | V::DuplicateUncle(_)
+            | V::UncleTooOld { .. }
+            | V::UncleInFuture
+            | V::OrphanUncle
+            | V::UncleAlreadyClaimed(_)
+            | V::UncleIsAncestor
+            | V::UncleProofOfWork(_)
+            | V::CoinbaseDoesNotPayMiner
+            | V::UncleNotRewarded { .. }
+            | V::BadUncleDifficulty { .. }
+            | V::CapExceeded { .. }
+            | V::CoinbaseWithoutHeight
+            | V::KeyDoesNotMatchLock
+            | V::SchemeForbiddenOnNetwork(_)
+            | V::Signature(_)
+            | V::DustOutput { .. }
+            | V::Policy(_)
+            | V::Name(_) => true,
+        }
+    }
 }
 
 impl From<BlockError> for ValidationError {
@@ -250,10 +302,14 @@ pub fn check_after_parent(
 ///
 /// One every thousand blocks, closer than the undo window (1,008 blocks): a
 /// node misled between two anchors can always come back to the real chain.
+/// Above the last one, its first hour is what protects it (see
+/// [`crate::chain::FINALITY_HOLD_SECS`]). So they are brought forward at each
+/// release: `tests/testnet_anchors.rs` fails when the last one is more than
+/// [`MAX_ANCHOR_AGE`] blocks below [`RELEASE_HEIGHT_TESTNET`].
+///
 /// The ids are those of the testnet's own blocks, read on two nodes when the
-/// release was prepared (tip at 5,789), each buried far below the undo
-/// window; `tests/testnet_anchors.rs` rebuilds each id from its header and
-/// checks its work.
+/// release was prepared, each buried below the undo window; the same test
+/// rebuilds each id from its header and checks its work.
 pub const ANCHORS_TESTNET: &[(u64, &str)] = &[
     (
         1_000,
@@ -280,6 +336,14 @@ pub const ANCHORS_TESTNET: &[(u64, &str)] = &[
         "e5f33ab0bc15f5d7b159cceda8b50526e46cf52983c4f08b868fa6e037fcd5db",
     ),
 ];
+
+/// Where the testnet was when this release was prepared. Set with the anchors
+/// above.
+pub const RELEASE_HEIGHT_TESTNET: u64 = 14_950;
+
+/// How many blocks of the network's past a release may leave unanchored: two
+/// steps of a thousand, less than three days.
+pub const MAX_ANCHOR_AGE: u64 = 2_000;
 
 /// The anchors of `network`, as heights and block ids, lowest first.
 pub fn anchors(network: Network) -> Vec<(u64, crate::hash::Hash256)> {
@@ -799,6 +863,35 @@ pub fn first_invalid_transaction(
         view.apply(tx, height);
     }
     None
+}
+
+/// Every transaction of `block`, never the coinbase, that is invalid where it
+/// stands once those before it that are invalid are taken out, and why: what
+/// is left makes a block [`check_block`] has nothing to say against, as far as
+/// its transactions go. One pass, whatever their number.
+pub fn invalid_transactions(
+    block: &Block,
+    utxo: &UtxoSet,
+    network: Network,
+    height: u64,
+) -> Vec<(crate::hash::Hash256, ValidationError)> {
+    let mut view = BlockView {
+        confirmed: utxo,
+        created: HashMap::new(),
+        spent: HashSet::new(),
+        named: HashMap::new(),
+        owned: HashMap::new(),
+    };
+    let mut wrong = Vec::new();
+    for tx in block.transactions.iter().skip(1) {
+        // A set for each: what an invalid one spends is still there for the
+        // others, and the view knows what the valid ones spent.
+        match check_transaction(tx, &view, network, height, &mut HashSet::new()) {
+            Ok(_) => view.apply(tx, height),
+            Err(e) => wrong.push((tx.txid(), e)),
+        }
+    }
+    wrong
 }
 
 /// Validates a full block.

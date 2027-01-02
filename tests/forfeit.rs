@@ -146,7 +146,7 @@ fn delayed(op: OutPoint, value: u64, fee: u64) -> Transaction {
         branch: Box::new(Satisfaction::All(vec![
             Satisfaction::Key {
                 pubkey: cheater().pubkey().to_vec(),
-                signature: cheater().sign(&m),
+                signature: cheater().sign(&m).unwrap(),
             },
             Satisfaction::Older,
         ])),
@@ -160,7 +160,7 @@ fn sign_plain(tx: &mut Transaction, i: usize, spent: &TxOut, k: &ChannelKey) {
     let m = tx.sighash(i as u32, NET, spent);
     tx.inputs[i].witness = Witness {
         pubkey: k.pubkey().to_vec(),
-        signature: k.sign(&m),
+        signature: k.sign(&m).unwrap(),
     };
 }
 
@@ -1301,7 +1301,7 @@ fn a_spend_by_another_branch_does_not_pass_for_a_penalty() {
             index: 1,
             branch: Box::new(Satisfaction::Key {
                 pubkey: victim().pubkey().to_vec(),
-                signature: victim().sign(&m),
+                signature: victim().sign(&m).unwrap(),
             }),
         };
         tx.inputs[0].witness = policy::witness(&p, &s);
@@ -1317,8 +1317,9 @@ fn a_spend_by_another_branch_does_not_pass_for_a_penalty() {
     lab.accept(&mut m, &a).unwrap();
     stays(&lab, &mut m, &a, &b);
     let mut m = Mempool::new();
-    lab.accept(&mut m, &by_key(FEE)).unwrap();
-    stays(&lab, &mut m, &by_key(FEE), &by_secret(5_000));
+    let held = by_key(FEE);
+    lab.accept(&mut m, &held).unwrap();
+    stays(&lab, &mut m, &held, &by_secret(5_000));
     lab.accepted(&b, "alone, it is a good spend");
 }
 

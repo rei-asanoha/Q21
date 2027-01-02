@@ -24,6 +24,7 @@
 //! The monetary state, for its part, is persisted by [`crate::state`].
 
 use crate::block::{Block, BlockHeader};
+use crate::channel::journal::{append_whole, cut};
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -53,6 +54,17 @@ pub enum StoreError {
     HeadersBrokenLink {
         index: u64,
     },
+}
+
+impl StoreError {
+    /// A read that stopped: at the end of the file, or because the disk did not
+    /// answer, which says nothing of what the file holds.
+    fn ended(e: std::io::Error, index: u64) -> StoreError {
+        match e.kind() {
+            std::io::ErrorKind::UnexpectedEof => StoreError::TruncatedFile { index },
+            _ => StoreError::Io(e),
+        }
+    }
 }
 
 impl From<std::io::Error> for StoreError {
@@ -120,12 +132,16 @@ fn read_range(path: &Path, from: u64, length: u64) -> std::io::Result<Vec<u8>> {
 
 /// Copies `length` bytes starting at `from` into the cut file, before they are
 /// removed. A previous copy is overwritten: it concerned a repair already
-/// done.
+/// done. One that has no room leaves nothing behind.
 fn copy_tail(path: &Path, from: u64, length: u64) -> std::io::Result<()> {
     let bytes = read_range(path, from, length)?;
     let mut out = File::create(cut_path(path))?;
-    out.write_all(&bytes)?;
-    out.sync_all()
+    let written = out.write_all(&bytes).and_then(|()| out.sync_all());
+    if written.is_err() {
+        drop(out);
+        let _ = std::fs::remove_file(cut_path(path));
+    }
+    written
 }
 
 /// How many length prefixes an opening agrees to repair before stopping and
@@ -169,7 +185,8 @@ struct PrefixRepair {
 ///
 /// Re-encoding must return exactly the bytes read: the encoding is canonical,
 /// and that is what forbids accepting a length other than the one `append`
-/// wrote.
+/// wrote. And the roots must be the header's: a part of a block, whatever the
+/// bytes behind it, is never taken for a block.
 fn attached_record(
     bytes: &[u8],
     known: &std::collections::HashSet<crate::hash::Hash256>,
@@ -178,7 +195,7 @@ fn attached_record(
     if actual < BlockHeader::SIZE || actual > MAX_SERIALIZED_BLOCK as usize {
         return None;
     }
-    if block.encode() != bytes[..actual] {
+    if block.encode() != bytes[..actual] || !block.is_of_its_header() {
         return None;
     }
     let id = block.header.block_id();
@@ -244,12 +261,17 @@ pub struct RecordRef {
 
 pub struct BlockStore {
     path: PathBuf,
+    /// The length the file had before a write that failed and could not be cut
+    /// off then: cut before the next one. Held for the length of a write, so
+    /// that a cut never takes the record of another thread.
+    cut_to: std::sync::Mutex<Option<u64>>,
 }
 
 impl BlockStore {
     pub fn new<P: AsRef<Path>>(path: P) -> BlockStore {
         BlockStore {
             path: path.as_ref().to_path_buf(),
+            cut_to: std::sync::Mutex::new(None),
         }
     }
 
@@ -262,24 +284,36 @@ impl BlockStore {
     }
 
     /// Appends a block at the end of the file and returns its position.
+    ///
+    /// Whole or not at all. A full disk takes the first bytes of a record and
+    /// refuses the rest: the file is then cut back to where it stood, and what
+    /// is written after is read by every start.
     pub fn append(&self, block: &Block) -> Result<RecordRef, StoreError> {
         let data = block.encode();
+        let mut record = Vec::with_capacity(4 + data.len());
+        record.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        record.extend_from_slice(&data);
+        let mut cut_to = self.cut_to.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(len) = *cut_to {
+            cut(&self.path, len)?;
+            *cut_to = None;
+        }
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)?;
         let start = file.metadata()?.len();
-        {
-            let mut f = BufWriter::new(&mut file);
-            f.write_all(&(data.len() as u32).to_le_bytes())?;
-            f.write_all(&data)?;
-            f.flush()?;
-        }
         // All the way to the disk, like the headers and the snapshot: without
         // this, a power cut could lose the last body while its header had been
         // forced to disk — the snapshot ended up ahead of the block file. One
         // block every two minutes: the cost is invisible.
-        file.sync_all()?;
+        if let Err((e, stuck)) = append_whole(&self.path, &mut file, &record, |f, b| {
+            f.write_all(b)?;
+            f.sync_all()
+        }) {
+            *cut_to = stuck;
+            return Err(e.into());
+        }
         Ok(RecordRef {
             offset: start + 4,
             len: data.len() as u32,
@@ -312,7 +346,14 @@ impl BlockStore {
             let mut len_prefix = [0u8; 4];
             match f.read_exact(&mut len_prefix) {
                 Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                // One to three bytes of a length are an interrupted write
+                // like any other, not the end.
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    if position < file_size {
+                        return Ok((v, Some(StoreError::TruncatedFile { index })));
+                    }
+                    break;
+                }
                 Err(e) => return Err(StoreError::Io(e)),
             }
             let size = u32::from_le_bytes(len_prefix);
@@ -321,8 +362,8 @@ impl BlockStore {
             }
 
             let mut raw = [0u8; BlockHeader::SIZE];
-            if f.read_exact(&mut raw).is_err() {
-                return Ok((v, Some(StoreError::TruncatedFile { index })));
+            if let Err(e) = f.read_exact(&mut raw) {
+                return Ok((v, Some(StoreError::ended(e, index))));
             }
             let header = match BlockHeader::decode(&raw) {
                 Ok(h) => h,
@@ -365,7 +406,7 @@ impl BlockStore {
         f.seek(SeekFrom::Start(r.offset))?;
         let mut data = vec![0u8; r.len as usize];
         f.read_exact(&mut data)
-            .map_err(|_| StoreError::TruncatedFile { index: r.offset })?;
+            .map_err(|e| StoreError::ended(e, r.offset))?;
         Block::decode(&data).map_err(|_| StoreError::UnreadableBlock { index: r.offset })
     }
 
@@ -405,6 +446,22 @@ impl BlockStore {
             index += 1;
         }
         Ok((blocks, None))
+    }
+
+    /// Where the file is to be cut when its scan met a problem: the end of the
+    /// last record, among those the scan accepted, whose body reads back. What
+    /// the scan accepted behind it is the beginning of a block and what lay
+    /// where its length pointed. `None`: the disk itself does not answer, or
+    /// nothing reads back.
+    fn sound_end(&self, headers: &[(BlockHeader, RecordRef)]) -> Option<u64> {
+        for (_, r) in headers.iter().rev() {
+            match self.read_at(*r) {
+                Ok(_) => return Some(r.offset + u64::from(r.len)),
+                Err(StoreError::Io(_)) => return None,
+                Err(_) => {}
+            }
+        }
+        None
     }
 
     pub fn remove(&self) -> Result<(), StoreError> {
@@ -624,70 +681,58 @@ impl BlockArchive {
         // The half-written block is lost — it already was — and will be
         // requested again from the network. What follows will be written on
         // sound ground.
+        // And so is everything behind such a write, when blocks came after it
+        // (a full disk that had room again): nothing reads it, at this start
+        // or at any other, and what the network gives again would be written
+        // behind it and lost at the next one. Nothing is searched there:
+        // nothing in the file tells a record from bytes that look like one, and
+        // only what the scan reaches from the genesis is a block of this file.
+        // The network gives the blocks again, once.
+        //
         // Safeguards, and they are not negotiable — a repair that gets it wrong
         // erases blocks:
         //
-        // 1. **Only a truncated tail gets repaired.** A lying size or an
-        //    undecipherable header in the middle of the file are not an
-        //    interrupted write: they are the traces of something else, and
-        //    cutting them would mean obeying whoever wrote them. These cases
-        //    stay reported, and nothing is touched.
-        // 2. **Never down to zero.** A first version cut at the end of the last
+        // 1. **Never down to zero.** A first version cut at the end of the last
         //    valid record, including when there was none: a lie about the size
         //    of the **first** record would therefore have erased the whole
         //    file. The audit test `aa_lying_size_in_the_block_file` saw it; the
         //    review did not.
-        // 3. **Never more than one block.** What is thrown away must have the
-        //    size of an interrupted write — so at most one consensus block,
-        //    `MAX_BLOCK_SIZE`, and not the read allocation bound, which is
-        //    sixteen times that. A single flipped bit in a length prefix in the
-        //    middle of the file makes a record point beyond the end, and looks
-        //    like a truncated tail: with the wide bound, the repair erased
-        //    everything that followed — dozens of valid blocks — while
-        //    announcing a successful repair. Beyond one block, we no longer
-        //    understand what we see, and we refrain.
-        // 4. **Nothing is thrown away without a copy.** What is cut is first
-        //    written next to the file, in `blocks.dat.cut`: if the repair got
-        //    it wrong, nothing is lost for good.
-        // 5. **Never a complete block.** The byte bound of item 3 is not a
-        //    block bound: four mebibytes are fifteen thousand empty blocks. If
-        //    a complete block attached to the file starts after the last valid
-        //    record, it is not an interrupted write but a damaged prefix —
-        //    handled above, by rewriting. We only get here if there is none:
-        //    what remains really is a fragment.
+        // 2. **Never for a damaged prefix.** One flipped bit in a length makes a
+        //    record point beyond the end, and looks like an interrupted write.
+        //    The block behind it is whole: handled above, by rewriting.
+        // 3. **Never because the disk did not answer.** A read that fails is no
+        //    proof of what the file holds.
+        // 4. **A copy of what one may want back.** What is cut is first written
+        //    next to the file, in `blocks.dat.cut`, up to
+        //    [`MAX_SERIALIZED_BLOCK`] bytes. Without the room for it the cut is
+        //    made all the same: a full disk is what left those bytes there.
         let mut problem = problem;
-        if matches!(problem, Some(StoreError::TruncatedFile { .. }))
-            && !headers.is_empty()
-            && !damaged_prefix
-        {
-            let end = headers
-                .last()
-                .map(|(_, r)| r.offset + r.len as u64)
-                .unwrap_or(0);
-            let size = file_size;
-            let discarded = size.saturating_sub(end);
-            if end > 0 && discarded <= crate::consensus::MAX_BLOCK_SIZE as u64 + 4 {
-                let copy = copy_tail(store.path(), end, discarded);
-                match copy.and_then(|_| std::fs::OpenOptions::new().write(true).open(store.path()))
+        let mut headers = headers;
+        if problem.is_some() && !matches!(problem, Some(StoreError::Io(_))) && !damaged_prefix {
+            if let Some(end) = store.sound_end(&headers) {
+                let discarded = file_size.saturating_sub(end);
+                let copied = discarded <= u64::from(MAX_SERIALIZED_BLOCK)
+                    && copy_tail(store.path(), end, discarded).is_ok();
+                match OpenOptions::new()
+                    .write(true)
+                    .open(store.path())
+                    .and_then(|f| f.set_len(end).and_then(|()| f.sync_all()))
                 {
-                    Ok(f) => match f.set_len(end) {
-                        Ok(()) => {
-                            problem = None;
-                            eprintln!(
-                                "  block file repaired: {discarded} byte(s) of interrupted write cut \
-                                 (copy kept in {})",
-                                cut_path(store.path()).display()
-                            );
-                        }
-                        Err(e) => eprintln!("warning: damaged tail not cut ({e})"),
-                    },
+                    Ok(()) => {
+                        problem = None;
+                        headers.retain(|(_, r)| r.offset < end);
+                        eprintln!(
+                            "  block file repaired: {discarded} byte(s) from an interrupted write \
+                             on were cut ({}); the network will supply the blocks that are missing",
+                            if copied {
+                                format!("copy kept in {}", cut_path(store.path()).display())
+                            } else {
+                                "no copy kept".to_string()
+                            }
+                        );
+                    }
                     Err(e) => eprintln!("warning: damaged tail not cut ({e})"),
                 }
-            } else if end > 0 {
-                eprintln!(
-                    "warning: {discarded} byte(s) beyond the last complete record, \
-                     more than one block: this is not an interrupted write, nothing is cut"
-                );
             }
         }
 
@@ -961,7 +1006,11 @@ impl BlockArchive {
             writer.flush()?;
             out_file.sync_all()?;
         }
+        // The new file holds whole records only: nothing is left to cut.
+        let mut cut_to = self.store.cut_to.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::rename(&tmp, &path)?;
+        *cut_to = None;
+        drop(cut_to);
         if let Some(parent) = path.parent() {
             if let Ok(d) = File::open(parent) {
                 let _ = d.sync_all();
@@ -969,6 +1018,12 @@ impl BlockArchive {
         }
         *positions = new_positions;
         Ok(summary)
+    }
+
+    /// What a block takes in the file, if it is there.
+    pub fn weight(&self, id: &crate::hash::Hash256) -> Option<u64> {
+        let positions = self.positions.lock().unwrap_or_else(|e| e.into_inner());
+        positions.get(id).map(|r| 4 + u64::from(r.len))
     }
 
     pub fn store(&self) -> &BlockStore {
@@ -1075,18 +1130,19 @@ impl HeaderStore {
             .create(true)
             .append(true)
             .open(&self.path)?;
-        {
-            let mut f = BufWriter::new(&mut file);
-            if is_new {
-                f.write_all(HEADERS_MAGIC)?;
-                f.write_all(&HEADERS_VERSION.to_le_bytes())?;
-            }
-            for h in headers {
-                f.write_all(&h.encode())?;
-            }
-            f.flush()?;
+        let mut bytes = Vec::with_capacity(12 + headers.len() * BlockHeader::SIZE);
+        if is_new {
+            bytes.extend_from_slice(HEADERS_MAGIC);
+            bytes.extend_from_slice(&HEADERS_VERSION.to_le_bytes());
         }
-        file.sync_all()?;
+        for h in headers {
+            bytes.extend_from_slice(&h.encode());
+        }
+        append_whole(&self.path, &mut file, &bytes, |f, b| {
+            f.write_all(b)?;
+            f.sync_all()
+        })
+        .map_err(|(e, _)| e)?;
         Ok(())
     }
 
@@ -1503,33 +1559,35 @@ mod tests {
         s.remove().unwrap();
     }
 
-    /// A tail longer than a block is not an interrupted write: nothing is cut,
-    /// and the incident stays reported.
+    /// Whatever its length, what no start can read is cut, so that what is
+    /// written next is read. A copy is kept of what has a reasonable size.
     #[test]
-    fn a_tail_longer_than_a_block_is_not_cut() {
-        let p = temp_path("tail-too-long");
-        let s = BlockStore::new(&p);
-        let g = crate::chain::genesis_block(crate::address::Network::Regtest);
-        s.append(&g).unwrap();
-        let sound_len = std::fs::metadata(&p).unwrap().len();
-        {
-            // A length prefix that promises a giant record, followed by more
-            // than a block of bytes: this is not a truncated tail.
-            let mut f = OpenOptions::new().append(true).open(&p).unwrap();
-            f.write_all(&(MAX_SERIALIZED_BLOCK - 1).to_le_bytes())
-                .unwrap();
-            let padding = vec![0u8; crate::consensus::MAX_BLOCK_SIZE + 64];
-            f.write_all(&padding).unwrap();
+    fn a_tail_longer_than_a_block_is_cut_too() {
+        for (padding, kept) in [
+            (crate::consensus::MAX_BLOCK_SIZE + 64, true),
+            (MAX_SERIALIZED_BLOCK as usize, false),
+        ] {
+            let p = temp_path(&format!("long-tail-{kept}"));
+            let s = BlockStore::new(&p);
+            s.append(&block()).unwrap();
+            let sound_len = std::fs::metadata(&p).unwrap().len();
+            {
+                // A length that promises a giant record.
+                let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+                f.write_all(&(MAX_SERIALIZED_BLOCK + 1).to_le_bytes())
+                    .unwrap();
+                f.write_all(&vec![0u8; padding]).unwrap();
+            }
+            let (a, headers, problem) =
+                BlockArchive::open(&p, crate::address::Network::Regtest).unwrap();
+            assert_eq!((headers.len(), a.len()), (1, 1));
+            assert!(problem.is_none());
+            assert_eq!(std::fs::metadata(&p).unwrap().len(), sound_len);
+            let copy = std::fs::metadata(cut_path(&p)).map(|m| m.len());
+            assert_eq!(copy.ok(), kept.then_some(padding as u64 + 4));
+            let _ = std::fs::remove_file(cut_path(&p));
+            s.remove().unwrap();
         }
-        let (_a, headers, problem) =
-            BlockArchive::open(&p, crate::address::Network::Regtest).unwrap();
-        assert_eq!(headers.len(), 1);
-        assert!(problem.is_some(), "the incident must stay reported");
-        assert!(
-            std::fs::metadata(&p).unwrap().len() > sound_len,
-            "nothing must have been cut"
-        );
-        s.remove().unwrap();
     }
 
     /// A genesis with a flipped byte is copied over, not set aside as a foreign

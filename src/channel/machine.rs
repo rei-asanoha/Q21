@@ -81,6 +81,7 @@ use crate::seal;
 use crate::seals::{Seal, Side};
 use crate::sha256::sha256;
 use crate::shachain;
+use crate::sig::SignError;
 use crate::tx::{OutPoint, Transaction, TxOut};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -120,8 +121,10 @@ pub enum ChannelError {
     /// An opening parameter (to-self delay, funding depth, or capacity) is out
     /// of the range this node will accept.
     BadParameters,
-    /// We lack randomness for a nonce.
+    /// We lack randomness for a nonce or a signature.
     NoRandomness,
+    /// Our own signature did not verify, twice: it was not sent.
+    FaultySignature,
     /// A sealed channel has made all the payments its chain of secrets
     /// allows ([`crate::seal::LAST_PAID`]).
     Exhausted,
@@ -132,6 +135,15 @@ pub enum ChannelError {
     /// A guard caught an attempt to break a safety invariant. Should never
     /// fire; it means a caller sequenced the protocol wrongly.
     Invariant(&'static str),
+}
+
+impl From<SignError> for ChannelError {
+    fn from(e: SignError) -> Self {
+        match e {
+            SignError::NoRandomness => ChannelError::NoRandomness,
+            SignError::Faulty => ChannelError::FaultySignature,
+        }
+    }
 }
 
 impl From<std::io::Error> for ChannelError {
@@ -482,8 +494,8 @@ fn fresh_salt() -> Result<[u8; 32], ChannelError> {
 #[cfg(all(test, feature = "mldsa"))]
 thread_local! {
     /// The salt of the next channel this thread opens, instead of a random
-    /// one: everything else a channel signs or writes is deterministic, so
-    /// that its bytes can be frozen (`vectors.rs`).
+    /// one: with signatures without randomness, its bytes can be frozen
+    /// (`vectors.rs`).
     pub(super) static FIXED_SALT: std::cell::Cell<Option<[u8; 32]>> =
         const { std::cell::Cell::new(None) };
 }
@@ -991,7 +1003,7 @@ impl Machine {
                 .their_commitment(n, bal, tier)
                 .ok_or(ChannelError::Invariant("missing counterparty point"))?;
             let m = params.funding_sighash(&c.tx, self.network, self.our_index);
-            sigs[tier as usize] = self.signer.sign(&m);
+            sigs[tier as usize] = self.signer.sign(&m)?;
         }
         Ok(sigs)
     }
@@ -1295,7 +1307,7 @@ impl Machine {
         self.journal.append(&Record::ControlSent { seq })?;
         self.control_sent = seq;
         let m = messages::control_message(self.channel_id, self.our_index as u8, seq, kind, fields);
-        Ok((seq, self.signer.sign(&m)))
+        Ok((seq, self.signer.sign(&m)?))
     }
 
     /// Verifies a control message from the peer: its funding key over the
@@ -1970,7 +1982,7 @@ impl Machine {
             self.persist_remote_commit(n, bal)?;
             self.initiated.insert(n, false);
         }
-        let signature = self.sign_splice_input(&sp);
+        let signature = self.sign_splice_input(&sp)?;
         Ok(vec![
             Message::SpliceAck {
                 state: n,
@@ -2042,10 +2054,10 @@ impl Machine {
     }
 
     /// Our signature of the splice's input that spends the old funding.
-    fn sign_splice_input(&self, sp: &Splice) -> Vec<u8> {
+    fn sign_splice_input(&self, sp: &Splice) -> Result<Vec<u8>, ChannelError> {
         let old = self.params_at(sp.state - 1);
         let m = old.funding_sighash_at(&sp.tx, sp.funding_input, self.network, self.our_index);
-        self.signer.sign(&m)
+        Ok(self.signer.sign(&m)?)
     }
 
     /// Adder: handles [`Message::SpliceAck`], the other side's signatures of
@@ -2145,7 +2157,7 @@ impl Machine {
             return Ok(None);
         }
         let old = self.params_at(sp.state - 1);
-        let our_sig = self.sign_splice_input(&sp);
+        let our_sig = self.sign_splice_input(&sp)?;
         let mut tx = sp.tx.clone();
         let mut sigs: [&[u8]; 2] = [&[], &[]];
         let mut pks: [&[u8]; 2] = [&[], &[]];
@@ -2945,7 +2957,7 @@ impl Machine {
         self.close_signed = true;
         Ok(Message::CloseSigned {
             fee,
-            signature: self.signer.sign(&m),
+            signature: self.signer.sign(&m)?,
         })
     }
 
@@ -3021,7 +3033,7 @@ impl Machine {
         let m = self
             .params
             .funding_sighash(&tx, self.network, self.our_index);
-        let our_sig = self.signer.sign(&m);
+        let our_sig = self.signer.sign(&m)?;
         let mut sigs: [&[u8]; 2] = [&[], &[]];
         let mut pks: [&[u8]; 2] = [&[], &[]];
         sigs[self.our_index] = &our_sig;
@@ -3340,21 +3352,21 @@ impl Machine {
     /// before, so a captured message cannot be replayed.
     pub fn reestablish(&self) -> Result<Message, ChannelError> {
         let nonce = crate::rng::bytes::<32>().map_err(|_| ChannelError::NoRandomness)?;
-        Ok(self.reestablish_for(nonce))
+        self.reestablish_for(nonce)
     }
 
     /// Our [`Message::Reestablish`] for the session whose binding value is
     /// `nonce`: the proof of our funding key signs it, so the message is good
     /// for that session only.
-    pub fn reestablish_for(&self, nonce: [u8; 32]) -> Message {
+    pub fn reestablish_for(&self, nonce: [u8; 32]) -> Result<Message, ChannelError> {
         let counters = self.sync_counters();
         let proof = self.signer.sign(&reestablish_message(
             self.channel_id,
             nonce,
             self.our_index as u8,
             counters,
-        ));
-        Message::Reestablish {
+        ))?;
+        Ok(Message::Reestablish {
             channel_id: self.channel_id,
             local_commit_number: counters[0],
             remote_commit_number: counters[1],
@@ -3363,7 +3375,7 @@ impl Machine {
             nonce,
             direction: self.our_index as u8,
             proof,
-        }
+        })
     }
 
     /// Our reestablish counters (see [`sync_verdict`]).
@@ -3824,7 +3836,7 @@ impl Machine {
         let mut tx = c.tx;
         let params = self.params_at(n);
         let m = params.funding_sighash(&tx, self.network, self.our_index);
-        let our_sig = self.signer.sign(&m);
+        let our_sig = self.signer.sign(&m)?;
         let their_sig = &their_sigs[tier as usize];
         let mut sigs: [&[u8]; 2] = [&[], &[]];
         let mut pks: [&[u8]; 2] = [&[], &[]];
@@ -4172,7 +4184,7 @@ impl Machine {
             fee,
             self.network,
             self.signer.as_ref(),
-        ))
+        )?)
     }
 
     /// Builds the signed sweep of our own `to_local` output after the delay.
@@ -4201,7 +4213,7 @@ impl Machine {
             fee,
             self.network,
             self.signer.as_ref(),
-        ))
+        )?)
     }
 
     /// Builds the signed claim of a `to_remote` output that is already ours.
@@ -4210,14 +4222,14 @@ impl Machine {
         to_remote: &crate::channel::watcher::OutputRef,
         sweep_to: Hash256,
         fee: u64,
-    ) -> Transaction {
-        txbuild::to_remote_claim_tx(
+    ) -> Result<Transaction, ChannelError> {
+        Ok(txbuild::to_remote_claim_tx(
             to_remote.outpoint,
             &to_remote.output,
             sweep_to,
             fee,
             self.network,
             self.signer.as_ref(),
-        )
+        )?)
     }
 }

@@ -107,3 +107,18 @@ fn each_testnet_anchor_is_a_mined_testnet_block() {
         );
     }
 }
+
+/// The anchors of a release cover the network's past up to the last days.
+/// Fails until they are brought forward with `RELEASE_HEIGHT_TESTNET`.
+#[test]
+fn the_last_anchor_is_not_left_behind() {
+    let last = validate::last_anchor_height(Network::Testnet);
+    let tip = validate::RELEASE_HEIGHT_TESTNET;
+    assert!(
+        last + validate::MAX_ANCHOR_AGE >= tip,
+        "the last anchor is block {last}, {} blocks below the network ({tip})",
+        tip.saturating_sub(last)
+    );
+    // Nor too young: a block that could still be undone is no anchor.
+    assert!(last + q21_core::consensus::BODY_WINDOW as u64 <= tip);
+}

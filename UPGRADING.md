@@ -67,6 +67,87 @@ version older than the one you run, is a file you do not install.
 
 ---
 
+# Upgrading from 0.6.13 to 0.6.14
+
+0.6.14 changes no rule of the chain: a 0.6.13 node and a 0.6.14 node accept
+the same blocks and relay the same transactions. The only deadline is still
+the one of 0.6.11: **every node must run 0.6.11 or later from block 15,050
+on**. Mining does not need to stop.
+
+The rest of the testnet schedule is unchanged: payment channels open since
+block 4,980, names since block 5,200, block timestamps strictly after their
+parent's from block 5,950, and the one-day maturity from block 7,000. Sealed
+channels open from block 15,200.
+
+**This version is about holding on.** A computer that loses its power, runs
+out of disk or makes a mistake, a neighbor that tells lies, a network that is
+cut in two for a while: a node comes through each of them with less lost, and
+says more plainly what it sees.
+
+## What changes
+
+| | 0.6.13 | 0.6.14 |
+|---|---|---|
+| The simple mode of the wallet | A person added there stayed in the list | A person with no channel left can be removed: **Remove**, or the bin on a phone, beside their name when you add somebody, then one question. Your Q21 and your history do not change |
+| The flags of the languages | Two letters on Windows | Drawn, the same on every system, in the wallet and the explorer |
+| A power cut or a full disk while a block is written | The blocks written after it could have to be asked for again at each start | The file is cut at its last whole block, once, and the network gives the rest again. What was cut is copied to `blocks.dat.cut`, up to 64 MB and if there is room |
+| A start | — | The node is on the chain it was on when it stopped, unless another one passes the rule of a running node |
+| A wrong block | — | Judged once; what is built on it is not asked for |
+| A block that arrives damaged | — | Asked for at once from another neighbor |
+| Mining | — | Each block is checked before any power is spent on it. If a pending payment cannot be in it, it leaves the pool and the rest is mined |
+| Old branches in the block file | Kept | Removed at a start, when no node could follow them any more and they weigh at least 256 MB and a tenth of the file |
+| The signatures of channels and of the identity | — | Made with fresh randomness, like the wallet's; and every signature is verified before it leaves the program. A payment in a channel takes a few thousandths of a second more on a computer, longer on a small board |
+| A part of the program that fails | The program stopped | A page that fails is given up alone. Anything else stops the program with one line that says to start it again; what is on disk is whole |
+| `getsyncstatus` | — | `few_sources`: few others confirm what this node has. `another_chain`: part of the network follows another chain, so wait before relying on a recent payment. See [NETWORK.md](NETWORK.md#what-a-node-says-of-what-it-sees) |
+| Between nodes | Protocol 8 | Protocol 9: between two nodes of this version, a block is rebuilt from the payments each already has in more cases. Nothing changes with older nodes |
+| A neighbor that did not answer about the seals | Not asked again while it stayed connected | Asked again, about a quarter of an hour later |
+
+## Who should upgrade, and when
+
+**Everybody, the servers first.** Nothing has to happen at the same time, and
+nothing breaks meanwhile: nodes of both versions stay on one chain. The more
+nodes run this version, the faster blocks travel between them.
+
+If the program says that the computer miscalculates, believe it: a signature
+came out wrong and was not sent. Look at the heat, the power supply and the
+memory of that computer before you trust it with more.
+
+## The data folder
+
+Nothing is converted. The first start may take longer than usual if the block
+file had been damaged by a power cut or a full disk: the node says how many
+bytes it cut, and asks the network for the blocks that are missing. When it
+removes old branches it writes the block file again beside the old one, and
+needs as much free space as that file for the time it takes. Without it, the
+node starts all the same and says how much to free.
+
+`blocks.dat.cut`, if there is one, can be deleted once the node is up to date.
+
+**A node that mined alone for more than a day**, then was off for more than a
+day, comes back by itself to the chain of the network when it has no more than
+about 800 blocks of its own. Between 800 and 1,008, 0.6.13 came back by itself
+and this version may not, unless an anchor of the release stands above its last
+block: write `catching-up` in place of what `finality.dat` holds, and start it
+again, as in [NETWORK.md](NETWORK.md#a-new-nodes-first-hour). Beyond 1,008, as
+before, take the chain again in a new folder.
+
+Going back to 0.6.13 is safe: it reads the same folder, the same wallet and
+the same channels. `finality.dat` may hold a word that 0.6.13 does not know:
+it takes the careful side, and keeps to the chain it has.
+
+**Never close a channel from an older copy of your data folder**: the network
+takes back what it leaves you.
+
+## The servers
+
+Same steps as for 0.6.13. Nothing changes in the services, their ceilings or
+Caddy. Check that the service starts the node again by itself after a failure
+(`Restart=always`): a node that stops with the code 101 has said why in its
+log, just above. The wallet without a window writes the same lines in
+`q21-data/wallet.log`, and is opened again by hand.
+
+---
+
 # Upgrading from 0.6.12 to 0.6.13
 
 0.6.13 changes no rule of the chain: a 0.6.12 node and a 0.6.13 node accept

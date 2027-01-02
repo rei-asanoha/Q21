@@ -1338,4 +1338,27 @@ mod tests {
         }
         assert!(b.len() <= MAX_ONIONS);
     }
+
+    /// Two hundred groups of addresses that never answered do not take every
+    /// seat from one that did, whatever the secret drawn at a start: a node
+    /// that restarts always calls one peer it had before.
+    #[test]
+    fn one_group_that_answered_keeps_a_seat_among_two_hundred_that_did_not() {
+        for start in 0..500u64 {
+            let salt = (
+                start.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                start.rotate_left(17) ^ 0xD1B5_4A32_D192_ED03,
+            );
+            let mut b = AddrBook::new_with_salt(false, salt);
+            for g in 1..=200u8 {
+                b.add(a([50, g, 2, 1], 21021, NOW - 100), NOW);
+            }
+            let known = [80, 1, 2, 1];
+            b.add(a(known, 21021, NOW - 100), NOW);
+            b.mark_success(known, 21021, NOW - 50);
+            let chosen = b.select(8, &[], NOW);
+            assert_eq!(chosen.len(), 8);
+            assert!(chosen.iter().any(|c| c.ip == known), "start {start}");
+        }
+    }
 }

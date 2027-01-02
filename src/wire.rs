@@ -70,7 +70,11 @@ use crate::tx::Transaction;
 /// ([`crate::seals`]): three messages, `seal`, `getseals` and `seals`, sent
 /// only to peers that announced version 8. A version-7 peer stays welcome, and
 /// simply has no seals.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// 9: between two nodes of version 9, the short identifiers of a compact block
+/// are made from the transactions with their witnesses
+/// ([`crate::compact::Ids`]). Same message, same bytes: a version-8 peer is
+/// sent, and sends, those made without, as before.
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// First version that understands `onionaddr`.
 pub const ONION_ADDR_VERSION: u32 = 4;
@@ -96,6 +100,11 @@ pub const FORFEIT_VERSION: u32 = 7;
 /// malformed frame: it is never sent one.
 pub const SEALS_VERSION: u32 = 8;
 
+/// First version that makes and reads the short identifiers of a compact block
+/// with the witnesses, when the other side does too. See
+/// [`crate::compact::Ids`].
+pub const WITNESS_IDS_VERSION: u32 = 9;
+
 // A version-5 node keeps the 0.4.10 nodes (version 4) as peers until the
 // activation, and the versions only grow.
 const _: () = {
@@ -111,7 +120,8 @@ const _: () = {
         crate::consensus::FORFEIT_ACTIVATION_TESTNET == u64::MAX
             || PROTOCOL_VERSION >= FORFEIT_VERSION
     );
-    assert!(FORFEIT_VERSION < SEALS_VERSION && SEALS_VERSION <= PROTOCOL_VERSION);
+    assert!(FORFEIT_VERSION < SEALS_VERSION && SEALS_VERSION < WITNESS_IDS_VERSION);
+    assert!(WITNESS_IDS_VERSION <= PROTOCOL_VERSION);
 };
 
 /// Length of a Tor v3 onion name, without `.onion`: 56 base32 characters.
@@ -1071,7 +1081,8 @@ mod tests {
     /// before the name activation height.
     #[test]
     fn this_version_reads_names_and_accepts_older_peers() {
-        assert_eq!(PROTOCOL_VERSION, SEALS_VERSION);
+        assert_eq!(PROTOCOL_VERSION, WITNESS_IDS_VERSION);
+        assert_eq!(SEALS_VERSION, 8);
         assert_eq!(FORFEIT_VERSION, 7);
         assert_eq!(NAME_ACTIVATION_VERSION, 6);
         assert_eq!(POLICY_ACTIVATION_VERSION, 5);

@@ -252,11 +252,18 @@ impl Round {
     }
 }
 
-/// Notes a question, unless the peer already has too many open, or one that
-/// begins at the same place: their answers could not be told apart.
+/// Notes a question, unless the peer already has too many open, or another
+/// that begins at the same place: their answers could not be told apart.
+///
+/// The question of a walk given up for lack of an answer may be asked again:
+/// the first answer goes to the new walk, whichever it was for, and the other
+/// comes late. Both were asked. A peer that never answers keeps them open,
+/// and is asked no more once it has [`OPEN`].
 fn opened(open: &mut Vec<(u64, Question)>, peer: u64, question: Question) -> bool {
     let to_it = || open.iter().filter(|(p, _)| *p == peer);
-    if to_it().count() >= OPEN || to_it().any(|(_, q)| q.after == question.after) {
+    let confused =
+        |q: &Question| q.after == question.after && (q.most == 1 || q.most != question.most);
+    if to_it().count() >= OPEN || to_it().any(|(_, q)| confused(q)) {
         return false;
     }
     open.push((peer, question));
@@ -293,5 +300,36 @@ mod tests {
         assert!(matches!(round.answer(3, page), Answer::Only(_)));
         assert!(round.only(3, &out(200)).is_some());
         assert_eq!(round.only(3, &out(201)), None);
+    }
+
+    /// A peer that did not answer in time is asked again on the same link,
+    /// its two answers are both expected, and there is an end to it.
+    #[test]
+    fn a_silent_peer_is_asked_again_and_its_late_answer_was_asked() {
+        let mut now = Instant::now();
+        let mut round = Round::new(1_000);
+        let called = [(1, SocketAddr::from(([10, 0, 0, 1], 1)))];
+        let first = round.questions(&called, 0, now);
+        assert_eq!(first.len(), 1);
+        now += PATIENCE;
+        assert!(round.questions(&called, 0, now).is_empty(), "given up");
+        now += AGAIN;
+        assert_eq!(round.questions(&called, 0, now), first, "asked again");
+        let page = Page {
+            after: first[0].1.after,
+            more: false,
+            entries: vec![Told::new(out(4), &entry(9, 1, 0))],
+        };
+        assert_eq!(round.answer(1, page.clone()), Answer::Walk);
+        assert_eq!(round.answer(1, page.clone()), Answer::Late);
+        assert_eq!(round.answer(1, page), Answer::Unasked);
+
+        let mut round = Round::new(1_000);
+        let mut asked = 0;
+        for _ in 0..10 * OPEN {
+            asked += round.questions(&called, 0, now).len();
+            now += PATIENCE.max(AGAIN);
+        }
+        assert_eq!(asked, OPEN);
     }
 }

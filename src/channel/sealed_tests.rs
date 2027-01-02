@@ -71,7 +71,7 @@ fn commitment(p: &ChannelParams, holder: usize, n: u64, bal: [u64; 2]) -> txbuil
 /// Both signatures of a spend of the funding output.
 fn sign(p: &ChannelParams, tx: &mut Transaction) {
     let k = keys();
-    let sigs = [0, 1].map(|i| k[i].sign(&p.funding_sighash(tx, NET, i)));
+    let sigs = [0, 1].map(|i| k[i].sign(&p.funding_sighash(tx, NET, i)).unwrap());
     p.complete_funding_spend(tx, [&sigs[0], &sigs[1]], [k[0].pubkey(), k[1].pubkey()]);
 }
 
@@ -233,13 +233,15 @@ fn every_transaction_of_a_sealed_channel_is_valid() {
             assert!(judge(&t, &own, 10, 11).is_err());
         }
 
-        let late = txbuild::local_sweep_tx(op(0), &own, &c.to_local, to, 20_000, NET, &k[holder]);
+        let late =
+            txbuild::local_sweep_tx(op(0), &own, &c.to_local, to, 20_000, NET, &k[holder]).unwrap();
         let ripe = 10 + u64::from(DELAY);
         assert!(judge(&late, &own, 10, ripe - 1).is_err(), "too early");
         judge(&late, &own, 10, ripe).expect("after the delay");
 
         let plain = c.tx.outputs[1];
-        let claim = txbuild::to_remote_claim_tx(op(1), &plain, to, 20_000, NET, &k[victim]);
+        let claim =
+            txbuild::to_remote_claim_tx(op(1), &plain, to, 20_000, NET, &k[victim]).unwrap();
         judge(&claim, &plain, 10, 11).expect("the other side's own");
     }
 }
@@ -266,7 +268,7 @@ fn the_second_branch_of_the_funding_is_dead() {
             let m = crate::policy::sighash(&t, 0, NET, &funding, &policy, leaves[i], choices);
             Satisfaction::Key {
                 pubkey: k[i].pubkey().to_vec(),
-                signature: k[i].sign(&m),
+                signature: k[i].sign(&m).unwrap(),
             }
         });
         let mut all = keys.to_vec();
@@ -301,7 +303,7 @@ fn the_second_branch_of_the_funding_is_dead() {
         let m = crate::policy::sighash(&t, 0, NET, &funding, &policy, 2 + i as u8, &[1]);
         Satisfaction::Key {
             pubkey: k[i].pubkey().to_vec(),
-            signature: k[i].sign(&m),
+            signature: k[i].sign(&m).unwrap(),
         }
     });
     let mut all = signed.to_vec();

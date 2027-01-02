@@ -104,6 +104,41 @@ pub fn short_id_key(header: &BlockHeader, nonce: u64) -> (u64, u64) {
     (u64::from_le_bytes(k0), u64::from_le_bytes(k1))
 }
 
+/// What the short identifiers of a compact block stand for.
+///
+/// A `txid` leaves the witness out; a `wtxid` names the very bytes the block
+/// carries. Made from the `wtxid`, the identifier of a payment that a node
+/// holds in another valid form matches nothing, and that one transaction is
+/// asked for: the block is rebuilt all the same.
+///
+/// Both sides know which ones to use from the version each announced
+/// ([`crate::wire::WITNESS_IDS_VERSION`]); nothing in the message says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ids {
+    /// Without the witness: to and from a peer of an earlier version.
+    Txid,
+    /// With it.
+    Wtxid,
+}
+
+impl Ids {
+    /// Those used with a peer that announced `version`.
+    pub fn with(version: u32) -> Ids {
+        if version >= crate::wire::WITNESS_IDS_VERSION {
+            Ids::Wtxid
+        } else {
+            Ids::Txid
+        }
+    }
+
+    pub fn of(self, tx: &Transaction) -> Hash256 {
+        match self {
+            Ids::Txid => tx.txid(),
+            Ids::Wtxid => tx.wtxid(),
+        }
+    }
+}
+
 /// Short identifier of a transaction: the six low-order bytes of the SipHash.
 #[inline]
 pub fn short_id(k0: u64, k1: u64, txid: &Hash256) -> u64 {
@@ -128,8 +163,15 @@ pub struct CompactBlock {
 }
 
 impl CompactBlock {
-    /// Builds the compact announcement of a block.
+    /// Builds the compact announcement of a block, for a peer of any version:
+    /// see [`Ids::Txid`].
     pub fn from_block(block: &Block, nonce: u64) -> CompactBlock {
+        CompactBlock::from_block_by(block, nonce, Ids::Txid)
+    }
+
+    /// Builds the compact announcement of a block, its short identifiers made
+    /// from `ids`.
+    pub fn from_block_by(block: &Block, nonce: u64, ids: Ids) -> CompactBlock {
         let (k0, k1) = short_id_key(&block.header, nonce);
         let mut short_ids = Vec::with_capacity(block.transactions.len());
         let mut prefilled = Vec::new();
@@ -139,7 +181,7 @@ impl CompactBlock {
                 // The coinbase exists nowhere else than in this block.
                 prefilled.push((i as u32, tx.clone()));
             } else {
-                short_ids.push(short_id(k0, k1, &tx.txid()));
+                short_ids.push(short_id(k0, k1, &ids.of(tx)));
             }
         }
 
@@ -268,7 +310,8 @@ impl Reconstruction {
     /// Tries to reconstruct a block from a mempool.
     ///
     /// Returns the reconstruction, complete or not. The missing indexes are
-    /// the ones to request again from the peer.
+    /// the ones to request again from the peer. `available`: by the identifiers
+    /// the announcement was made from ([`Ids`]).
     pub fn from_compact(
         compact: &CompactBlock,
         available: &HashMap<Hash256, Transaction>,
@@ -286,8 +329,8 @@ impl Reconstruction {
         // ambiguous: we drop it rather than guess. The worst case is an extra
         // round trip, never a wrongly reconstructed block.
         let mut by_id: HashMap<u64, Option<&Transaction>> = HashMap::new();
-        for (txid, tx) in available {
-            let sid = short_id(k0, k1, txid);
+        for (id, tx) in available {
+            let sid = short_id(k0, k1, id);
             by_id
                 .entry(sid)
                 .and_modify(|e| *e = None)
@@ -334,6 +377,20 @@ impl Reconstruction {
             slots,
             missing,
         })
+    }
+
+    /// Leaves out what `asked` names as well, the transactions already asked
+    /// from the peer: one of them that reached the pool meanwhile is on its
+    /// way all the same, and the answer fits what was asked.
+    pub fn without(mut self, asked: &[u32]) -> Reconstruction {
+        for i in asked {
+            if let Some(slot) = self.slots.get_mut(*i as usize) {
+                *slot = None;
+            }
+        }
+        let empty = self.slots.iter().enumerate().filter(|(_, s)| s.is_none());
+        self.missing = empty.map(|(i, _)| i as u32).collect();
+        self
     }
 
     /// Indexes to request again from the peer. Empty if the reconstruction is
@@ -503,6 +560,22 @@ mod tests {
             .map(|i| block.transactions[*i as usize].clone())
             .collect();
         assert_eq!(r.complete(requested).expect("completion"), block);
+    }
+
+    /// A transaction asked for reaches the pool before the answer: the answer
+    /// is still the right one.
+    #[test]
+    fn what_was_asked_for_may_reach_the_pool_meanwhile() {
+        let (block, txs) = block_with_transactions(4);
+        let compact = CompactBlock::from_block(&block, 5);
+        let first = Reconstruction::from_compact(&compact, &mempool_of(&txs[..1])).unwrap();
+        let asked = first.missing().to_vec();
+        let sent: Vec<Transaction> = asked
+            .iter()
+            .map(|i| block.transactions[*i as usize].clone())
+            .collect();
+        let r = Reconstruction::from_compact(&compact, &mempool_of(&txs[..3])).unwrap();
+        assert_eq!(r.without(&asked).complete(sent), Ok(block));
     }
 
     /// The check that makes the scheme safe.

@@ -281,7 +281,7 @@ fn a_testnet_wallet_node_runs_channels_and_waits_for_the_activation() {
         "init failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let (_n, port) = start("testnet", &d, &passphrase, &token, || Vec::new());
+    let (_n, port) = start("testnet", &d, &passphrase, &token, Vec::new);
     let list = rpc(port, "channellist").unwrap();
     assert!(list.contains("\"result\":[]"), "channellist: {list}");
     let status = rpc(port, "channelstatus").unwrap();

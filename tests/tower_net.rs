@@ -78,7 +78,7 @@ fn state_at(c: u32, holder: usize, n: u64, fee: u64) -> txbuild::Commitment {
     let rev = Hash256(sha256(&chains()[holder].secret(n + 1)));
     let mut s = p.commitment(holder, n, BALANCE, fee, rev);
     s.tx.inputs[0].prev_out = made(c);
-    let sigs = [0, 1].map(|i| keys()[i].sign(&p.funding_sighash(&s.tx, NET, i)));
+    let sigs = [0, 1].map(|i| keys()[i].sign(&p.funding_sighash(&s.tx, NET, i)).unwrap());
     let pubkeys = [0, 1].map(|i| keys()[i].pubkey());
     p.complete_funding_spend(&mut s.tx, [&sigs[0], &sigs[1]], pubkeys);
     s
@@ -308,7 +308,7 @@ fn a_dead_channel_that_is_fed_does_not_hold_the_penalties() {
     let p = params();
     let mut dead = state(0, FUNDER, 0).tx;
     dead.outputs[0].pubkey_hash = Hash256([8; 32]);
-    let sigs = [0, 1].map(|i| keys()[i].sign(&p.funding_sighash(&dead, NET, i)));
+    let sigs = [0, 1].map(|i| keys()[i].sign(&p.funding_sighash(&dead, NET, i)).unwrap());
     let pubkeys = [0, 1].map(|i| keys()[i].pubkey());
     p.complete_funding_spend(&mut dead, [&sigs[0], &sigs[1]], pubkeys);
     let mut hand = Hand::new(&a, false, SEALS_VERSION, 1);
@@ -500,7 +500,8 @@ fn miners_who_leave_it_out_for_the_whole_delay_win() {
     wait("the penalty", || holds(&a, &real));
     let home = Hash256([0x77; 32]);
     let key = &keys()[FUNDER];
-    let sweep = txbuild::local_sweep_tx(own.0, &own.1, &cheat.to_local, home, 20_000, NET, key);
+    let sweep =
+        txbuild::local_sweep_tx(own.0, &own.1, &cheat.to_local, home, 20_000, NET, key).unwrap();
     for _ in 1..DELAY {
         mine(&a, &[], false);
         wait("still there", || holds(&a, &real));

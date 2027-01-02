@@ -351,17 +351,19 @@ mod sim {
             if let Some((idx, out)) = cheat.outputs.iter().enumerate().find(|(_, o)| {
                 o.scheme == SchemeId::MlDsa87 && o.pubkey_hash == a.params().funding[ACCEPTOR]
             }) {
-                let claim = a.build_to_remote_claim(
-                    &OutputRef {
-                        outpoint: OutPoint {
-                            txid: cheat.txid(),
-                            index: idx as u32,
+                let claim = a
+                    .build_to_remote_claim(
+                        &OutputRef {
+                            outpoint: OutPoint {
+                                txid: cheat.txid(),
+                                index: idx as u32,
+                            },
+                            output: *out,
                         },
-                        output: *out,
-                    },
-                    a.params().funding[ACCEPTOR],
-                    PENALTY_FEE,
-                );
+                        a.params().funding[ACCEPTOR],
+                        PENALTY_FEE,
+                    )
+                    .unwrap();
                 check_transaction(&claim, &utxo, NET, born + 1, &mut HashSet::new()).unwrap();
                 a_recovered += claim.outputs[0].value.units();
             }

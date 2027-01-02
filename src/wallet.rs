@@ -47,6 +47,8 @@ pub enum WalletError {
     /// No key is created in that case: a predictable wallet is worse than no
     /// wallet.
     RandomnessUnavailable,
+    /// What was signed did not verify, twice: nothing is sent.
+    FaultySignature,
     /// Unreadable backup code: wrong checksum, or unexpected length.
     InvalidBackup,
     /// Backup code of another network.
@@ -553,7 +555,7 @@ impl Wallet {
     /// ML-DSA signs in the "hedged" variant: thirty-two bytes of system
     /// randomness go into each signature. If randomness is missing, we
     /// **refuse to sign** rather than fall back to the deterministic variant
-    /// — see `mldsa_wallet::sign`.
+    /// — see [`crate::sig::sign`].
     ///
     /// # An unavailable scheme is an error, not a panic
     ///
@@ -569,14 +571,14 @@ impl Wallet {
             #[cfg(feature = "mldsa")]
             SchemeId::MlDsa65 => {
                 let mut g = self.derived_seed(index);
-                let sig = mldsa_wallet::sign::<ml_dsa::MlDsa65>(&g, message);
+                let sig = mldsa_wallet::sign::<ml_dsa::MlDsa65>(self.scheme, &g, message);
                 crate::kdf::wipe(&mut g);
                 sig
             }
             #[cfg(feature = "mldsa")]
             SchemeId::MlDsa87 => {
                 let mut g = self.derived_seed(index);
-                let sig = mldsa_wallet::sign::<ml_dsa::MlDsa87>(&g, message);
+                let sig = mldsa_wallet::sign::<ml_dsa::MlDsa87>(self.scheme, &g, message);
                 crate::kdf::wipe(&mut g);
                 sig
             }
@@ -1948,8 +1950,8 @@ impl Wallet {
         // --- The overflow that stopped the node.
         //
         // `amount + fee` was a bare addition. With `overflow-checks` on all
-        // profiles and `panic = "abort"` in release, an RPC call carrying an
-        // amount close to `u64::MAX` **stopped the daemon**. And the JSON
+        // profiles, and a release that stopped at any panic, an RPC call
+        // carrying an amount close to `u64::MAX` **stopped the daemon**. And the JSON
         // parser did not close the door: `as_u64` accepts a string, so the
         // `i64::MAX` bound is bypassed by passing the number in quotes. A
         // batch adds only one thing: the sum of the amounts must, too, stay
@@ -2548,31 +2550,8 @@ impl Wallet {
 mod mldsa_wallet {
     use super::WalletError;
     use crate::hash::Hash256;
-    use ml_dsa::signature::rand_core::{TryCryptoRng, TryRng};
+    use crate::sig::{SchemeId, SignError};
     use ml_dsa::{signature::Keypair, MlDsaParams, SigningKey, B32};
-
-    /// The system generator, presented to `ml-dsa` under the trait it
-    /// expects. No state: each call queries [`crate::rng`], which fails
-    /// rather than degrade.
-    struct SystemRng;
-
-    impl TryRng for SystemRng {
-        type Error = crate::rng::RngError;
-
-        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-            Ok(u32::from_le_bytes(crate::rng::bytes()?))
-        }
-
-        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-            Ok(u64::from_le_bytes(crate::rng::bytes()?))
-        }
-
-        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-            crate::rng::fill(dst)
-        }
-    }
-
-    impl TryCryptoRng for SystemRng {}
 
     pub fn public_key<P: MlDsaParams>(seed: &[u8; 32]) -> Vec<u8> {
         SigningKey::<P>::from_seed(&B32::from(*seed))
@@ -2581,31 +2560,18 @@ mod mldsa_wallet {
             .to_vec()
     }
 
-    /// ML-DSA signature in the "hedged" variant (FIPS 204, algorithm 2 with
-    /// `rnd` drawn at random).
-    ///
-    /// # The defect this closes
-    ///
-    /// The wallet signed in the deterministic variant (`rnd = 0`): two
-    /// signatures of the same message were identical. FIPS 204 allows it but
-    /// recommends the randomized variant, which protects against fault
-    /// attacks — a fault during the computation of `z` with a replayable `y`
-    /// reveals `s1`. The verifier accepts both variants: nothing changes for
-    /// the network.
-    ///
-    /// If the system generator is missing, we **refuse to sign**: never a
-    /// fallback to `rnd = 0`, which would be exactly the variant being left
-    /// behind.
+    /// Signs with the key of `seed`: see [`crate::sig::sign`].
     pub fn sign<P: MlDsaParams>(
+        scheme: SchemeId,
         seed: &[u8; 32],
         message: &Hash256,
     ) -> Result<Vec<u8>, WalletError> {
         let key = SigningKey::<P>::from_seed(&B32::from(*seed));
-        let signature = key
-            .expanded_key()
-            .sign_randomized(message.as_bytes(), b"", &mut SystemRng)
-            .map_err(|_| WalletError::RandomnessUnavailable)?;
-        Ok(signature.encode()[..].to_vec())
+        let pubkey = key.verifying_key().encode();
+        crate::sig::sign(&key, scheme, &pubkey[..], message).map_err(|e| match e {
+            SignError::NoRandomness => WalletError::RandomnessUnavailable,
+            SignError::Faulty => WalletError::FaultySignature,
+        })
     }
 }
 
@@ -3396,6 +3362,21 @@ mod tests {
             assert_eq!(crate::sig::verify(SchemeId::MlDsa65, &pk, &m, &b), Ok(()));
         }
 
+        /// A signature that came out wrong is made again once, and a payment
+        /// that cannot be signed is refused.
+        #[test]
+        fn a_wrong_signature_never_leaves_the_wallet() {
+            use crate::sig::FAULTS;
+            let w = mldsa_test_wallet([0x11; 32]);
+            let m = crate::hash::tagged_hash("Q21/test", b"a fault");
+            FAULTS.with(|f| f.set(1));
+            let s = w.sign_at(0, &m).expect("made again");
+            let pk = w.public_key(0);
+            assert_eq!(crate::sig::verify(SchemeId::MlDsa65, &pk, &m, &s), Ok(()));
+            FAULTS.with(|f| f.set(2));
+            assert_eq!(w.sign_at(0, &m), Err(WalletError::FaultySignature));
+        }
+
         /// Two schemes from the same seed share no key.
         #[test]
         fn the_scheme_goes_into_the_derivation() {
@@ -3469,8 +3450,8 @@ mod tests {
         );
 
         // An amount that makes no sense: refused **before** any arithmetic.
-        // This is the path that made an addition overflow and, in release with
-        // `panic = "abort"`, stopped the node on a simple RPC call.
+        // This is the path that made an addition overflow and, in a release
+        // that stopped at any panic, stopped the node on a simple RPC call.
         for (m, f) in [
             (u64::MAX, 0),
             (u64::MAX / 2, u64::MAX / 2 + 2),

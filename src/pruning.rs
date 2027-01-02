@@ -44,11 +44,12 @@
 
 use crate::address::Network;
 use crate::block::BlockHeader;
-use crate::chain::Chain;
+use crate::chain::{built_on, BlockTree, Chain, LastTip};
 use crate::consensus::{BODY_WINDOW, MAX_FUTURE_TIME};
 use crate::hash::Hash256;
 use crate::state::StateStore;
 use crate::store::{BlockArchive, HeaderStore, PruneSummary};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// What a pruned node keeps, and how often it prunes.
@@ -245,19 +246,6 @@ pub fn prune(
     Ok(Some(summary))
 }
 
-/// A body that is unreadable or refused on replay: we stop at the last sound
-/// block.
-///
-/// # The defect this closes
-///
-/// A corruption of a body that was not at the tail of the file — a flipped bit
-/// on an SD card — made every startup impossible, with a message that did not
-/// say what to do. Nothing was wrong in that refusal: better not to start than
-/// to adopt a wrong state. But a node knows exactly what to do with this case:
-/// keep what comes before, remove what follows, and request the rest again
-/// from the network. That is what is done here — the rewrite goes through the
-/// same path as pruning, which is safe, and what is removed was unusable
-/// anyway.
 /// A block that **this binary** cannot verify is not a wrong block: nothing is
 /// cut, we stop and say so.
 ///
@@ -281,18 +269,231 @@ fn refuse_to_cut_if_unable(
     Ok(())
 }
 
-pub fn truncate_archive_at(
+/// Those of `headers` whose work is not done, or whose height is not the one
+/// after their parent's, and what is built on them. What `c` has connected is
+/// not looked at again; a header whose parent is unknown leads nowhere, and is
+/// left where it is. Nor is the work of `out`, already on its way out, or of
+/// what is built on it.
+///
+/// A header says itself how much work it carries, and the tree is made from
+/// what they say: at the first refusal, all those that do not hold what they
+/// say leave together, and the tree is built again once.
+fn without_work(c: &Chain, headers: &[BlockHeader], out: &[Hash256]) -> HashSet<Hash256> {
+    let mut by_height: Vec<_> = headers.iter().map(|h| (h, h.block_id())).collect();
+    by_height.sort_unstable_by_key(|(h, _)| h.height);
+    let heights: HashMap<_, _> = by_height.iter().map(|(h, id)| (*id, h.height)).collect();
+    let mut wrong: HashSet<Hash256> = out.iter().copied().collect();
+    for (h, id) in by_height {
+        let Some(parent) = heights.get(&h.prev_block) else {
+            continue;
+        };
+        if c.active_at(h.height) == Some(id) || wrong.contains(&id) {
+            continue;
+        }
+        // The height before the work: it chooses the table. A header may say
+        // any, the greatest included.
+        if wrong.contains(&h.prev_block)
+            || parent.checked_add(1) != Some(h.height)
+            || !c.proves_work(h)
+        {
+            wrong.insert(id);
+        }
+    }
+    wrong
+}
+
+/// Does the block `id` stand on one of `those`, itself included? `others`:
+/// the headers between.
+fn stands_on(mut id: Hash256, those: &[BlockHeader], others: &[BlockHeader]) -> bool {
+    if those.is_empty() {
+        return false;
+    }
+    let those: HashSet<_> = those.iter().map(|h| h.block_id()).collect();
+    let others: HashMap<_, _> = others
+        .iter()
+        .map(|h| (h.block_id(), h.prev_block))
+        .collect();
+    while let Some(parent) = others.get(&id) {
+        id = *parent;
+    }
+    those.contains(&id)
+}
+
+/// Connects to `c`, in height order, `active`: the best chain that `headers`
+/// make, its genesis first. The bodies are those of the file.
+///
+/// A body that is unreadable — a flipped bit on an SD card — or refused takes
+/// out of the file itself and what is built on it, and nothing else: what
+/// comes before is sound, the good blocks beside it stay, and the network
+/// supplies the rest. The next best chain is then followed, and its tree
+/// given back.
+fn replay(
+    c: &mut Chain,
     archive: &BlockArchive,
-    height: u64,
-    reason: &str,
-) -> Result<(), String> {
+    headers: &mut Vec<BlockHeader>,
+    mut active: Vec<Hash256>,
+    mut last_tip: Option<LastTip>,
+    progress: &dyn Fn(u64, u64),
+) -> Result<Option<BlockTree>, String> {
+    let mut total = (active.len() as u64).saturating_sub(c.height() + 1);
+    progress(0, total);
+    let mut gone: HashSet<Hash256> = HashSet::new();
+    let mut next_best = None;
+    let mut done = 0u64;
+    let mut swept = false;
+    let mut written = 0;
+    while let Some(&id) = active.get(c.height() as usize + 1) {
+        if done > 0 {
+            progress(done.min(total), total);
+        }
+        let height = c.height() + 1;
+        let reason = match archive.read(&id) {
+            None => "missing or unreadable".to_string(),
+            Some(b) => {
+                let now = b.header.time.saturating_add(MAX_FUTURE_TIME);
+                match c.connect(&b, now) {
+                    Ok(_) => {
+                        done += 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        refuse_to_cut_if_unable(&e, height)?;
+                        c.note_refused(&b, &e);
+                        format!("refused: {e:?}")
+                    }
+                }
+            }
+        };
+        let mut out = built_on(
+            id,
+            headers
+                .iter()
+                .filter(|h| h.height > height)
+                .map(|h| (h.height, h.block_id(), h.prev_block)),
+        );
+        out.push(id);
+        // Beside it, those of another difficulty than the one due here: on our
+        // tip, the easiest block leads.
+        let due = c.next_bits_after(c.tip_id());
+        out.extend(
+            headers
+                .iter()
+                .filter(|h| h.prev_block == c.tip_id() && h.bits != due)
+                .map(|h| h.block_id()),
+        );
+        let sweep = !std::mem::replace(&mut swept, true);
+        if sweep {
+            out.extend(without_work(c, headers, &out));
+        }
+        out.sort_unstable();
+        out.dedup();
+        eprintln!(
+            "  block file: block {height} ({id}) {reason}.\n               \
+             It is removed with what is built on it or is no better ({} block(s)); the \n               \
+             network will supply what is missing.",
+            out.len()
+        );
+        // Out of the index too: the network is asked for what is not there.
+        c.forget_side(&out);
+        gone.extend(out);
+        headers.retain(|h| !gone.contains(&h.block_id()));
+        if sweep {
+            // At once: a start that is stopped does not find them again.
+            written = gone.len();
+            write_without(archive, &gone);
+        }
+        // The tip this node had lost a body: its last sound block stands for
+        // it.
+        if let (Some(last), Some(sound)) = (&mut last_tip, c.active_at(height - 1)) {
+            if gone.contains(&last.id) {
+                last.id = sound;
+            }
+            if last.held.is_some_and(|h| gone.contains(&h)) {
+                last.held = Some(sound);
+            }
+        }
+        let bound_from = crate::validate::last_anchor_height(c.network);
+        let tree = Chain::block_tree_from(headers, last_tip, bound_from)
+            .map_err(|e| format!("unreadable block index: {e:?}"))?;
+        active = tree.active.clone();
+        next_best = Some(tree);
+        // The next best chain may leave ours below where we stand.
+        let common = (0..=c.height())
+            .rev()
+            .find(|h| active.get(*h as usize).copied() == c.active_at(*h))
+            .unwrap_or(0);
+        if c.height() - common > c.undo_window() as u64 {
+            // Out of reach from here: the running node will see to it.
+            break;
+        }
+        while c.height() > common && c.disconnect() {}
+        total = done + (active.len() as u64).saturating_sub(common + 1);
+    }
+    progress(total, total);
+    if gone.len() > written {
+        write_without(archive, &gone);
+    }
+    Ok(next_best)
+}
+
+/// Writes the block file again without `gone`. No room for it is not a reason
+/// to refuse to start: what is left there is passed over again.
+fn write_without(archive: &BlockArchive, gone: &HashSet<Hash256>) {
+    if let Err(e) = archive.prune(|h| !gone.contains(&h.block_id())) {
+        let size = std::fs::metadata(archive.store().path()).map_or(0, |m| m.len());
+        eprintln!(
+            "warning: the block file could not be written again ({e}). The node runs all the \
+             same; free {} MB on this disk before its next start.",
+            size.div_ceil(1_000_000)
+        );
+    }
+}
+
+/// What the side blocks that [`forget_buried`] takes out must weigh, in bytes
+/// and as a part of the file: below that, they are not worth writing it again.
+/// Anything is, in the tests of this file.
+const WORTH_WRITING: (u64, u64) = if cfg!(test) {
+    (1, u64::MAX)
+} else {
+    (256 * 1024 * 1024, 10)
+};
+
+/// Takes out of the file the branches whose last block is more than the undo
+/// window below the tip: this node can follow none of them any more, whatever
+/// is built on them. A branch with one block nearer than that is kept whole:
+/// it is written so that a restart can still follow it.
+fn forget_buried(c: &mut Chain, archive: &BlockArchive, headers: &[BlockHeader]) {
+    let Some(oldest) = c.height().checked_sub(BODY_WINDOW as u64) else {
+        return;
+    };
+    let side: HashMap<_, _> = headers
+        .iter()
+        .map(|h| (h.block_id(), h))
+        .filter(|(id, h)| c.active_at(h.height) != Some(*id))
+        .collect();
+    let mut kept = HashSet::new();
+    for (id, h) in side.iter().filter(|(_, h)| h.height >= oldest) {
+        let (mut id, mut h) = (*id, *h);
+        while kept.insert(id) {
+            match side.get(&h.prev_block) {
+                Some(parent) => (id, h) = (h.prev_block, *parent),
+                None => break,
+            }
+        }
+    }
+    let gone: HashSet<_> = side.into_keys().filter(|id| !kept.contains(id)).collect();
+    let weight: u64 = gone.iter().filter_map(|id| archive.weight(id)).sum();
+    let whole = std::fs::metadata(archive.store().path()).map_or(0, |m| m.len());
+    if weight < WORTH_WRITING.0.max(whole / WORTH_WRITING.1) {
+        return;
+    }
     eprintln!(
-        "  block file: {reason}.\n               The bodies from height {height} on are removed; the network \n               will supply the rest."
+        "  block file: {} block(s) of branches long left behind are removed, {} MB.",
+        gone.len(),
+        weight / 1_000_000
     );
-    archive
-        .prune(|h| h.height < height)
-        .map(|_| ())
-        .map_err(|e| format!("cannot cut the block file: {e}"))
+    c.forget_side(&gone.iter().copied().collect::<Vec<_>>());
+    write_without(archive, &gone);
 }
 
 /// Name under which an unusable header store is set aside.
@@ -356,7 +557,7 @@ pub fn resume_chain(
 
 /// [`resume_chain`], keeping `last_tip` — the tip that was active when the
 /// node stopped — over any other tip of equal work. See
-/// [`Chain::block_tree_preferring`].
+/// [`Chain::block_tree_from`].
 pub fn resume_chain_preferring(
     network: Network,
     archive: &Arc<BlockArchive>,
@@ -371,7 +572,7 @@ pub fn resume_chain_preferring(
         bare_headers,
         header_store,
         state_store,
-        last_tip,
+        last_tip.map(LastTip::from),
         &|_, _| {},
     )
 }
@@ -386,9 +587,10 @@ pub fn resume_chain_reporting(
     mut bare_headers: Vec<BlockHeader>,
     header_store: &HeaderStore,
     state_store: &StateStore,
-    last_tip: Option<Hash256>,
+    last_tip: Option<LastTip>,
     progress: &dyn Fn(u64, u64),
 ) -> Result<Chain, String> {
+    let bound_from = crate::validate::last_anchor_height(network);
     // --- 1. Adopted directory: the header chain comes from the store, not
     // from the bodies. A node that started from a snapshot does not have the
     // bodies from before it, so their headers cannot be read from the block
@@ -431,6 +633,17 @@ pub fn resume_chain_reporting(
         }
     }
 
+    // A block that is not the one this release anchors at its height is on a
+    // false chain, and so is all that stands on it: a node kept on one by an
+    // earlier release starts again from what it shares with the real one.
+    let anchors = crate::validate::anchors(network);
+    let (false_ones, kept): (Vec<_>, Vec<_>) = bare_headers.into_iter().partition(|h| {
+        anchors
+            .iter()
+            .any(|(height, id)| *height == h.height && *id != h.block_id())
+    });
+    let mut bare_headers = kept;
+
     // --- 2. Resume from the snapshot, if we have one and it is consistent.
     //
     // A snapshot off the most-worked chain **and higher than its tip** is
@@ -444,11 +657,20 @@ pub fn resume_chain_reporting(
     let mut hole_below: Option<u64> = None;
     let resumed = match state_store.load(network) {
         Ok(i) => {
-            let snapshot_height = i.height;
-            match Chain::from_snapshot_preferring(network, i, &bare_headers, last_tip) {
+            let (snapshot_height, snapshot_tip) = (i.height, i.tip);
+            match Chain::from_snapshot_last(network, i, &bare_headers, last_tip) {
                 Ok(r) => Some(r),
+                Err(_) if stands_on(snapshot_tip, &false_ones, &bare_headers) => {
+                    eprintln!(
+                        "warning: the chain this folder followed is not the one of the network: \
+                         this version knows the right block at a height where it holds another.\n               \
+                         The blocks below that height are kept, and the network will supply the \
+                         rest. The wallet is not touched."
+                    );
+                    None
+                }
                 Err(e) => {
-                    let best = Chain::block_tree_preferring(&bare_headers, last_tip)
+                    let best = Chain::block_tree_from(&bare_headers, last_tip, bound_from)
                         .map(|t| t.active.len().saturating_sub(1) as u64)
                         .unwrap_or(0);
                     if matches!(e, crate::chain::ResumeError::SnapshotOffChain)
@@ -483,33 +705,19 @@ pub fn resume_chain_reporting(
         c.set_body_source(archive.clone());
         // Only the window that follows the snapshot is revalidated — this is
         // what rebuilds the undo records, hence the ability to reorg.
-        let total = r.to_replay.len() as u64;
-        progress(0, total);
-        for (done, id) in r.to_replay.iter().enumerate() {
-            if done > 0 {
-                progress(done as u64, total);
-            }
-            let Some(b) = archive.read(id) else {
-                truncate_archive_at(archive, c.height() + 1, "body missing on replay")?;
-                // The headers above the cut go too: kept, they passed for
-                // blocks held, and the network was never asked for them
-                // (KO-2, see `Chain::forget_above_tip`).
-                c.forget_above_tip();
-                break;
-            };
-            let now = b.header.time.saturating_add(MAX_FUTURE_TIME);
-            if let Err(e) = c.connect(&b, now) {
-                refuse_to_cut_if_unable(&e, b.header.height)?;
-                truncate_archive_at(
-                    archive,
-                    b.header.height,
-                    &format!("block {} refused on replay: {e:?}", b.header.height),
-                )?;
-                c.forget_above_tip();
-                break;
-            }
-        }
-        progress(total, total);
+        let active = (0..=c.height())
+            .filter_map(|h| c.active_at(h))
+            .chain(r.to_replay)
+            .collect();
+        replay(
+            &mut c,
+            archive,
+            &mut bare_headers,
+            active,
+            last_tip,
+            progress,
+        )?;
+        forget_buried(&mut c, archive, &bare_headers);
         return Ok(c);
     }
 
@@ -558,7 +766,7 @@ pub fn resume_chain_reporting(
     // There is then not a single reorg left to accept: each block extends the
     // previous one, by construction. The side branches stay in the file and in
     // the index — a later reorg will find their bodies.
-    let tree = Chain::block_tree_preferring(&bare_headers, last_tip)
+    let tree = Chain::block_tree_from(&bare_headers, last_tip, bound_from)
         .map_err(|e| format!("unreadable block index: {e:?}"))?;
     let genesis_id = tree.active[0];
     let genesis_body = archive.read(&genesis_id).ok_or(
@@ -573,42 +781,33 @@ pub fn resume_chain_reporting(
     if hole_below.is_some() {
         return Ok(c);
     }
-    let total = tree.active.len().saturating_sub(1) as u64;
-    progress(0, total);
-    for (done, id) in tree.active.iter().skip(1).enumerate() {
-        if done > 0 {
-            progress(done as u64, total);
-        }
-        let Some(b) = archive.read(id) else {
-            truncate_archive_at(
-                archive,
-                c.height() + 1,
-                &format!("body of block {id} missing from the file"),
-            )?;
-            break;
-        };
-        let now = b.header.time.saturating_add(MAX_FUTURE_TIME);
-        if let Err(e) = c.connect(&b, now) {
-            refuse_to_cut_if_unable(&e, b.header.height)?;
-            truncate_archive_at(
-                archive,
-                b.header.height,
-                &format!(
-                    "block {} refused during reconstruction: {e:?}",
-                    b.header.height
-                ),
-            )?;
-            break;
+    let active = tree.active.clone();
+    let tree = replay(
+        &mut c,
+        archive,
+        &mut bare_headers,
+        active,
+        last_tip,
+        progress,
+    )?
+    .unwrap_or(tree);
+    // The side branches are fed back afterwards, once the active chain is in
+    // place, parents first. Each one is then a mere competing branch with less
+    // work, or less than finality asks: none triggers a reorg, and their
+    // presence in the index is what will allow adopting one later if it takes
+    // the lead.
+    if let Some((last, held)) = last_tip.and_then(|l| Some((l, l.held?))) {
+        if held == last.id {
+            c.bind_finality();
+        } else {
+            c.resume_return(held, 0);
         }
     }
-    progress(total, total);
-    // The side branches are fed back afterwards, once the active chain is in
-    // place. Each one is then a mere competing branch with less work: none
-    // triggers a reorg, and their presence in the index is what will allow
-    // adopting one later if it takes the lead.
-    let active: std::collections::HashSet<_> = tree.active.iter().copied().collect();
+    let active: HashSet<_> = tree.active.iter().copied().collect();
     let mut side_blocks = 0usize;
-    for (id, header) in &tree.by_id {
+    let mut known: Vec<_> = tree.by_id.iter().collect();
+    known.sort_unstable_by_key(|(_, h)| h.height);
+    for (id, header) in known {
         if active.contains(id) || !tree.work.contains_key(id) {
             continue;
         }
@@ -621,6 +820,7 @@ pub fn resume_chain_reporting(
     if side_blocks > 0 {
         println!("  {side_blocks} side branch block(s) reinstated");
     }
+    forget_buried(&mut c, archive, &bare_headers);
     Ok(c)
 }
 
@@ -657,6 +857,48 @@ mod tests {
             c.connect(&b, t + 1).expect("connect");
             archive.append(&b).unwrap();
         }
+    }
+
+    /// Branches this node can follow no more leave the file at a start, with
+    /// a snapshot or without; one that ends nearer is kept to its first block.
+    #[test]
+    fn branches_long_left_behind_leave_the_file() {
+        let d = test_dir("buried");
+        let (archive, _, _) = BlockArchive::open(d.join("blocks.dat"), NETWORK).unwrap();
+        let mut c = Chain::new(NETWORK, genesis_block(NETWORK));
+        archive.append(&genesis_block(NETWORK)).unwrap();
+        mine(&mut c, &archive, BODY_WINDOW + 10);
+        let branch = |payee: u8, n: usize| -> Vec<Hash256> {
+            let mut c = Chain::new(NETWORK, genesis_block(NETWORK));
+            let blocks = (0..n).map(|_| {
+                let t = c.tip().time + TARGET_BLOCK_SECS;
+                let payee = Hash256([payee; 32]);
+                let b = c.mine_block(payee, SchemeId::LamportOts, &[], t, 5_000_000);
+                let b = b.expect("mining");
+                c.connect(&b, t + 1).expect("connect");
+                archive.append(&b).unwrap();
+                b.header.block_id()
+            });
+            blocks.collect()
+        };
+        let (state_store, tip) = (state_store_in(&d), c.tip_id());
+        let header_store = HeaderStore::new(d.join("headers.dat"));
+        for with_snapshot in [false, true] {
+            // The last of the first is at 9, one too far below; of the other, at 10.
+            let (buried, near) = (branch(3, 9), branch(4, 10));
+            if with_snapshot {
+                let snapshot = c.snapshot_at_depth(20).expect("snapshot");
+                state_store.save(&snapshot).expect("snapshot written");
+            }
+            let (archive, headers, _) = BlockArchive::open(d.join("blocks.dat"), NETWORK).unwrap();
+            let archive = Arc::new(archive);
+            let r = resume_chain(NETWORK, &archive, headers, &header_store, &state_store);
+            assert_eq!(r.expect("start").tip_id(), tip);
+            let held = |ids: &[Hash256]| ids.iter().filter(|id| archive.read(id).is_some()).count();
+            assert_eq!((held(&buried), held(&near)), (0, 10), "{with_snapshot}");
+            assert!((0..=c.height()).all(|h| archive.contains(&c.active_at(h).unwrap())));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A hole in the block file must not bring back an old side branch.

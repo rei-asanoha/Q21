@@ -242,7 +242,7 @@ impl Puppet {
         self.key.pubkey().to_vec()
     }
     fn sign(&self, m: &Hash256) -> Vec<u8> {
-        self.key.sign(m)
+        self.key.sign(m).unwrap()
     }
     /// Our secret of state `n`, derived as the engine derives its own.
     fn secret(&self, n: u64) -> [u8; 32] {

@@ -257,6 +257,9 @@ pub const RETURNED_PROTECTION_BLOCKS: u64 = 6;
 #[derive(Clone, Debug)]
 pub struct MempoolEntry {
     pub tx: Transaction,
+    /// Its id with the witness, computed once: a compact block is matched
+    /// against the whole pool. See [`crate::compact::Ids`].
+    pub wtxid: Hash256,
     pub fee: Amount,
     /// Weighted weight, witness discounted.
     pub weight: u64,
@@ -1375,6 +1378,17 @@ impl Mempool {
         out
     }
 
+    /// Every transaction of the pool, in no order, by what `ids` makes of it.
+    pub fn by_ids(
+        &self,
+        ids: crate::compact::Ids,
+    ) -> impl Iterator<Item = (Hash256, &Transaction)> {
+        self.entries.iter().map(move |(txid, e)| match ids {
+            crate::compact::Ids::Txid => (*txid, &e.tx),
+            crate::compact::Ids::Wtxid => (e.wtxid, &e.tx),
+        })
+    }
+
     pub fn txids(&self) -> Vec<Hash256> {
         let mut v: Vec<Hash256> = self.entries.keys().copied().collect();
         v.sort_unstable();
@@ -1622,6 +1636,7 @@ impl Mempool {
         let registered = crate::names::registration(tx).ok().flatten();
         let entry = MempoolEntry {
             tx: tx.clone(),
+            wtxid: tx.wtxid(),
             fee,
             weight,
             size,
@@ -2246,6 +2261,7 @@ impl Mempool {
         }
         self.parents.insert(txid, parents);
         let entry = MempoolEntry {
+            wtxid: tx.wtxid(),
             tx,
             fee: Amount::from_units(fee),
             weight,
@@ -4925,7 +4941,7 @@ mod tests_own_block {
         for (i, coin) in coins.iter().enumerate() {
             let spent = c.utxo.get(coin).unwrap().output;
             let m = tx.sighash(i as u32, NET, &spent);
-            tx.inputs[i].witness.signature = k.sign(&m);
+            tx.inputs[i].witness.signature = k.sign(&m).unwrap();
         }
         tx
     }

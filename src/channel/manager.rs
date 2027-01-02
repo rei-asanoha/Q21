@@ -2731,11 +2731,9 @@ impl ChannelManager {
                 c.synced = false;
             }
             let cid = c.machine.channel_id();
-            out.push(write_frame(
-                cid,
-                KIND_ENGINE,
-                &c.machine.reestablish_for(binding).encode(),
-            ));
+            if let Ok(msg) = c.machine.reestablish_for(binding) {
+                out.push(write_frame(cid, KIND_ENGINE, &msg.encode()));
+            }
         }
         out
     }
@@ -3820,7 +3818,8 @@ impl ChannelManager {
             } if txbuild::claimable(to_remote.output.value.units()) => {
                 let claim = chan
                     .machine
-                    .build_to_remote_claim(&to_remote, sweep_to, CLOSE_FEE);
+                    .build_to_remote_claim(&to_remote, sweep_to, CLOSE_FEE)
+                    .ok()?;
                 let _ = chan.machine.mark_forcing();
                 chan.close = Some(CloseTracker::Finalizing {
                     spends: to_remote.outpoint,
@@ -4764,9 +4763,12 @@ impl ChannelManager {
                 let to_remote = to_remote.filter(|r| txbuild::claimable(r.output.value.units()));
                 match to_remote {
                     Some(to_remote) => {
-                        let claim = chan
+                        let Ok(claim) = chan
                             .machine
-                            .build_to_remote_claim(&to_remote, sweep_to, CLOSE_FEE);
+                            .build_to_remote_claim(&to_remote, sweep_to, CLOSE_FEE)
+                        else {
+                            return;
+                        };
                         chan.close = Some(CloseTracker::Finalizing {
                             spends: to_remote.outpoint,
                             tx: claim.clone(),
@@ -5072,10 +5074,10 @@ impl ChannelManager {
             Watch::RevokedByPeer {
                 to_remote: Some(to_remote),
                 ..
-            } if txbuild::claimable(to_remote.output.value.units()) => Some(
-                chan.machine
-                    .build_to_remote_claim(to_remote, sweep_to, CLOSE_FEE),
-            ),
+            } if txbuild::claimable(to_remote.output.value.units()) => chan
+                .machine
+                .build_to_remote_claim(to_remote, sweep_to, CLOSE_FEE)
+                .ok(),
             _ => None,
         };
         let _ = chan.machine.mark_penalised();
@@ -5302,14 +5304,16 @@ impl ChannelManager {
         for (op, out, index, fee) in claims {
             let sweep_to = (self.hooks.sweep_address)();
             let signer = self.signer(index);
-            let tx = crate::channel::txbuild::to_remote_claim_tx(
+            let Ok(tx) = crate::channel::txbuild::to_remote_claim_tx(
                 op,
                 &out,
                 sweep_to,
                 fee,
                 self.network,
                 signer.as_ref(),
-            );
+            ) else {
+                continue;
+            };
             eprintln!(
                 "channel key {index}: claiming {} paid to it by a close, back to the wallet",
                 out.value

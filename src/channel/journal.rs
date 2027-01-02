@@ -571,7 +571,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// its own: one opened to append writes at the end and nothing else, and on
 /// Windows it may not change the length of its file (as in
 /// [`Journal::open`], which cuts a torn tail the same way).
-fn cut(path: &Path, len: u64) -> io::Result<()> {
+pub(crate) fn cut(path: &Path, len: u64) -> io::Result<()> {
     let f = OpenOptions::new().write(true).open(path)?;
     f.set_len(len)?;
     f.sync_all()

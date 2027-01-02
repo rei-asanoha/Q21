@@ -122,6 +122,10 @@ fn wallet_message(e: &crate::wallet::WalletError) -> &'static str {
         W::AmountOutOfRange => "amount or fee beyond what can exist",
         W::UnsupportedScheme(_) => "signature scheme not available in this binary",
         W::RandomnessUnavailable => "system random generator unavailable",
+        W::FaultySignature => {
+            "this computer miscalculated while signing, twice: nothing was \
+             sent, have it checked (heat, memory, power supply)"
+        }
         W::InvalidBackup => "unreadable backup code",
         W::BackupForOtherNetwork => "backup code from another network",
         W::BackupIsAnAddress => "this is a receiving address, not a backup code",
@@ -2049,6 +2053,12 @@ const MAX_IDENTITY_INPUTS: usize = 8;
 /// The notes of `getsyncstatus`, which the wallet page translates.
 pub const SYNC_NO_PEER: &str = "No peer connected: this node cannot know whether it is up to date.";
 pub const SYNC_UP_TO_DATE: &str = "Up to date with the known peers.";
+/// The same while few others confirm it ([`crate::net::Node::few_sources`]).
+pub const SYNC_FEW_SOURCES: &str = "Up to date, for now with few computers to confirm it.";
+/// A branch with more work was not followed
+/// ([`crate::chain::Chain::heavier_branch`]).
+pub const SYNC_ANOTHER_CHAIN: &str =
+    "Part of the network follows another chain: wait before relying on a recent payment.";
 pub const SYNC_IN_PROGRESS: &str =
     "Synchronization in progress. The balances shown are incomplete.";
 /// No peer, and an entry point said it refused this node because its address
@@ -2066,11 +2076,13 @@ pub const SYNC_TOO_OLD: &str =
 pub const SYNC_TOO_OLD_NOW: &str =
     "This program is too old to follow the network. Update it without waiting.";
 /// All of them, for the checks.
-pub const SYNC_NOTES: [&str; 6] = [
+pub const SYNC_NOTES: [&str; 8] = [
     SYNC_TOO_OLD,
     SYNC_TOO_OLD_NOW,
     SYNC_NO_PEER,
     SYNC_UP_TO_DATE,
+    SYNC_FEW_SOURCES,
+    SYNC_ANOTHER_CHAIN,
     SYNC_IN_PROGRESS,
     SYNC_NO_PEER_GROUP_FULL,
 ];
@@ -3474,11 +3486,20 @@ impl RpcContext {
         identity: &crate::channel::keys::NodeIdentity,
         tx: &mut Transaction,
         spent: &[crate::tx::TxOut],
-    ) {
+    ) -> Result<(), Json> {
         for (i, prev) in spent.iter().enumerate() {
             let message = tx.sighash(i as u32, self.network, prev);
-            tx.inputs[i].witness.signature = identity.sign(&message);
+            tx.inputs[i].witness.signature = identity.sign(&message).map_err(|e| {
+                use crate::sig::SignError as S;
+                use crate::wallet::WalletError as W;
+                let why = match e {
+                    S::NoRandomness => W::RandomnessUnavailable,
+                    S::Faulty => W::FaultySignature,
+                };
+                rpc_error(ERR_WALLET, wallet_message(&why))
+            })?;
         }
+        Ok(())
     }
 
     /// A fresh address of the wallet, saved before it is used.
@@ -3704,7 +3725,7 @@ impl RpcContext {
             lock_time: 0,
         };
         let spent: Vec<crate::tx::TxOut> = coins.iter().map(|(_, o)| *o).collect();
-        self.sign_identity_inputs(&identity, &mut tx, &spent);
+        self.sign_identity_inputs(&identity, &mut tx, &spent)?;
 
         let accepted = self
             .node
@@ -3825,7 +3846,7 @@ impl RpcContext {
             lock_time: 0,
         };
         let spent: Vec<crate::tx::TxOut> = coins.iter().map(|(_, o)| *o).collect();
-        self.sign_identity_inputs(&identity, &mut tx, &spent);
+        self.sign_identity_inputs(&identity, &mut tx, &spent)?;
         let txid = self
             .node
             .with_chain_and_mempool(|c, m| m.accept_local(&tx, &c.utxo, self.network, c.height()))
@@ -7428,6 +7449,8 @@ impl RpcContext {
             .max(too_old.as_ref().map_or(0, |r| r.height))
             .max(height);
         let remaining = target.saturating_sub(height);
+        let few = self.node.few_sources();
+        let another = self.node.with_chain(|c| c.heavier_branch().is_some());
         let refused_group = self
             .node
             .entry_refusal(crate::net::REFUSED_GROUP_FULL)
@@ -7442,6 +7465,8 @@ impl RpcContext {
                 Json::Bool(remaining == 0 && peers > 0 && too_old.is_none()),
             )
             .set("too_old", Json::Bool(too_old.is_some()))
+            .set("few_sources", Json::Bool(few))
+            .set("another_chain", Json::Bool(another))
             // Alone because an entry point turned this node away, and said
             // why: the reason code, else null.
             .set(
@@ -7460,6 +7485,10 @@ impl RpcContext {
                     SYNC_NO_PEER_GROUP_FULL
                 } else if peers == 0 {
                     SYNC_NO_PEER
+                } else if another {
+                    SYNC_ANOTHER_CHAIN
+                } else if remaining == 0 && few {
+                    SYNC_FEW_SOURCES
                 } else if remaining == 0 {
                     SYNC_UP_TO_DATE
                 } else {
@@ -10655,7 +10684,7 @@ mod tests {
             lock_time: 0,
         };
         let m = tx.sighash(0, NETWORK, &prev.1);
-        tx.inputs[0].witness.signature = id.sign(&m);
+        tx.inputs[0].witness.signature = id.sign(&m).unwrap();
         tx
     }
 
@@ -10716,7 +10745,7 @@ mod tests {
                 pubkey: id.pubkey().to_vec(),
                 target: target.clone(),
                 time,
-                signature: id.sign(&m),
+                signature: id.sign(&m).unwrap(),
             }
         };
         let now = crate::net::unix_now();
@@ -10764,7 +10793,7 @@ mod tests {
             pubkey: id.pubkey().to_vec(),
             target: target.clone(),
             time,
-            signature: id.sign(&m),
+            signature: id.sign(&m).unwrap(),
         }
     }
 
@@ -11167,7 +11196,7 @@ mod tests {
                 pubkey: id.pubkey().to_vec(),
                 target: target.clone(),
                 time,
-                signature: id.sign(&m),
+                signature: id.sign(&m).unwrap(),
             }
         };
         // No name yet: ignored.
@@ -11963,6 +11992,46 @@ mod tests {
         let harder = 0x1f00_ffff;
         c.node.show_refused_chain(tip - 3, 2, Some(harder), 2);
         assert_eq!(synced(), Some(Json::Bool(false)));
+    }
+
+    /// A branch with more work that is not followed, for its depth, is said for
+    /// as long as it is so.
+    #[test]
+    fn another_chain_is_said_until_it_is_followed() {
+        let c = context_with_funds();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        c.node.connect(listener.local_addr().unwrap()).unwrap();
+        let said = || {
+            let s = call_ok(&c, "getsyncstatus", "{}");
+            (
+                s.get("another_chain").cloned().unwrap(),
+                s.get("note").cloned().unwrap() == Json::str(SYNC_ANOTHER_CHAIN),
+            )
+        };
+        let (no, yes) = ((Json::Bool(false), false), (Json::Bool(true), true));
+        let ours = c.node.height();
+        let mut other = Chain::new(NETWORK, genesis_block(NETWORK));
+        let mut refused = 0;
+        loop {
+            let t = other.tip().time + TARGET_BLOCK_SECS;
+            let b = other
+                .mine_block(Hash256([7; 32]), SchemeId::MlDsa87, &[], t, 5_000_000)
+                .expect("mining");
+            other.connect(&b, t + 1).expect("connect");
+            match c.node.with_chain(|c| c.submit(&b, t + 1)) {
+                Ok(crate::chain::Accept::SideBranch) => assert_eq!(said(), no),
+                Err(crate::chain::ChainError::InsufficientWorkForDepth { .. }) => {
+                    refused += 1;
+                    assert_eq!(said(), yes, "{} against {ours}", b.header.height);
+                }
+                r => {
+                    assert!(matches!(r, Ok(crate::chain::Accept::Reorganized { .. })));
+                    break;
+                }
+            }
+        }
+        assert!(refused > 5, "{refused}");
+        assert_eq!(said(), no);
     }
 
     /// Nor is it promised with a private channel open, which this program no

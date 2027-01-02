@@ -420,7 +420,7 @@ fn honest_spend(p: &Policy, k: &Keys, rng: &mut Rng) -> Spend {
     let mut sigs = Vec::new();
     for (leaf, i) in &uses {
         let m = policy::sighash(&tx, 0, NET, &spent, p, *leaf, &choices);
-        sigs.push((*leaf, *i, k.keys[*i].sign(&m)));
+        sigs.push((*leaf, *i, k.keys[*i].sign(&m).unwrap()));
     }
     let mut it = sigs
         .iter()

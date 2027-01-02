@@ -631,7 +631,7 @@ fn a_reorganization_passes_through_the_seals() {
         outputs: vec![policy().output(Amount::from_units(VALUE))],
         lock_time: 0,
     };
-    let signature = key.sign(&funding.sighash(0, NET, &coin));
+    let signature = key.sign(&funding.sighash(0, NET, &coin)).unwrap();
     funding.inputs[0].witness = Witness {
         pubkey: key.pubkey().to_vec(),
         signature,

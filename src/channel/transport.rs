@@ -103,6 +103,7 @@ use crate::address::Network;
 use crate::channel::keys::{node_id, NodeIdentity, CHANNEL_SCHEME, LEGACY_NODE_ID_LEN};
 use crate::channel::kmac::{kmac256, CShake256};
 use crate::hash::Hash256;
+use crate::sig::SignError;
 use ml_kem::kem::{Decapsulate, KeyExport};
 use ml_kem::{MlKem1024, B32};
 
@@ -196,8 +197,10 @@ pub enum TransportError {
     BadSignature,
     /// The peer presented our own identity: a reflected handshake.
     Reflected,
-    /// No randomness for an ephemeral key.
+    /// No randomness for an ephemeral key or a signature.
     NoRandomness,
+    /// Our own signature did not verify, twice: it was not sent.
+    FaultySignature,
     /// A plaintext over [`MAX_RECORD`].
     TooLarge,
     /// A record below the next sequence number: a replay.
@@ -208,6 +211,15 @@ pub enum TransportError {
     BadTag,
     /// The sequence number reached its end; a new session is needed.
     Exhausted,
+}
+
+impl From<SignError> for TransportError {
+    fn from(e: SignError) -> Self {
+        match e {
+            SignError::NoRandomness => TransportError::NoRandomness,
+            SignError::Faulty => TransportError::FaultySignature,
+        }
+    }
 }
 
 /// What both ends know of their connection before the handshake, and bind
@@ -435,7 +447,7 @@ impl Initiator {
         let mut ss_r = decapsulate(&self.eph.dk, ct_r);
         t.field(F_SIG_R, sig_r);
         t.field(F_CT_I, &ct_i);
-        let sig_i = me.sign(&signed_message(ROLE_INITIATOR, &t.value()));
+        let sig_i = me.sign(&signed_message(ROLE_INITIATOR, &t.value()))?;
         t.field(F_SIG_I, &sig_i);
         let mut secrets = session_secrets(&ss_r, &ss_i, &t.value());
         crate::kdf::wipe(&mut ss_r);
@@ -506,7 +518,7 @@ impl Responder {
         t.field(F_CT_R, &ct_r);
         t.field(F_PK_R, me.pubkey());
         t.field(F_LEGACY_R, &me.legacy_id());
-        let sig_r = me.sign(&signed_message(ROLE_RESPONDER, &t.value()));
+        let sig_r = me.sign(&signed_message(ROLE_RESPONDER, &t.value()))?;
         t.field(F_SIG_R, &sig_r);
         let mut resp = Vec::with_capacity(RESP_LEN);
         resp.extend_from_slice(&[VERSION, T_RESP]);

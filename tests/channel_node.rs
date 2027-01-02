@@ -1535,6 +1535,227 @@ fn an_unconfirmed_penalty_pays_the_top_fee_at_once_and_is_announced_again() {
     );
 }
 
+/// Whoever put an old balance on the chain cannot hold the place of the
+/// penalty in the pools with a cheap spend of his own, although the penalty of
+/// a classic channel replaces nothing: until his delay is over he has no valid
+/// spend of that output to send. One branch asks for the key of the person
+/// cheated; the other, for a commitment as deep as the delay.
+///
+/// The funding output is another matter: any of its two sides holds valid
+/// spends of it, its commitments, and one of them in the pools keeps the
+/// close agreed on out. Nothing is lost by it: the same balances are paid, or
+/// the penalty is, and both may spend that commitment before it is mined.
+#[test]
+#[cfg(feature = "audit")]
+fn a_cheater_cannot_hold_the_place_of_a_classic_penalty() {
+    if sealed() {
+        // No key signs that penalty: see `mempool::FORFEIT_REPLACE_STEP`.
+        return;
+    }
+    use q21_core::channel::keys::{ChannelKey, Signer};
+    use q21_core::channel::manager::ACCEPTOR_COUNTER_BASE;
+    use q21_core::channel::txbuild::{
+        commitment_fee, local_sweep_tx, penalty_tx, tier_rate, to_remote_claim_tx, FeeTier,
+    };
+    use q21_core::channel::ChannelParams;
+    use q21_core::consensus::TARGET_BLOCK_WEIGHT;
+    use q21_core::mempool::{Mempool, MempoolError};
+    use q21_core::policy::{self, Nodes, Policy, PolicyError, Satisfaction};
+    use q21_core::validate::ValidationError;
+
+    let (cheater_seed, victim_seed) = ([0xc1u8; 32], [0xc2u8; 32]);
+    let (mut p, _wallet, chain, dir, cid, capacity) =
+        open_channel(cheater_seed, victim_seed, "classic-pin");
+    for _ in 0..2 {
+        let m = p.funder.pay(cid, 700_000).unwrap();
+        p.queue.push_back((1, m));
+        p.pump();
+    }
+    let info = p.funder.info(cid).unwrap();
+    let latest = p.funder.signed_commitment(cid, info.state_number).unwrap();
+    let revoked = p
+        .funder
+        .signed_commitment(cid, info.state_number - 1)
+        .unwrap();
+
+    // The keys of both, found as their wallets make them.
+    let funding = Policy::decode(&revoked.inputs[0].witness.pubkey).unwrap();
+    let hashes: Vec<Hash256> = funding.key_leaves().iter().map(|k| k.2).collect();
+    let key = |seed: &[u8; 32], hash: Hash256| {
+        [0, ACCEPTOR_COUNTER_BASE]
+            .into_iter()
+            .flat_map(|first| first..first + 4)
+            .map(|i| ChannelKey::derive(seed, i))
+            .find(|k| k.pubkey_hash() == hash)
+            .expect("a key of this channel")
+    };
+    let cheater = key(&cheater_seed, hashes[0]);
+    let victim = key(&victim_seed, hashes[1]);
+
+    let params = ChannelParams {
+        funding: [hashes[0], hashes[1]],
+        capacity: Amount::from_units(capacity),
+        delay: DELAY,
+        seal: None,
+    };
+    let sign = |tx: &mut Transaction| {
+        let sigs = [(&cheater, 0), (&victim, 1)]
+            .map(|(k, leaf)| k.sign(&params.funding_sighash(tx, NET, leaf)).unwrap());
+        let keys = [cheater.pubkey(), victim.pubkey()];
+        params.complete_funding_spend(tx, [&sigs[0], &sigs[1]], keys);
+    };
+    // He holds each of his balances at three fees. At the lowest, a unit
+    // short of what the pools ask; the one above, the funder paying for it.
+    let fee = |tier| commitment_fee(&params, tier_rate(RATE, tier));
+    let raise = |low: &Transaction| {
+        let mut tx = low.clone();
+        let own = &mut tx.outputs[to_local_of(low).index as usize].value;
+        *own = Amount::from_units(own.units() + fee(FeeTier::Low) - fee(FeeTier::Medium));
+        sign(&mut tx);
+        tx
+    };
+    let (latest, revoked) = (raise(&latest), raise(&revoked));
+    let out = to_local_of(&revoked);
+    let held = revoked.outputs[out.index as usize];
+
+    // The penalty of the victim's own node, and what it shows: the condition
+    // and the secret, which the cheater always knew.
+    let (node, sent) = relaying_manager(victim_seed, &dir.join("acceptor"), Hash256([0x7b; 32]));
+    node.on_connected_block(std::slice::from_ref(&revoked), 1_000, &|_: &OutPoint| None);
+    let penalty = sent.lock().unwrap()[0].clone();
+    assert_eq!(penalty.inputs[0].prev_out, out);
+    let shown = &penalty.inputs[0].witness;
+    let condition = Policy::decode_with(&shown.pubkey, Nodes::Original).unwrap();
+    let Ok(Satisfaction::Any { branch, .. }) = Satisfaction::decode(&condition, &shown.signature)
+    else {
+        panic!("a penalty by the first branch");
+    };
+    let Satisfaction::All(parts) = *branch else {
+        panic!("a key and a secret");
+    };
+    let Satisfaction::Preimage(secret) = parts[1] else {
+        panic!("the secret");
+    };
+
+    // All the cheater can sign: by the first branch with his own key, or with
+    // the name of the victim's under his signature; by the second, his own.
+    let his = Hash256([0xba; 32]);
+    let own_key = penalty_tx(out, &held, &condition, secret, his, 100, NET, &cheater).unwrap();
+    let mut borrowed = own_key.clone();
+    let sighash = policy::sighash(&borrowed, 0, NET, &held, &condition, 0, &[0]);
+    borrowed.inputs[0].witness = policy::witness(
+        &condition,
+        &Satisfaction::Any {
+            index: 0,
+            branch: Box::new(Satisfaction::All(vec![
+                Satisfaction::Key {
+                    pubkey: victim.pubkey().to_vec(),
+                    signature: cheater.sign(&sighash).unwrap(),
+                },
+                Satisfaction::Preimage(secret),
+            ])),
+        },
+    );
+    let delayed = local_sweep_tx(out, &held, &condition, his, 100, NET, &cheater).unwrap();
+    let pins = |pool: &mut Mempool, when: &str| {
+        let c = chain.lock().unwrap();
+        for (pin, name) in [(&own_key, "own key"), (&borrowed, "borrowed key")] {
+            let r = pool.accept(pin, &c.chain.utxo, NET, c.height());
+            assert!(
+                matches!(r, Err(MempoolError::Validation(_))),
+                "{when}, {name}: {r:?}"
+            );
+        }
+        let r = pool.accept(&delayed, &c.chain.utxo, NET, c.height());
+        assert!(
+            matches!(
+                r,
+                Err(MempoolError::Validation(ValidationError::Policy(
+                    PolicyError::TooEarly { .. }
+                )))
+            ),
+            "{when}, by the delay: {r:?}"
+        );
+    };
+    let enters = |pool: &mut Mempool, tx: &Transaction| {
+        let c = chain.lock().unwrap();
+        pool.accept(tx, &c.chain.utxo, NET, c.height())
+    };
+    let template = |pool: &Mempool| pool.select_for_block(TARGET_BLOCK_WEIGHT);
+
+    // 1. The old balance waits in the pools, where it keeps the agreed close
+    // out. No pin enters; the penalty does, and the next block takes both.
+    let mut close = params
+        .cooperative_close(
+            revoked.inputs[0].prev_out,
+            [info.local_balance, info.remote_balance],
+            CLOSE_FEE,
+            [FUNDER_PAYOUT, ACCEPTOR_PAYOUT],
+            0,
+        )
+        .tx;
+    sign(&mut close);
+    enters(&mut Mempool::new(), &close).expect("the close is valid by itself");
+    let mut pool = Mempool::new();
+    enters(&mut pool, &revoked).unwrap();
+    assert!(matches!(
+        enters(&mut pool, &close),
+        Err(MempoolError::SpendConflict(_))
+    ));
+    pins(&mut pool, "unconfirmed");
+    enters(&mut pool, &penalty).expect("the penalty of a commitment not mined yet");
+    let ids: Vec<Hash256> = template(&pool).iter().map(|t| t.txid()).collect();
+    assert_eq!(ids, [revoked.txid(), penalty.txid()]);
+
+    // 2. His last balance in place of the old one: the close stays out, and
+    // the other side is paid the same, at once, by a spend that hurries it.
+    let mut pool = Mempool::new();
+    enters(&mut pool, &latest).unwrap();
+    assert!(enters(&mut pool, &close).is_err());
+    let share = latest
+        .outputs
+        .iter()
+        .position(|o| o.scheme != SchemeId::Policy)
+        .unwrap();
+    assert_eq!(latest.outputs[share].value.units(), info.remote_balance);
+    let claim = to_remote_claim_tx(
+        OutPoint {
+            txid: latest.txid(),
+            index: share as u32,
+        },
+        &latest.outputs[share],
+        ACCEPTOR_PAYOUT,
+        CLOSE_FEE,
+        NET,
+        &victim,
+    )
+    .unwrap();
+    enters(&mut pool, &claim).unwrap();
+    assert_eq!(template(&pool).len(), 2);
+
+    // 3. Confirmed: at every block before his delay, still no pin, and the
+    // penalty enters a pool that he was the first to reach.
+    chain.lock().unwrap().mine(std::slice::from_ref(&revoked));
+    for depth in 1..DELAY {
+        let mut pool = Mempool::new();
+        pins(&mut pool, &format!("{depth} deep"));
+        enters(&mut pool, &penalty).expect("nothing holds its place");
+        // And then nothing of his takes it.
+        let c = chain.lock().unwrap();
+        for late in [&own_key, &borrowed, &delayed] {
+            let r = pool.accept(late, &c.chain.utxo, NET, c.height());
+            assert!(matches!(r, Err(MempoolError::SpendConflict(_))), "{r:?}");
+        }
+        drop(c);
+        chain.lock().unwrap().mine(&[]);
+    }
+    // The delay over, his spend is valid: only then is there a race.
+    let mut pool = Mempool::new();
+    enters(&mut pool, &delayed).expect("his own again");
+    assert!(enters(&mut pool, &penalty).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A channel makes its other side known, but for one where they put an old
 /// balance on the chain and were punished for it: from then on, and once it
 /// is in the archives, they compare the words like anybody else.
@@ -2278,12 +2499,13 @@ fn funding_is_broadcast_only_after_funding_signed_and_only_once() {
         sent.lock().unwrap().is_empty(),
         "funding broadcast before FundingSigned"
     );
-    // The same Accept again: the same Funding, nothing built or sent.
+    // The same Accept again: the same Funding, signed anew, nothing built or
+    // sent. The acceptor takes it in place of the first.
     let again = one(funder.deliver(A_PEER, &accept));
-    assert_eq!(again, funding);
+    assert_ne!(again, funding);
     assert_eq!(*built.lock().unwrap(), 1, "a replayed Accept funded again");
     assert!(sent.lock().unwrap().is_empty());
-    let signed = one(acceptor.deliver(F_PEER, &funding));
+    let signed = one(acceptor.deliver(F_PEER, &again));
     let r = funder.deliver(A_PEER, &signed);
     assert_eq!(r.penalize, 0);
     let first = {
@@ -3335,7 +3557,7 @@ fn a_relay_cannot_close_a_channel_it_sits_in() {
             q21_core::channel::messages::CONTROL_CLOSE,
             &CLOSE_FEE.to_le_bytes(),
         );
-        for signature in [vec![0u8; CHANNEL_SCHEME.sig_len()], own.sign(&m)] {
+        for signature in [vec![0u8; CHANNEL_SCHEME.sig_len()], own.sign(&m).unwrap()] {
             let forged = engine_frame(
                 cid,
                 &Message::Close {

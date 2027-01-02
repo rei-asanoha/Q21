@@ -48,7 +48,11 @@
 //! losing them costs a slower startup and transactions to resend, never
 //! funds.
 
+use std::cell::Cell;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -101,6 +105,101 @@ pub fn begin_send() -> Option<SendInProgress> {
 pub fn drain_sends() {
     request_shutdown();
     drop(SENDS.write().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// Tries a lock once: does it come free?
+pub type Probe = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// The [`Probe`] of `lock`.
+pub fn probe<T: Send + 'static>(lock: &std::sync::Arc<std::sync::Mutex<T>>) -> Probe {
+    let lock = lock.clone();
+    Box::new(move || lock.try_lock().is_ok())
+}
+
+/// What no request may leave half changed: see [`not_left_half_changed`].
+static WATCHED: Mutex<Vec<Probe>> = Mutex::new(Vec::new());
+
+/// From now on, a request that dies with one of `locks` held stops the
+/// process, as any other thread that dies does: see
+/// [`stop_when_a_thread_dies`].
+pub fn not_left_half_changed(locks: Vec<Probe>) {
+    let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    watched.extend(locks);
+}
+
+thread_local! {
+    /// Does this thread serve one request, and nothing else?
+    static SERVES_A_REQUEST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Serves a request: if `f` panics, the request is lost, `None`, and the
+/// thread goes on. See [`stop_when_a_thread_dies`].
+pub fn serving_a_request<R>(f: impl FnOnce() -> R) -> Option<R> {
+    SERVES_A_REQUEST.set(true);
+    let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    SERVES_A_REQUEST.set(false);
+    served.ok()
+}
+
+/// How long the locks are tried before the thread that dies is taken for the
+/// one that holds them.
+const LOCK_TRIED_FOR: Duration = Duration::from_secs(10);
+
+/// From now on, a thread that dies stops the process, with one line that says
+/// so. A page or a command served by it does not, if it held none of the locks
+/// given to [`not_left_half_changed`]. To be called once, before any thread.
+///
+/// # Why stop
+///
+/// Every thread is needed, and one that dies while it changes the chain, the
+/// pool or the wallet leaves them half changed. To go on would follow that
+/// state, or write it. What is on disk is whole: the service, or the user,
+/// starts the program again from there.
+///
+/// # How
+///
+/// The hook runs on the dying thread before it lets go of anything. If it
+/// holds a lock nobody gets it, not even itself: no other thread sees what it
+/// left. A lock that somebody else holds comes free within [`LOCK_TRIED_FOR`].
+///
+/// A lock that is not watched, left by a request that died with it, stops the
+/// process where the next one to need it does `lock().unwrap()`. Elsewhere the
+/// lock is taken as it is, and the program goes on: only what bears a change
+/// cut short is to be guarded so, and the rest is to be watched.
+pub fn stop_when_a_thread_dies() {
+    let said = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        said(info);
+        let text = info.payload();
+        let poisoned = text
+            .downcast_ref::<String>()
+            .is_some_and(|t| t.contains("PoisonError"));
+        let end = Instant::now() + LOCK_TRIED_FOR;
+        let comes_free = |lock: &Probe| loop {
+            if lock() {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        // The output may be gone: a print that fails must not panic here.
+        let mut out = std::io::stderr();
+        if SERVES_A_REQUEST.get() && !poisoned {
+            let watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+            if watched.iter().all(comes_free) {
+                let _ = writeln!(out, "warning: a request failed (above). The node goes on.");
+                return;
+            }
+        }
+        let _ = writeln!(
+            out,
+            "error: a part of this program failed (above), and it stops rather than go on \
+             half changed. What is on disk is whole: start it again."
+        );
+        std::process::exit(101);
+    }));
 }
 
 /// Installs the handler. To be called once, at startup.

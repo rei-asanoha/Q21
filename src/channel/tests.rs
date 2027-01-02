@@ -404,7 +404,8 @@ pub(super) fn channel_transaction_weights() {
         20_000,
         NET,
         &fk,
-    );
+    )
+    .unwrap();
     let penalty_weight = w(&penalty);
     let sweep = txbuild::local_sweep_tx(
         to_local_op,
@@ -414,7 +415,8 @@ pub(super) fn channel_transaction_weights() {
         20_000,
         NET,
         &ak,
-    );
+    )
+    .unwrap();
     let sweep_weight = w(&sweep);
     let to_remote_out = txbuild::key_output(fk.pubkey_hash(), 2_000_000);
     let claim = txbuild::to_remote_claim_tx(
@@ -424,7 +426,8 @@ pub(super) fn channel_transaction_weights() {
         20_000,
         NET,
         &fk,
-    );
+    )
+    .unwrap();
     let claim_weight = w(&claim);
 
     println!(
@@ -811,7 +814,8 @@ pub(super) fn a_cooperative_close_is_signed_by_both() {
     let close_tx = f.on_close_signed(&signed_by_a).unwrap();
     // Closing until the close confirms; it can be rebuilt meanwhile.
     assert_eq!(f.phase(), Phase::Closing);
-    assert_eq!(f.signed_cooperative_close(), Some(close_tx.clone()));
+    let rebuilt = f.signed_cooperative_close().unwrap();
+    assert_eq!(rebuilt.txid(), close_tx.txid());
     assert!(f.is_cooperative_close(&close_tx));
     assert_eq!(close_tx.inputs.len(), 1);
     assert_eq!(close_tx.outputs.len(), 2);
@@ -1055,17 +1059,19 @@ pub(super) fn honest_party_never_loses_against_a_random_broadcast() {
                     o.scheme == crate::sig::SchemeId::MlDsa87
                         && o.pubkey_hash == a.params().funding[ACCEPTOR]
                 }) {
-                    let claim = a.build_to_remote_claim(
-                        &super::watcher::OutputRef {
-                            outpoint: crate::tx::OutPoint {
-                                txid: broadcast.txid(),
-                                index: idx as u32,
+                    let claim = a
+                        .build_to_remote_claim(
+                            &super::watcher::OutputRef {
+                                outpoint: crate::tx::OutPoint {
+                                    txid: broadcast.txid(),
+                                    index: idx as u32,
+                                },
+                                output: *out,
                             },
-                            output: *out,
-                        },
-                        a.params().funding[ACCEPTOR],
-                        20_000,
-                    );
+                            a.params().funding[ACCEPTOR],
+                            20_000,
+                        )
+                        .unwrap();
                     assert!(crate::validate::check_transaction(
                         &claim,
                         &utxo,
@@ -1080,8 +1086,9 @@ pub(super) fn honest_party_never_loses_against_a_random_broadcast() {
             Watch::PeerLatest { state, to_remote } => {
                 assert_eq!(*state, k);
                 if let Some(to_remote) = to_remote {
-                    let claim =
-                        a.build_to_remote_claim(to_remote, a.params().funding[ACCEPTOR], 20_000);
+                    let claim = a
+                        .build_to_remote_claim(to_remote, a.params().funding[ACCEPTOR], 20_000)
+                        .unwrap();
                     assert!(crate::validate::check_transaction(
                         &claim,
                         &utxo,
@@ -1334,7 +1341,7 @@ pub(super) fn wallet_derives_a_reproducible_channel_key() {
     assert_ne!(k0.pubkey(), k1.pubkey(), "each channel index is a new key");
     // It signs verifiably through the ordinary verification path.
     let m = Hash256([9u8; 32]);
-    let sig = k0.sign(&m);
+    let sig = k0.sign(&m).unwrap();
     assert_eq!(
         crate::sig::verify(SchemeId::MlDsa87, k0.pubkey(), &m, &sig),
         Ok(())
@@ -1446,7 +1453,8 @@ pub(super) fn a_small_to_local_still_yields_a_valid_penalty() {
         20_000,
         NET,
         f.signer(),
-    );
+    )
+    .unwrap();
     assert!(
         penalty.outputs[0].value.units() >= MIN_OUTPUT_VALUE,
         "the penalty output must clear the dust floor, got {}",
@@ -1950,7 +1958,7 @@ pub(super) fn a_lost_close_is_resent_on_reestablish() {
 
 /// An update, an Ack or a Revoke naming state 0 is refused. An Ack or a
 /// Revoke computed the state below it, `0 - 1`: with overflow checks on and
-/// `panic = "abort"`, a single message from the peer stopped the node.
+/// a release that stops at a panic, a single message from the peer stopped the node.
 #[test]
 pub(super) fn an_update_message_for_state_zero_is_refused_not_a_crash() {
     let dir = tmpdir();
@@ -2193,7 +2201,7 @@ pub(super) fn a_machine_revocation_root_is_wiped_on_drop() {
 }
 
 /// The closer journals the peer's close signature before it broadcasts: a
-/// close lost from the mempool by a crash is rebuilt, identical, from the
+/// close lost from the mempool by a crash is rebuilt, the same, from the
 /// reopened journal.
 #[test]
 pub(super) fn a_signed_close_survives_a_restart() {
@@ -2204,11 +2212,11 @@ pub(super) fn a_signed_close_survives_a_restart() {
     let signed = a.on_close(&close).unwrap();
     let tx = f.on_close_signed(&signed).unwrap();
     // Again: idempotent.
-    assert_eq!(f.on_close_signed(&signed).unwrap(), tx);
+    assert_eq!(f.on_close_signed(&signed).unwrap().txid(), tx.txid());
     drop(f);
     let f = Machine::reopen(dir.join("f.jrnl"), NET, fkey(), RATE).unwrap();
     assert_eq!(f.phase(), Phase::Closing);
-    assert_eq!(f.signed_cooperative_close(), Some(tx));
+    assert_eq!(f.signed_cooperative_close().unwrap().txid(), tx.txid());
 }
 
 // --- Crossed proposals: both sides pay at the same moment ---------------------
@@ -2622,10 +2630,11 @@ pub(super) fn a_second_funding_is_refused() {
         index: 0,
     };
     let funding = f.funding_created(outpoint).unwrap();
-    let signed = a.on_funding(&funding).unwrap();
+    a.on_funding(&funding).unwrap();
+    let again = a.on_funding(&funding).unwrap();
     assert_eq!(
-        a.on_funding(&funding).unwrap(),
-        signed,
+        f.on_funding_signed(&again),
+        Ok(()),
         "the same Funding again"
     );
     let mut other = funding.clone();
@@ -2668,13 +2677,15 @@ pub(super) fn a_close_is_taken_only_signed_and_only_once() {
         Message::Close {
             fee,
             seq,
-            signature: other.sign(&super::messages::control_message(
-                f.channel_id(),
-                ACCEPTOR as u8,
-                seq,
-                super::messages::CONTROL_CLOSE,
-                &fee.to_le_bytes(),
-            )),
+            signature: other
+                .sign(&super::messages::control_message(
+                    f.channel_id(),
+                    ACCEPTOR as u8,
+                    seq,
+                    super::messages::CONTROL_CLOSE,
+                    &fee.to_le_bytes(),
+                ))
+                .unwrap(),
         },
         Message::Close {
             fee: fee + 1,
@@ -2726,12 +2737,12 @@ pub(super) fn a_ready_is_taken_only_signed_and_only_once() {
     );
     let forged = Message::Ready {
         seq: 99,
-        signature: ChannelKey::from_seed(&[0x5b; 32]).sign(&m),
+        signature: ChannelKey::from_seed(&[0x5b; 32]).sign(&m).unwrap(),
     };
     assert_eq!(f.on_ready(&forged), Err(ChannelError::BadSignature));
     let genuine = Message::Ready {
         seq: 99,
-        signature: akey().sign(&m),
+        signature: akey().sign(&m).unwrap(),
     };
     assert_eq!(f.on_ready(&genuine), Ok(()));
     assert_eq!(f.on_ready(&genuine), Err(ChannelError::Stale));
@@ -2744,7 +2755,7 @@ pub(super) fn a_tampered_reestablish_is_refused() {
     let dir = tmpdir();
     let (mut f, mut a) = open_pair(&dir);
     pay(&mut f, &mut a, [CAP - 1_000_000, 1_000_000]);
-    let honest = a.reestablish_for([0x42; 32]);
+    let honest = a.reestablish_for([0x42; 32]).unwrap();
     let Message::Reestablish {
         channel_id,
         local_commit_number,
@@ -3113,4 +3124,23 @@ pub(super) fn a_revocation_never_replaces_a_point_already_known() {
     let mut a = Machine::reopen(dir.join("a.jrnl"), NET, akey(), RATE).unwrap();
     assert!(a.on_revoke(&rev3).is_err());
     assert_eq!(a.irrevocable_balance(), 2_000_000);
+}
+
+/// A computer that miscalculates while it signs loses a payment, never the
+/// channel: nothing was recorded, and the same message is taken later.
+#[test]
+fn a_signature_that_came_out_wrong_leaves_the_channel_as_it_was() {
+    let dir = tmpdir();
+    let (mut f, mut a) = open_pair(&dir);
+    let fault = || crate::sig::FAULTS.with(|n| n.set(2));
+    let bal = [CAP - 100_000, 100_000];
+    fault();
+    assert_eq!(f.propose(bal).unwrap_err(), ChannelError::FaultySignature);
+    let update = f.propose(bal).unwrap();
+    fault();
+    let refused = a.on_update(&update).unwrap_err();
+    assert_eq!(refused, ChannelError::FaultySignature);
+    let ack = a.on_update(&update).unwrap();
+    a.on_revoke(&f.on_ack(&ack).unwrap()).unwrap();
+    pay(&mut a, &mut f, [CAP - 90_000, 90_000]);
 }

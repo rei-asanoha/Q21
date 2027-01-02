@@ -662,6 +662,13 @@ impl HeldPayments {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// What tells whether the lock of the list comes free: see
+    /// [`crate::shutdown::not_left_half_changed`].
+    pub fn lock_probe(self: &std::sync::Arc<Self>) -> crate::shutdown::Probe {
+        let held = self.clone();
+        Box::new(move || held.inner.try_lock().is_ok())
+    }
+
     /// What went wrong with the file when it was read, in a sentence the
     /// page shows; `None` when all is well.
     pub fn store_problem(&self) -> Option<String> {

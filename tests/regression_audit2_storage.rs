@@ -451,21 +451,13 @@ fn a_tail_of_zeros_is_not_taken_for_a_block() {
     }
     // The prefix says 300, there are 1000 bytes: this is not a truncation. The
     // scan sees a record of 300 zeros then a zero prefix; the first 162 zeros
-    // form a decodable "block", but one attached to nothing: the prefix must
-    // not be rewritten to 162.
-    let before = std::fs::read(&path).unwrap();
+    // form a decodable "block", but one attached to nothing: the prefix is not
+    // rewritten to 162, and the whole is cut.
     let (_a, headers, problem) = BlockArchive::open(&path, NETWORK).unwrap();
     eprintln!("zeros: headers {}, problem {:?}", headers.len(), problem);
-    assert!(problem.is_some(), "the incident stays reported");
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        before,
-        "nothing was rewritten"
-    );
+    assert!(problem.is_none());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), sound);
     // And a real truncated tail of zeros (a prefix that overflows) is cut.
-    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    f.set_len(sound).unwrap();
-    drop(f);
     {
         let mut f = std::fs::OpenOptions::new()
             .append(true)

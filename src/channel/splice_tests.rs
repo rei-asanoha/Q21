@@ -71,7 +71,7 @@ pub(super) fn splice_tx(m: &Machine, c: &Coin, add: u64) -> Transaction {
     let msg = tx.sighash(0, NET, &c.output);
     tx.inputs[0].witness = Witness {
         pubkey: c.key.pubkey().to_vec(),
-        signature: c.key.sign(&msg),
+        signature: c.key.sign(&msg).unwrap(),
     };
     tx
 }

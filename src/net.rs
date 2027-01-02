@@ -153,6 +153,16 @@ fn remember_late(late: &mut VecDeque<(Hash256, Instant)>, h: Hash256, chain: &Ch
     late.push_back((h, now));
 }
 
+/// Bodies asked from a second peer after a first one answered with a body that
+/// is not the one of its header, remembered at once. See
+/// [`Node::ask_another_for`].
+const MAX_ASKED_AGAIN: usize = 32;
+
+/// How long a node says it is up to date as usual although few others confirm
+/// it: time enough for the calls of a start, and for a lost connection to be
+/// replaced. See [`Node::few_sources`].
+pub const FEW_SOURCES_AFTER: Duration = Duration::from_secs(600);
+
 /// Block bodies a peer can leave us to request, while waiting for an
 /// in-flight slot to free up.
 ///
@@ -980,6 +990,7 @@ fn refusal_is_contextual(e: &crate::chain::ChainError) -> bool {
             | ChainError::UndoWindowTooShort { .. }
             | ChainError::ForkPointNotFound { .. }
             | ChainError::SideBranchTooEasy { .. }
+            | ChainError::BuiltOnRefused
             | ChainError::Validation(ValidationError::TimestampInFuture { .. })
             | ChainError::Validation(ValidationError::TimestampNotAfterParent { .. })
             | ChainError::Validation(ValidationError::IncompleteHistory)
@@ -1379,8 +1390,14 @@ pub const REACH_MAX_AGE: u64 = 14 * 24 * 3600;
 /// How often a wallet announces where it can be reached again.
 pub const REACH_REANNOUNCE: Duration = Duration::from_secs(6 * 3600);
 
+/// Makes the reading of every frame fail, for the tests of what a node does
+/// of it. An audit hook, never set by the program.
+#[cfg(feature = "audit")]
+#[doc(hidden)]
+pub static READING_FAILS: AtomicBool = AtomicBool::new(false);
+
 /// Signs a 32-byte message with the wallet's identity key.
-pub type SignFn = dyn Fn(&Hash256) -> Vec<u8> + Send + Sync;
+pub type SignFn = dyn Fn(&Hash256) -> Result<Vec<u8>, crate::sig::SignError> + Send + Sync;
 
 /// Signs this node's own reach announcement with the wallet's identity key.
 #[derive(Clone)]
@@ -2798,6 +2815,16 @@ impl Peer {
         }
     }
 
+    /// The compact form of a body we asked this peer for arrived: an answer,
+    /// not the body yet. The body counts as delivered once it is whole, as
+    /// with transactions (see [`Peer::body_overdue_rounds`]).
+    fn note_compact_answer(&mut self, bid: &Hash256) {
+        if self.requested_bodies.contains_key(bid) || self.late_bodies.iter().any(|(h, _)| h == bid)
+        {
+            self.last_delivered = Instant::now();
+        }
+    }
+
     /// How many more transactions can be requested from this peer now: its
     /// budget, less what is already asked and not received. Forgets the
     /// requests older than [`TX_REQUEST_MEMORY`].
@@ -3024,6 +3051,9 @@ impl Peer {
 /// while; the sender nonce still rotates every [`COMPACT_CACHE_TTL`].
 struct CompactCache {
     id: Hash256,
+    /// What its short identifiers are made from: one build for the peers of
+    /// each kind.
+    ids: crate::compact::Ids,
     built: Instant,
     block: std::sync::Arc<CompactBlock>,
     /// Encoded size of the compact block, charged to the peer's budget.
@@ -3042,8 +3072,8 @@ const COMPACT_CACHE_TTL: Duration = Duration::from_secs(1);
 /// it keeps one per servable block — a few more than [`COMPACT_SERVE_WINDOW`]
 /// — which bounds how many compacts can be rebuilt per [`COMPACT_CACHE_TTL`]
 /// to the size of that window, however many peers ask (campaign 11, round 2,
-/// `cart`).
-const COMPACT_CACHE_MAX: usize = COMPACT_SERVE_WINDOW as usize + 2;
+/// `cart`). Twice that, for each has two forms ([`crate::compact::Ids`]).
+const COMPACT_CACHE_MAX: usize = 2 * (COMPACT_SERVE_WINDOW as usize + 2);
 
 /// How far below the active tip a block may be and still earn the compact
 /// block's exemption from the node-wide serving budget. A compact block is
@@ -3139,6 +3169,14 @@ struct Shared {
     /// soon as their parent is connected. Bounded, and only for bodies this
     /// node asked for.
     parked: Vec<(u64, Box<CompactBlock>)>,
+    /// Bodies asked from a peer because another had forged them, and when:
+    /// see [`Node::ask_another_for`]. Bounded by [`MAX_ASKED_AGAIN`].
+    asked_again: Vec<(Hash256, u64, Instant)>,
+    /// The addresses and the onion services, as peers are labeled, that had
+    /// answered before this start. See [`Node::few_sources`].
+    proven_before: HashSet<SocketAddr>,
+    /// Since when few others confirm what this node has, if so.
+    few_since: Option<Instant>,
     /// The chains that start with a block this program refused: see
     /// [`crate::refused`].
     refused: crate::refused::Refused,
@@ -3637,6 +3675,9 @@ impl Node {
                 journal: None,
                 snapshot_cache: None,
                 parked: Vec::new(),
+                asked_again: Vec::new(),
+                proven_before: HashSet::new(),
+                few_since: None,
                 refused: Default::default(),
                 channels_active: false,
                 channel_scan: Vec::new(),
@@ -4182,11 +4223,14 @@ impl Node {
         };
         let time = unix_now();
         let message = crate::names::reach_message(network, &signer.pubkey, &target, time);
+        let Ok(signature) = (signer.sign)(&message) else {
+            return false;
+        };
         let r = crate::wire::Reach {
             pubkey: signer.pubkey.clone(),
             target,
             time,
-            signature: (signer.sign)(&message),
+            signature,
         };
         let kept = self.accept_reach(r, None) == ReachVerdict::Kept;
         if kept {
@@ -4259,8 +4303,10 @@ impl Node {
         let before = g.onions.len();
         for (a, answered, source) in v {
             let (name, port) = (a.name.clone(), a.port);
+            let label = crate::socks::Target::Name(a.host(), a.port).label();
             g.onions.add_from(a, now, source);
             if answered > 0 {
+                g.proven_before.insert(label);
                 g.onions.mark_answered(&name, port, answered);
             }
         }
@@ -4461,6 +4507,10 @@ impl Node {
                 let added = g.book.add(e.addr, n);
                 if added {
                     g.book.restore_stats(e);
+                    if e.last_success > 0 {
+                        let at = SocketAddr::from((e.addr.ip, e.addr.port));
+                        g.proven_before.insert(at);
+                    }
                 }
                 added
             })
@@ -4492,6 +4542,32 @@ impl Node {
             })
             .collect();
         g.book.select(count, &already, unix_now())
+    }
+
+    /// Has what this node holds been confirmed by few others for a while
+    /// ([`FEW_SOURCES_AFTER`])? Either fewer than two of the peers it called
+    /// are of different address groups, or none of those it called is an entry
+    /// point or had answered before this start.
+    ///
+    /// Said, not acted upon: a node behind one other, at home, is one of them,
+    /// and right. Those who call in count for nothing: anybody can.
+    pub fn few_sources(&self) -> bool {
+        let g = self.shared.lock().unwrap();
+        g.few_since
+            .is_some_and(|t| t.elapsed() >= FEW_SOURCES_AFTER)
+    }
+
+    /// Notes at `now` whether few others confirm what this node has: see
+    /// [`Node::few_sources`].
+    fn note_sources(&self, g: &mut Shared, now: Instant) {
+        let called = g.peers.iter().filter(|(_, p)| p.handshaked);
+        let called: Vec<(u64, SocketAddr)> = called
+            .filter_map(|(id, p)| Some((dialed_source(p, *id)?, p.addr)))
+            .collect();
+        let groups: HashSet<u64> = called.iter().map(|(s, _)| *s).collect();
+        let known = |a: &SocketAddr| g.proven_before.contains(a) || self.is_entry_point(*a);
+        let few = groups.len() < 2 || !called.iter().any(|(_, a)| known(a));
+        g.few_since = few.then(|| g.few_since.unwrap_or(now));
     }
 
     /// Distinct network groups among the connected peers.
@@ -5029,6 +5105,7 @@ impl Node {
             // rolling finality once the node has caught up. See
             // `chain::FINALITY_HOLD_SECS`.
             g.chain.note_live(unix_now());
+            self.note_sources(&mut g, now);
             let Shared {
                 ref chain,
                 ref mempool,
@@ -5473,6 +5550,12 @@ impl Node {
         self.shared.lock().unwrap().mempool.len()
     }
 
+    /// What tells whether the lock of this node comes free: see
+    /// [`crate::shutdown::not_left_half_changed`].
+    pub fn lock_probe(&self) -> crate::shutdown::Probe {
+        crate::shutdown::probe(&self.shared)
+    }
+
     /// Runs `f` with exclusive access to the chain.
     pub fn with_chain<R>(&self, f: impl FnOnce(&mut Chain) -> R) -> R {
         let mut g = self.shared.lock().unwrap();
@@ -5782,6 +5865,24 @@ impl Node {
         }
     }
 
+    /// Reads the message at the start of `buffer`.
+    ///
+    /// The bytes are a stranger's, and nothing is held or changed while they
+    /// are read: a failure of this program there loses that peer, as an
+    /// unreadable frame does, and not the node. Past this point a message
+    /// changes what several locks hold in turn, and a thread that dies stops
+    /// the node: see [`crate::shutdown::stop_when_a_thread_dies`].
+    fn read_frame(&self, buffer: &[u8]) -> Result<(Message, usize), WireError> {
+        crate::shutdown::serving_a_request(|| {
+            #[cfg(feature = "audit")]
+            if READING_FAILS.load(Ordering::SeqCst) {
+                panic!("injected");
+            }
+            Message::parse(buffer, self.magic)
+        })
+        .unwrap_or(Err(WireError::InvalidContent("this node failed on it")))
+    }
+
     /// A peer's read loop.
     ///
     /// The buffer never grows beyond the maximum size of a frame: this is what
@@ -5835,7 +5936,7 @@ impl Node {
             }
 
             loop {
-                match Message::parse(&buffer, self.magic) {
+                match self.read_frame(&buffer) {
                     Ok((msg, consumed)) => {
                         buffer.drain(..consumed);
                         frame_started = None;
@@ -6256,6 +6357,16 @@ impl Node {
             Message::CmpctBlock(c) => self.check_work_outside_lock(id, &c.header, true),
             _ => {}
         }
+        // And whether a body is the one of its header: what forges one is not
+        // delivering it. Nothing is read of what comes before the handshake.
+        let forged = match &msg {
+            Message::Block(b) => {
+                let known = self.shared.lock().unwrap();
+                let known = known.peers.get(&id).is_some_and(|p| p.handshaked);
+                known && !b.is_of_its_header()
+            }
+            _ => false,
+        };
 
         {
             let mut g = self.shared.lock().unwrap();
@@ -6698,10 +6809,11 @@ impl Node {
                         // What builds on a block we refused is followed by its
                         // headers alone: no body of it is of any use, and
                         // asking for more headers would bring these again.
-                        let beyond = g.refused.among(&v);
+                        let mut beyond = g.refused.among(&v);
                         if !beyond.is_empty() {
                             Self::follow_refused(&mut g, &v, id);
                         }
+                        beyond.extend(g.chain.refused_among(&v));
                         let Shared {
                             ref chain,
                             ref mut peers,
@@ -6799,7 +6911,7 @@ impl Node {
                                 g.refused.announced(&i.hash, source, Instant::now());
                             }
                             InvKind::Block | InvKind::CompactBlock => {
-                                if !g.chain.has_block(&i.hash) {
+                                if !g.chain.has_block(&i.hash) && !g.chain.is_refused(&i.hash) {
                                     if far_behind {
                                         skipped = true;
                                     } else {
@@ -6968,11 +7080,12 @@ impl Node {
                                 // the node-wide budget — costs the length of the
                                 // compact, not of the block, however many peers
                                 // ask (campaign 13, `dos`).
+                                let ids = Self::ids_with(&g, id);
                                 let hit = g
                                     .compact_cache
                                     .iter()
                                     .find(|cc| {
-                                        cc.id == i.hash
+                                        (cc.id, cc.ids) == (i.hash, ids)
                                             && now.saturating_duration_since(cc.built)
                                                 < COMPACT_CACHE_TTL
                                     })
@@ -6981,12 +7094,12 @@ impl Node {
                                     Some(t) => Some(t),
                                     None => g.chain.block_by_id(&i.hash).map(|b| {
                                         let whole = b.encode().len();
-                                        let c = CompactBlock::from_block(&b, unix_now());
+                                        let c = CompactBlock::from_block_by(&b, unix_now(), ids);
                                         let size = c.encode().len();
                                         // Drop stale entries, then keep the
                                         // newest within the cap.
                                         g.compact_cache.retain(|cc| {
-                                            cc.id != i.hash
+                                            (cc.id, cc.ids) != (i.hash, ids)
                                                 && now.saturating_duration_since(cc.built)
                                                     < COMPACT_CACHE_TTL
                                         });
@@ -6995,6 +7108,7 @@ impl Node {
                                         }
                                         g.compact_cache.push(CompactCache {
                                             id: i.hash,
+                                            ids,
                                             built: now,
                                             block: std::sync::Arc::new(c.clone()),
                                             size,
@@ -7053,7 +7167,7 @@ impl Node {
                         // A body we asked for: this peer is answering us, so it
                         // is not a withholder even if another body of its lags.
                         let bid = b.header.block_id();
-                        if let Some(p) = g.peers.get_mut(&id) {
+                        if let (false, Some(p)) = (forged, g.peers.get_mut(&id)) {
                             p.note_body_delivered(&bid);
                         }
                         drop_peer = !Self::integrate(&mut g, &b, &self.stats, &mut outgoing, id);
@@ -7063,9 +7177,15 @@ impl Node {
                 Message::CmpctBlock(c) => {
                     self.stats.compacts_received.fetch_add(1, Ordering::Relaxed);
                     let bid = c.header.block_id();
-                    // A body we asked for marks this peer as answering us.
+                    // A body we asked for marks this peer as answering us: as
+                    // delivering it, once nothing more is needed of it.
+                    let whole = g.chain.has_block(&bid) || !g.chain.has_block(&c.header.prev_block);
                     if let Some(p) = g.peers.get_mut(&id) {
-                        p.note_body_delivered(&bid);
+                        if whole {
+                            p.note_body_delivered(&bid);
+                        } else {
+                            p.note_compact_answer(&bid);
+                        }
                     }
                     if g.chain.has_block(&bid) {
                         // Already known: nothing to reconstruct. But if it was a
@@ -7082,7 +7202,9 @@ impl Node {
                             }
                         }
                     } else if handshaked
-                        && (g.refused.holds(&bid) || g.refused.holds(&c.header.prev_block))
+                        && [bid, c.header.prev_block]
+                            .iter()
+                            .any(|h| g.refused.holds(h) || g.chain.is_refused(h))
                     {
                         // Built on a block we refused: its header says all we
                         // can use of it.
@@ -7274,10 +7396,11 @@ impl Node {
 
                 Message::BlockTxn { block, txs } => {
                     let waiting = g.peers.get_mut(&id).and_then(|p| p.pending.remove(&block));
-                    if let Some((c, _)) = waiting {
-                        let available = Self::useful_mempool_txs(&g.mempool, &c);
+                    if let Some((c, asked)) = waiting {
+                        let ids = Self::ids_with(&g, id);
+                        let available = Self::useful_mempool_txs(&g.mempool, &c, ids);
                         match Reconstruction::from_compact(&c, &available)
-                            .and_then(|r| r.complete(txs))
+                            .and_then(|r| r.without(&asked).complete(txs))
                         {
                             Ok(b) => {
                                 // The transactions that complete a body we
@@ -8245,18 +8368,26 @@ impl Node {
     /// announcement: the memory cost becomes that of a block, not that of the
     /// mempool. The scan remains linear, but a scan does not compare with
     /// sixty-four megabytes of copies.
-    fn useful_mempool_txs(mempool: &Mempool, c: &CompactBlock) -> HashMap<Hash256, Transaction> {
+    fn useful_mempool_txs(
+        mempool: &Mempool,
+        c: &CompactBlock,
+        ids: crate::compact::Ids,
+    ) -> HashMap<Hash256, Transaction> {
         let (k0, k1) = crate::compact::short_id_key(&c.header, c.nonce);
         let targeted: HashSet<u64> = c.short_ids.iter().copied().collect();
         let mut m = HashMap::with_capacity(targeted.len());
-        for t in mempool.txids() {
+        for (t, tx) in mempool.by_ids(ids) {
             if targeted.contains(&crate::compact::short_id(k0, k1, &t)) {
-                if let Some(tx) = mempool.get(&t) {
-                    m.insert(t, tx.clone());
-                }
+                m.insert(t, tx.clone());
             }
         }
         m
+    }
+
+    /// What the short identifiers of a compact block to or from peer `id` are
+    /// made from: known from the version it announced.
+    fn ids_with(g: &Shared, id: u64) -> crate::compact::Ids {
+        crate::compact::Ids::with(g.peers.get(&id).map_or(0, |p| p.version))
     }
 
     /// Checks and reconstructs a compact block whose parent is known.
@@ -8308,7 +8439,9 @@ impl Node {
                 // `refusal_is_contextual`. A header alone is never refused
                 // for the depth surcharge or the undo window, which need the
                 // block in the index: a kept block is resumed by `integrate`.
-                e if refusal_is_contextual(&e) => {
+                e if refusal_is_contextual(&e)
+                    || matches!(e, crate::chain::ChainError::RefusedBefore) =>
+                {
                     report_beyond_finality(&e);
                     note_future_block(&e, g.peers.get(&id).and_then(|p| clock_sign_source(p, id)));
                     if let Some(p) = g.peers.get_mut(&id) {
@@ -8333,7 +8466,7 @@ impl Node {
             }
         } else {
             stats.compacts_reconstructed.fetch_add(1, Ordering::Relaxed);
-            let available = Self::useful_mempool_txs(&g.mempool, &c);
+            let available = Self::useful_mempool_txs(&g.mempool, &c, Self::ids_with(g, id));
             match Reconstruction::from_compact(&c, &available) {
                 Ok(r) if r.is_complete() => {
                     stats
@@ -8341,6 +8474,9 @@ impl Node {
                         .fetch_add(1, Ordering::Relaxed);
                     match r.finish() {
                         Ok(b) => {
+                            if let Some(p) = g.peers.get_mut(&id) {
+                                p.note_body_delivered(&bid);
+                            }
                             drop_peer = !Self::integrate(g, &b, stats, outgoing, id);
                         }
                         Err(_) => {
@@ -8702,6 +8838,7 @@ impl Node {
                         return true;
                     }
                 }
+                Self::ask_another_for(g, b, source, outgoing);
                 if let Some(p) = g.peers.get_mut(&source) {
                     p.ban_score = p.ban_score.saturating_add(MISCONDUCT_BAD_BLOCK);
                     if p.ban_score >= BAN_THRESHOLD {
@@ -8711,6 +8848,69 @@ impl Node {
                 }
                 true
             }
+        }
+    }
+
+    /// After `b`, an invalid block: its slot is free, and the rest of the batch,
+    /// built on it, is not asked for. If its header is good and the body is not
+    /// the one it names, the block may be: another peer is asked for it at once.
+    ///
+    /// One request for each body forged, at [`MISCONDUCT_BAD_BLOCK`] points
+    /// each, and only for a body this node had asked the forger for, of a
+    /// header whose work is done; none while another peer already has it to
+    /// send. So two at most for each connection, and never two copies at once.
+    /// Whoever is asked announced nothing: silent, it is not charged, as in
+    /// [`Node::maintain_peers`], and the one asked is the one with the fewest
+    /// faults, so that a second forger is not asked twice before an honest peer.
+    fn ask_another_for(g: &mut Shared, b: &Block, source: u64, outgoing: &mut Vec<Outgoing>) {
+        let bid = b.header.block_id();
+        let now = Instant::now();
+        let mut asked = false;
+        if let Some(p) = g.peers.get_mut(&source) {
+            if p.requested_bodies.remove(&bid).is_some() {
+                p.bodies_to_request.clear();
+                asked = true;
+            }
+            let late = p.late_bodies.len();
+            p.late_bodies.retain(|(h, _)| *h != bid);
+            asked |= p.late_bodies.len() != late;
+        }
+        g.asked_again.retain(|(h, id, at)| {
+            let this = *h == bid && *id == source;
+            asked |= this;
+            !this && now.saturating_duration_since(*at) < body_timeout()
+        });
+        if !asked || b.is_of_its_header() || g.chain.check_header(&b.header, unix_now()).is_err() {
+            return;
+        }
+        let coming = g
+            .asked_again
+            .iter()
+            .any(|(h, id, _)| *h == bid && g.peers.contains_key(id))
+            || g.peers
+                .values()
+                .any(|p| p.requested_bodies.contains_key(&bid));
+        if coming {
+            return;
+        }
+        let other = g
+            .peers
+            .iter()
+            .filter(|(id, p)| **id != source && p.handshaked)
+            .min_by_key(|(id, p)| (p.ban_score, !p.outbound, **id))
+            .map(|(id, _)| *id);
+        if let Some(id) = other {
+            if g.asked_again.len() >= MAX_ASKED_AGAIN {
+                g.asked_again.remove(0);
+            }
+            g.asked_again.push((bid, id, now));
+            outgoing.push(Outgoing {
+                peer: id,
+                message: Message::GetData(vec![InvItem {
+                    kind: InvKind::Block,
+                    hash: bid,
+                }]),
+            });
         }
     }
 
@@ -13874,6 +14074,113 @@ mod tests_hardening {
         );
     }
 
+    /// Who confirms what this node has is counted among those it called, by
+    /// address group, with one it knew before; and it is said only when it
+    /// lasts.
+    #[test]
+    fn few_sources_are_said_only_when_it_lasts() {
+        let (_a, b) = node_pair();
+        let after = |n: &Node, peers: &str| {
+            n.maintain_peers();
+            let mut g = n.shared.lock().unwrap();
+            let fresh = g.few_since.is_some_and(|t| t.elapsed() < FEW_SOURCES_AFTER);
+            let few = g.few_since.is_some();
+            assert_eq!(few, fresh, "{peers}: said at once");
+            let long_ago = Instant::now().checked_sub(FEW_SOURCES_AFTER)?;
+            g.few_since = g.few_since.map(|_| long_ago);
+            drop(g);
+            n.maintain_peers();
+            let said = n.few_sources();
+            n.shared.lock().unwrap().few_since = None;
+            Some((few, said))
+        };
+        let Some(alone) = after(&b, "nobody") else {
+            return; // A machine just started cannot go back that far.
+        };
+        assert_eq!(alone, (true, true));
+        let _one = established_peer(&b, 7);
+        let _two = established_peer(&b, 8);
+        assert_eq!(after(&b, "two strangers"), Some((true, true)));
+        let addr = b.shared.lock().unwrap().peers[&7].addr;
+        b.note_entry_point(addr);
+        assert_eq!(after(&b, "an entry point"), Some((false, false)));
+        b.shared.lock().unwrap().peers.get_mut(&8).unwrap().outbound = false;
+        assert_eq!(after(&b, "one of them called in"), Some((true, true)));
+
+        // Known from before this start instead.
+        let (_a, b) = node_pair();
+        let _one = established_peer(&b, 7);
+        let _two = established_peer(&b, 8);
+        let addr = crate::wire::NetAddr {
+            ip: [203, 0, 113, 7],
+            port: 21121,
+            last_seen: unix_now(),
+        };
+        b.shared.lock().unwrap().peers.get_mut(&7).unwrap().addr =
+            SocketAddr::from((addr.ip, addr.port));
+        assert_eq!(after(&b, "two strangers"), Some((true, true)));
+        b.seed_address_entries(&[crate::addr::AddrEntry {
+            addr,
+            last_success: unix_now(),
+            failures: 0,
+        }]);
+        assert_eq!(after(&b, "one known"), Some((false, false)));
+    }
+
+    /// The same with compact blocks it never completes: none counts as the body
+    /// it stands for. An honest peer's are completed, and count then.
+    #[test]
+    fn a_peer_that_never_completes_its_compact_blocks_is_charged() {
+        let (a, b) = node_pair();
+        let _w = established_peer(&b, 7);
+        let _other = established_peer(&b, 8);
+        crate::net::tests_util::mine_locally(&a, 1);
+        let body = a.with_chain(|c| c.block_at(1).unwrap());
+        let bid = body.header.block_id();
+        // Rebuilt at once, and not the body of its header: the whole block is
+        // asked for, and never comes.
+        let mut bad = body.clone();
+        bad.transactions.push(bad.transactions[0].clone());
+        bad.transactions[1].lock_time += 1;
+        let mut compact = CompactBlock::from_block(&body, 7);
+        compact.prefilled[0].1 = bad.transactions[1].clone();
+        for _ in 0..MAX_BODY_OVERDUE_ROUNDS {
+            let mut g = b.shared.lock().unwrap();
+            let p = g.peers.get_mut(&7).unwrap();
+            p.requested_bodies.insert(bid, Instant::now());
+            drop(g);
+            assert!(b.handle(7, Message::CmpctBlock(Box::new(compact.clone()))));
+            let mut g = b.shared.lock().unwrap();
+            let p = g.peers.get_mut(&7).unwrap();
+            let overdue = Instant::now() - BODY_TIMEOUT - Duration::from_secs(1);
+            *p.requested_bodies.get_mut(&bid).expect("still awaited") = overdue;
+            drop(g);
+            b.maintain_peers();
+        }
+        let score = |n: &Node| n.shared.lock().unwrap().peers[&7].ban_score;
+        assert_eq!(score(&b), MISCONDUCT_BODY_WITHHELD);
+        // The right one is a delivery.
+        b.shared
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&7)
+            .unwrap()
+            .body_overdue_rounds = 2;
+        b.shared
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&7)
+            .unwrap()
+            .requested_bodies
+            .insert(bid, Instant::now());
+        let right = CompactBlock::from_block(&body, 7);
+        assert!(b.handle(7, Message::CmpctBlock(Box::new(right))));
+        assert_eq!(b.height(), 1);
+        assert_eq!(b.shared.lock().unwrap().peers[&7].body_overdue_rounds, 0);
+    }
+
     /// What finding 12 must not undo (the L1-B partition): a peer whose bodies
     /// arrive late, on a saturated link, is never charged — each late body
     /// shows it delivers.
@@ -15532,6 +15839,132 @@ mod tests_handler_fuzz {
         for (cmd, (c, max)) in &tally.messages {
             eprintln!("  {cmd:<12} {c:>9} messages, handle max {max:?}");
         }
+    }
+
+    /// Well-formed bytes of a `seals` answer of zero to two entries, sometimes
+    /// random instead. Entries are of one rising output so their order holds.
+    fn page_bytes(a: &mut Prng) -> Vec<u8> {
+        if a.one_in(4) {
+            return a.bytes_up_to(600);
+        }
+        let n = a.below(3) as u16;
+        let mut b = vec![0u8]; // after: none
+        b.push(if n > 0 { a.below(2) as u8 } else { 0 }); // more
+        b.extend_from_slice(&n.to_le_bytes());
+        let mut index = 0u32;
+        for _ in 0..n {
+            index = index.wrapping_add(1 + a.below(5) as u32);
+            b.extend_from_slice(&[0u8; 32]); // funding txid, fixed so index orders
+            b.extend_from_slice(&index.to_le_bytes());
+            for _ in 0..4 {
+                b.extend_from_slice(a.hash().as_bytes()); // keys (2) + starts (2)
+            }
+            b.extend_from_slice(&(1u16 + a.next_u64() as u16).to_le_bytes()); // delay != 0
+            b.extend_from_slice(&1u32.to_le_bytes()); // side 0 latest k = 1: "some"
+            b.extend_from_slice(a.hash().as_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes()); // side 1: none
+            b.extend_from_slice(&[0u8; 32]);
+        }
+        b
+    }
+
+    /// A `seal`, `getseals` or `seals` message: well formed, edge, or random.
+    fn seal_message(a: &mut Prng) -> Option<Message> {
+        use crate::seals::page::{Page, Question};
+        use crate::seals::{Seal, CONDITION_LEN};
+        match a.below(3) {
+            0 => {
+                let bytes = if a.one_in(4) {
+                    a.bytes_up_to(400)
+                } else {
+                    let mut b = Vec::new();
+                    b.extend_from_slice(a.hash().as_bytes());
+                    b.extend_from_slice(&(a.next_u64() as u32).to_le_bytes());
+                    b.push(a.below(4) as u8); // side: 0/1 valid, 2/3 refused
+                    let k = match a.below(4) {
+                        0 => 0u32,
+                        1 => a.next_u64() as u32,
+                        _ => 1 + a.below(256) as u32,
+                    };
+                    b.extend_from_slice(&k.to_le_bytes());
+                    b.extend_from_slice(a.hash().as_bytes());
+                    if a.one_in(2) {
+                        b.extend_from_slice(&(CONDITION_LEN as u16).to_le_bytes());
+                        b.extend(a.bytes(CONDITION_LEN));
+                    }
+                    b
+                };
+                Seal::decode(&bytes).ok().map(Message::Seal)
+            }
+            1 => {
+                let _ = Question::decode(&a.bytes_up_to(60));
+                // Built straight, so edge values the decoder refuses (most of 0
+                // or past the cap) still reach the handler.
+                let after = a.one_in(2).then(|| crate::tx::OutPoint {
+                    txid: a.hash(),
+                    index: a.next_u64() as u32,
+                });
+                Some(Message::GetSeals(Question {
+                    after,
+                    most: a.next_u64() as u16,
+                }))
+            }
+            _ => Page::decode(&page_bytes(a)).ok().map(Message::Seals),
+        }
+    }
+
+    /// The handlers of the seal messages of version 8 — `seal`, `getseals`,
+    /// `seals` — fed in every order and in both roles, well formed, on the
+    /// edges, and random. A panic on a network thread stops the whole process
+    /// (it serves no request: see
+    /// `shutdown::stop_when_a_thread_dies`), so none is tolerated; nor a lock
+    /// held abnormally long, and the node still follows the chain when it is over.
+    #[test]
+    fn seal_handlers_survive_every_order_and_role() {
+        let seeds = env_u64("Q21_FUZZ_SEEDS").unwrap_or(2);
+        let iterations = env_u64("Q21_FUZZ_ITERATIONS").unwrap_or(4_000);
+        let mut fed = 0u64;
+        for s in 0..seeds {
+            let mut a = Prng(0x5EA1_0000_0000u64.wrapping_add(s));
+            let n = Node::new(NETWORK, Chain::new(NETWORK, genesis_block(NETWORK)));
+            let ready = |n: &Node| {
+                for (id, outbound) in [(1u64, true), (2u64, false)] {
+                    if !n.shared.lock().unwrap().peers.contains_key(&id) {
+                        plug_in(n, id, true, outbound);
+                    }
+                    let mut g = n.shared.lock().unwrap();
+                    let p = g.peers.get_mut(&id).unwrap();
+                    p.version = crate::wire::PROTOCOL_VERSION;
+                    p.channels = true;
+                    p.ban_score = 0; // kept both roles across the run
+                }
+            };
+            for step in 0..iterations {
+                ready(&n);
+                let id = if a.one_in(2) { 1 } else { 2 };
+                let Some(m) = seal_message(&mut a) else {
+                    continue;
+                };
+                fed += 1;
+                let cmd = m.command();
+                let start = Instant::now();
+                let _ = n.handle(id, m);
+                let took = start.elapsed();
+                assert!(
+                    took < HANDLE_THRESHOLD,
+                    "seed {s:#x}, step {step}, `{cmd}`: handle took {took:?}"
+                );
+            }
+            // Still alive: it takes the block of an honest peer.
+            assert_eq!(n.height(), 0);
+            plug_in(&n, 3, true, false);
+            let miner = Node::new(NETWORK, Chain::new(NETWORK, genesis_block(NETWORK)));
+            crate::net::tests_util::mine_locally(&miner, 1);
+            let block = miner.with_chain(|c| c.block_at(1).unwrap());
+            assert!(n.handle(3, Message::Block(Box::new(block))));
+            assert_eq!(n.height(), 1);
+        }
+        eprintln!("seal handler fuzz: {seeds} seed(s), {fed} seal messages handled");
     }
 }
 
@@ -17305,6 +17738,41 @@ mod tests_refused_chain {
         assert_eq!(n.refused_chain(), None);
         assert!(n.handle(1, Message::Block(Box::new(good))));
         assert_eq!(n.height(), 4, "taken");
+        n.shutdown();
+    }
+
+    /// A branch whose first block is wrong, judged when it leads: nothing
+    /// more of it is asked for, by headers, by announcement or by a block
+    /// that waits for its parent, and what comes all the same costs nothing.
+    #[test]
+    fn nothing_is_asked_on_a_branch_refused_in_a_reorganization() {
+        let n = node();
+        let tip = n.with_chain(|c| c.tip_id());
+        peer(&n, 1, PROTOCOL_VERSION, true);
+        let mut base = n.with_chain(|c| c.block_at(3)).unwrap();
+        let more = base.transactions[0].outputs[0].value.units() + 1;
+        base.transactions[0].outputs[0].value = crate::amount::Amount::from_units(more);
+        base.header.merkle_root = base.compute_merkle_root();
+        work(&mut base.header);
+        let chain = after(&base, 6);
+        let body = |h: &BlockHeader| Block {
+            header: *h,
+            ..base.clone()
+        };
+        let send = |h| n.handle(1, Message::Block(Box::new(body(h))));
+        assert!(send(&chain[0]));
+        assert_eq!(score(&n, 1), 0, "a side block is not judged");
+        assert!(send(&chain[1]));
+        assert_eq!(score(&n, 1), MISCONDUCT_BAD_BLOCK);
+        assert_eq!(headers(&n, 1, &chain[1..]), 0, "asked for again");
+        let c = CompactBlock::from_block(&body(&chain[3]), 7);
+        assert!(n.handle(1, Message::CmpctBlock(Box::new(c))));
+        assert!(n.shared.lock().unwrap().parked.is_empty());
+        let hash = chain[2].block_id();
+        assert!(send(&chain[2]));
+        assert!(!n.with_chain(|c| c.has_block(&hash)));
+        assert_eq!(score(&n, 1), MISCONDUCT_BAD_BLOCK);
+        assert_eq!(n.with_chain(|c| c.tip_id()), tip);
         n.shutdown();
     }
 

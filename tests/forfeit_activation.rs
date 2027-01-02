@@ -126,7 +126,7 @@ fn delayed(op: OutPoint) -> Transaction {
         branch: Box::new(Satisfaction::All(vec![
             Satisfaction::Key {
                 pubkey: cheater().pubkey().to_vec(),
-                signature: cheater().sign(&m),
+                signature: cheater().sign(&m).unwrap(),
             },
             Satisfaction::Older,
         ])),
@@ -140,7 +140,7 @@ fn plain(op: OutPoint, spent: &TxOut, outputs: Vec<TxOut>) -> Transaction {
     let m = tx.sighash(0, NET, spent);
     tx.inputs[0].witness = Witness {
         pubkey: miner().pubkey().to_vec(),
-        signature: miner().sign(&m),
+        signature: miner().sign(&m).unwrap(),
     };
     tx
 }

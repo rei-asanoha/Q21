@@ -631,14 +631,16 @@ where
                 // before it is even checked.
                 let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-                handle_connection(
-                    stream,
-                    &*h,
-                    t.as_ref().as_deref(),
-                    pubs,
-                    hp.as_deref(),
-                    lt.as_ref(),
-                );
+                let _ = crate::shutdown::serving_a_request(|| {
+                    handle_connection(
+                        stream,
+                        &*h,
+                        t.as_ref().as_deref(),
+                        pubs,
+                        hp.as_deref(),
+                        lt.as_ref(),
+                    )
+                });
                 c.fetch_sub(1, Ordering::Relaxed);
             });
             if spawned.is_err() {

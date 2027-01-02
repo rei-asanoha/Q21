@@ -16,7 +16,7 @@
 //! without standing up a wallet.
 
 use crate::hash::{tagged_hash_parts, Hash256};
-use crate::sig::{self, SchemeId};
+use crate::sig::{self, SchemeId, SignError};
 
 /// The scheme every channel key uses: the network default, the maximum level
 /// of the standard. A channel is a long-lived object; it takes the margin.
@@ -48,8 +48,9 @@ pub trait Signer: Send + Sync {
         sig::pubkey_hash(CHANNEL_SCHEME, self.pubkey())
     }
 
-    /// Signs a 32-byte message. The result is `CHANNEL_SCHEME.sig_len()` bytes.
-    fn sign(&self, message: &Hash256) -> Vec<u8>;
+    /// Signs a 32-byte message. The result is `CHANNEL_SCHEME.sig_len()`
+    /// bytes, never the same twice, and it verifies.
+    fn sign(&self, message: &Hash256) -> Result<Vec<u8>, SignError>;
 
     /// The root of this channel's revocation shachain, bound to `channel_id`.
     ///
@@ -188,11 +189,9 @@ impl NodeIdentity {
         self.legacy
     }
 
-    /// Signs a 32-byte message (deterministic FIPS 204: what it signs is a
-    /// transcript hash that already holds fresh ephemeral keys).
-    pub fn sign(&self, message: &Hash256) -> Vec<u8> {
-        use ml_dsa::Signer as _;
-        self.sk.sign(message.as_bytes()).encode()[..].to_vec()
+    /// Signs a 32-byte message (see [`sig::sign`]).
+    pub fn sign(&self, message: &Hash256) -> Result<Vec<u8>, SignError> {
+        sig::sign(&self.sk, CHANNEL_SCHEME, &self.pubkey, message)
     }
 }
 
@@ -209,13 +208,10 @@ impl Signer for ChannelKey {
         &self.pubkey
     }
 
-    fn sign(&self, message: &Hash256) -> Vec<u8> {
-        use ml_dsa::Signer as _;
-        // Deterministic FIPS 204 signing: a channel state is signed once and
-        // the message already carries a per-state revocation point, so the
-        // determinism that the wallet avoids for fault resistance is harmless
-        // here and keeps every test reproducible.
-        self.sk.sign(message.as_bytes()).encode()[..].to_vec()
+    fn sign(&self, message: &Hash256) -> Result<Vec<u8>, SignError> {
+        // A state is signed again when its message was lost: the peer takes
+        // any signature that verifies, and compares no bytes.
+        sig::sign(&self.sk, CHANNEL_SCHEME, &self.pubkey, message)
     }
 
     fn revocation_root(&self, channel_id: &Hash256) -> [u8; 32] {
@@ -225,5 +221,86 @@ impl Signer for ChannelKey {
 
     fn key_index(&self) -> Option<u32> {
         self.index
+    }
+}
+
+#[cfg(all(test, feature = "mldsa"))]
+mod tests {
+    use super::*;
+    use crate::sig::FAULTS;
+
+    /// Its name, how it signs, its public key.
+    type Key = (
+        &'static str,
+        Box<dyn Fn(&Hash256) -> Option<Vec<u8>>>,
+        Vec<u8>,
+    );
+
+    /// Every key that signs for a person: a fault of the computer must show
+    /// nothing of it.
+    fn signers() -> Vec<Key> {
+        let (channel, identity) = (
+            ChannelKey::derive(&[1; 32], 0),
+            NodeIdentity::derive(&[1; 32]),
+        );
+        let (c, i) = (channel.pubkey().to_vec(), identity.pubkey().to_vec());
+        vec![
+            ("channel", Box::new(move |m| channel.sign(m).ok()), c),
+            ("identity", Box::new(move |m| identity.sign(m).ok()), i),
+        ]
+    }
+
+    /// The same message signed again, as after a message lost, never has the
+    /// same mask twice.
+    #[test]
+    fn a_message_signed_again_has_other_bytes() {
+        let m = Hash256([9; 32]);
+        for (name, sign, pubkey) in signers() {
+            let (a, b) = (sign(&m).unwrap(), sign(&m).unwrap());
+            assert_ne!(a, b, "{name}");
+            for s in [a, b] {
+                assert_eq!(
+                    sig::verify(CHANNEL_SCHEME, &pubkey, &m, &s),
+                    Ok(()),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    /// A signature that came out wrong is never handed over: made again once,
+    /// then nothing.
+    #[test]
+    fn a_wrong_signature_never_leaves() {
+        let m = Hash256([9; 32]);
+        for (name, sign, pubkey) in signers() {
+            FAULTS.with(|f| f.set(1));
+            let s = sign(&m).expect("made again");
+            assert_eq!(
+                sig::verify(CHANNEL_SCHEME, &pubkey, &m, &s),
+                Ok(()),
+                "{name}"
+            );
+            FAULTS.with(|f| f.set(2));
+            assert_eq!(sign(&m), None, "{name}");
+            assert_eq!(FAULTS.with(|f| f.get()), 0, "{name}");
+        }
+    }
+
+    /// `cargo test --release --features mldsa -- --ignored --nocapture signing_bench`
+    #[test]
+    #[ignore = "measurement benchmark, not an assertion"]
+    fn signing_bench() {
+        use ml_dsa::Signer as _;
+        const N: u32 = 2_000;
+        let key = ChannelKey::derive(&[1; 32], 0);
+        let time = |sign: &dyn Fn(&Hash256)| {
+            let t = std::time::Instant::now();
+            (0..N).for_each(|n| sign(&Hash256(crate::sha256::sha256(&n.to_le_bytes()))));
+            t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+        };
+        let alone = time(&|m| drop(key.sk.sign(m.as_bytes())));
+        let verified = time(&|m| drop(key.sign(m).unwrap()));
+        println!("one signature: {alone:.0} us alone, {verified:.0} us verified");
     }
 }

@@ -16,6 +16,7 @@ use crate::consensus::{MIN_OUTPUT_VALUE, WITNESS_DISCOUNT};
 use crate::hash::Hash256;
 use crate::policy::{self, Nodes, Policy, Satisfaction};
 use crate::sha256::sha256;
+use crate::sig::SignError;
 use crate::tx::{OutPoint, Transaction, TxIn, TxOut, Witness};
 
 /// Index of the funder in every `[_; 2]` the channel carries.
@@ -546,7 +547,7 @@ pub fn penalty_tx(
     fee: u64,
     network: crate::address::Network,
     signer: &dyn Signer,
-) -> Transaction {
+) -> Result<Transaction, SignError> {
     let fee = capped_fee(to_local_output.value.units(), fee);
     let value = to_local_output.value.units().saturating_sub(fee);
     let mut tx = one_input(to_local_outpoint, vec![key_output(sweep_to, value)], 0);
@@ -558,13 +559,13 @@ pub fn penalty_tx(
         branch: Box::new(Satisfaction::All(vec![
             Satisfaction::Key {
                 pubkey: signer.pubkey().to_vec(),
-                signature: signer.sign(&m),
+                signature: signer.sign(&m)?,
             },
             Satisfaction::Preimage(secret),
         ])),
     };
     tx.inputs[0].witness = policy::witness(to_local_policy, &s);
-    tx
+    Ok(tx)
 }
 
 /// The penalty of a sealed channel: the counterparty broadcast a revoked
@@ -637,7 +638,7 @@ pub fn local_sweep_tx(
     fee: u64,
     network: crate::address::Network,
     signer: &dyn Signer,
-) -> Transaction {
+) -> Result<Transaction, SignError> {
     let fee = capped_fee(to_local_output.value.units(), fee);
     let value = to_local_output.value.units().saturating_sub(fee);
     let mut tx = one_input(to_local_outpoint, vec![key_output(sweep_to, value)], 0);
@@ -662,13 +663,13 @@ pub fn local_sweep_tx(
         branch: Box::new(Satisfaction::All(vec![
             Satisfaction::Key {
                 pubkey: signer.pubkey().to_vec(),
-                signature: signer.sign(&m),
+                signature: signer.sign(&m)?,
             },
             Satisfaction::Older,
         ])),
     };
     tx.inputs[0].witness = policy::witness(to_local_policy, &s);
-    tx
+    Ok(tx)
 }
 
 /// A claim of a `to_remote` output: it is a plain key output to us, so we spend
@@ -680,16 +681,16 @@ pub fn to_remote_claim_tx(
     fee: u64,
     network: crate::address::Network,
     signer: &dyn Signer,
-) -> Transaction {
+) -> Result<Transaction, SignError> {
     let fee = capped_fee(to_remote_output.value.units(), fee);
     let value = to_remote_output.value.units().saturating_sub(fee);
     let mut tx = one_input(to_remote_outpoint, vec![key_output(sweep_to, value)], 0);
     let m = tx.sighash(0, network, to_remote_output);
     tx.inputs[0].witness = Witness {
         pubkey: signer.pubkey().to_vec(),
-        signature: signer.sign(&m),
+        signature: signer.sign(&m)?,
     };
-    tx
+    Ok(tx)
 }
 
 /// Whether a `to_remote` of `value` can be claimed by a transaction the

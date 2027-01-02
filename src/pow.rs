@@ -138,6 +138,20 @@ pub fn target_to_compact(target: U256) -> u32 {
     ((exponent as u32) << 24) | mantissa
 }
 
+/// For a template, which has no work yet: asks for none. See
+/// [`crate::chain::Chain::judge_template`].
+pub(crate) struct NotWorkedYet;
+
+impl PowEngine for NotWorkedYet {
+    fn hash(&self, header: &BlockHeader) -> Hash256 {
+        header.block_id()
+    }
+
+    fn check(&self, _: &BlockHeader) -> Result<(), PowError> {
+        Ok(())
+    }
+}
+
 /// Interface of a proof of work algorithm.
 ///
 /// Phase 3 will provide a memory-hard implementation with a growing table. The

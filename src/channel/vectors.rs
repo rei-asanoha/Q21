@@ -3,7 +3,8 @@
 //! One script runs a whole channel life between two machines whose keys and
 //! salts are fixed: the opening, payments both ways, two that cross, an
 //! addition, the closes agreed and alone, the sweeps, the penalty, the
-//! messages of a reconnection. ML-DSA signs deterministically here, so each
+//! messages of a reconnection. The thread of this test signs without
+//! randomness ([`crate::sig::SAME_BYTES`]; a channel never does), so each
 //! message, transaction and journal has one form. The digests below were
 //! taken from 0.6.11, before a channel could be of any other kind: a classic
 //! channel must stay what it was, to the byte, for the peers and the
@@ -78,6 +79,7 @@ fn commitments(b: &mut Bytes, name: &str, f: &Machine, a: &Machine) {
 /// kind it is asked for.
 fn life(b: &mut Bytes, sealed: bool) {
     let dir = tmpdir();
+    crate::sig::SAME_BYTES.with(|s| s.set(true));
     let (f_payout, a_payout) = (Hash256([0xf0; 32]), Hash256([0xa0; 32]));
     FIXED_SALT.with(|s| s.set(Some([0x51; 32])));
     let new_funder = if sealed {
@@ -178,7 +180,7 @@ fn life(b: &mut Bytes, sealed: bool) {
     b.transaction("penalty", &penalty);
     b.transaction(
         "claim beside the penalty",
-        &f.build_to_remote_claim(own, SWEEP_TO, 20_000),
+        &f.build_to_remote_claim(own, SWEEP_TO, 20_000).unwrap(),
     );
 
     // Both pay at once: state 3 on each side, merged into state 4.
@@ -221,7 +223,10 @@ fn life(b: &mut Bytes, sealed: bool) {
     b.journals("after the crossing", &dir);
 
     // A reconnection, each side's nonce given.
-    let (hf, ha) = (f.reestablish_for([5; 32]), a.reestablish_for([6; 32]));
+    let (hf, ha) = (
+        f.reestablish_for([5; 32]).unwrap(),
+        a.reestablish_for([6; 32]).unwrap(),
+    );
     b.message("reestablish, funder", &hf);
     b.message("reestablish, acceptor", &ha);
     assert!(a.on_reestablish(&hf).unwrap().is_empty());
@@ -278,7 +283,7 @@ fn life(b: &mut Bytes, sealed: bool) {
     };
     b.transaction(
         "claim of the other side",
-        &a.build_to_remote_claim(&theirs, SWEEP_TO, 20_000),
+        &a.build_to_remote_claim(&theirs, SWEEP_TO, 20_000).unwrap(),
     );
 
     // Or both agree.

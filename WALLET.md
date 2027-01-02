@@ -201,7 +201,12 @@ ML-DSA signatures are produced in the "hedged" variant (FIPS 204): thirty-two
 bytes of system randomness go into each signature, two signatures of the same
 message differ, and if randomness is unavailable the wallet **refuses to
 sign** rather than fall back to the deterministic variant. The verifier
-accepts both; nothing changes for the network.
+accepts both; nothing changes for the network. The keys of the channels and
+the identity of the wallet sign the same way.
+
+Every signature is verified with the public key before it leaves the program.
+One that came out wrong is thrown away and made once more; after two, nothing
+is sent, and the program says that the computer miscalculates.
 
 The directory itself is created with mode `0700`, and tightened at startup if
 it is looser; `wallet.dat`, `wallet.seq`, `wallet.anchor`, `addresses.dat`,

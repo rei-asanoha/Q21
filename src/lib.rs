@@ -96,6 +96,7 @@ pub mod siphash;
 pub mod socks;
 pub mod state;
 pub mod store;
+pub mod template;
 pub mod tor_process;
 pub mod tx;
 pub mod uint;

@@ -281,6 +281,38 @@ pub struct BlockIndex {
     pub issued: u64,
 }
 
+/// Total work a branch must exceed to make a chain of total work `total`
+/// leave its last `depth` blocks; `common`: the work up to the fork.
+fn price_of_leaving(common: U256, total: U256, depth: u64) -> U256 {
+    if depth <= REORG_PENALTY_FROM_DEPTH {
+        return total;
+    }
+    let excess = ((depth - REORG_PENALTY_FROM_DEPTH) * REORG_PENALTY_PCT_PER_BLOCK)
+        .min(REORG_PENALTY_MAX_PCT);
+    let since_fork = total.checked_sub(common).unwrap_or(U256::ZERO);
+    // `common + (1 + excess%) * work_of_the_active_branch_since_the_fork`
+    let surcharged = since_fork.mul_div(100 + excess, 100).unwrap_or(since_fork);
+    common.checked_add(surcharged).unwrap_or(total)
+}
+
+/// The blocks built on `id`, near or far, among `blocks` (height, id, parent)
+/// in any order.
+pub(crate) fn built_on(
+    id: Hash256,
+    blocks: impl Iterator<Item = (u64, Hash256, Hash256)>,
+) -> Vec<Hash256> {
+    let mut blocks: Vec<_> = blocks.collect();
+    blocks.sort_unstable_by_key(|(height, ..)| *height);
+    let mut on = HashSet::from([id]);
+    let mut out = Vec::new();
+    for (_, id, parent) in blocks {
+        if on.contains(&parent) && on.insert(id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// Default mining threads: all available cores.
 ///
 /// A single-threaded reference miner would amount to offering a factor of
@@ -306,6 +338,24 @@ pub struct BlockTree {
     pub active: Vec<Hash256>,
     /// Id of the genesis block.
     pub genesis: Hash256,
+}
+
+/// The tip a data directory recorded, and what finality holds of it: a start
+/// leaves it for another branch only where the running node would have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastTip {
+    /// The tip that was active when the node stopped.
+    pub id: Hash256,
+    /// The tip up to which finality bound the node: `id` itself, or the one it
+    /// had come back with after a while away (see [`Chain::note_start`]).
+    /// `None`: it was catching up, and follows the most work.
+    pub held: Option<Hash256>,
+}
+
+impl From<Hash256> for LastTip {
+    fn from(id: Hash256) -> LastTip {
+        LastTip { id, held: None }
+    }
 }
 
 /// Result of resuming from a state snapshot.
@@ -495,6 +545,12 @@ pub enum ChainError {
     SideBranchTooEasy {
         height: u64,
     },
+    /// This very block was refused before for what it holds: see
+    /// [`Chain::is_refused`].
+    RefusedBefore,
+    /// Built on a block refused for what it holds, which no branch leaves:
+    /// not judged, and nothing said against the sender.
+    BuiltOnRefused,
 }
 
 /// How much easier than the active chain a side block may be, at the same
@@ -540,6 +596,11 @@ pub const SIDE_BRANCH_EASE_LIMIT: u64 = 16;
 /// the memory limit a small server sets just above the gigabyte. Side bodies
 /// now have their own budget, and leave first.
 pub const SIDE_BODY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+
+/// Blocks remembered as refused at most, oldest forgotten first: see
+/// [`Chain::is_refused`]. Each one cost its proof of work. One forgotten is
+/// judged again, as all were before.
+pub const MAX_REFUSED_BLOCKS: usize = 4 * BODY_WINDOW;
 
 /// Blocks [`Chain::wants_on_disk`] remembers at most: a few branches as deep
 /// as rolling finality allows.
@@ -622,6 +683,13 @@ pub struct Chain {
     /// missing: written to disk when they come again. See
     /// [`Chain::wants_on_disk`].
     wanted: HashSet<Hash256>,
+    /// Blocks refused for what they hold, and those built on them, with the
+    /// order they came in: see [`Chain::is_refused`].
+    refused: HashSet<Hash256>,
+    refused_order: VecDeque<Hash256>,
+    /// The last branch with more work than ours that we did not follow: see
+    /// [`Self::heavier_branch`].
+    held_off: Option<Hash256>,
     /// How long the tip must have been recent before finality binds; `None`:
     /// it always binds. See [`FINALITY_HOLD_SECS`].
     finality_hold: Option<u64>,
@@ -634,6 +702,8 @@ pub struct Chain {
     held_before: Cell<u64>,
     /// Came back with an old tip: see [`Chain::note_start`].
     returning: Cell<bool>,
+    /// The tip it came back with, if finality bound it then.
+    returned_to: Cell<Option<Hash256>>,
     /// Finality binds this node, for good: set once the hold has passed, or
     /// at startup from what the data directory recorded. Never unset.
     bound: Cell<bool>,
@@ -684,10 +754,10 @@ pub const MAX_STARTUP_ABANDONED: usize = RETURNED_BLOCKS;
 /// branches forking below its finality — is what any first peer can already
 /// feed it as its active chain.
 ///
-/// What remains, until checkpoints ship with each release: a chain longer
-/// than the undo window ([`BODY_WINDOW`]) stays out of reach of a
-/// reorganization, and a new node kept from every honest peer for its first
-/// hour binds to whatever it was given.
+/// What remains: a chain longer than the undo window ([`BODY_WINDOW`]) stays
+/// out of reach of a reorganization, and a new node kept from every honest
+/// peer for its first hour binds to whatever it was given above the last
+/// anchor of its release (see [`validate::ANCHORS_TESTNET`]).
 pub const FINALITY_HOLD_SECS: u64 = 3_600;
 
 /// Age past which a tip is not recent: the node is catching up. One finality
@@ -749,10 +819,14 @@ impl Chain {
             disconnected: Vec::new(),
             disconnected_txids: Vec::new(),
             wanted: HashSet::new(),
+            refused: HashSet::new(),
+            refused_order: VecDeque::new(),
+            held_off: None,
             finality_hold: default_finality_hold(network),
             recent_since: Cell::new(None),
             held_before: Cell::new(0),
             returning: Cell::new(false),
+            returned_to: Cell::new(None),
             bound: Cell::new(false),
         }
     }
@@ -792,11 +866,13 @@ impl Chain {
     /// write order, which mixes branches, and ran into the anti-reorg defenses
     /// on its own history. See `RECONSTRUCTION` in the tests.
     pub fn block_tree(headers: &[BlockHeader]) -> Result<BlockTree, ResumeError> {
-        Self::block_tree_preferring(headers, None)
+        Self::block_tree_from(headers, None, 0)
     }
 
-    /// [`Self::block_tree`], keeping `preferred` — the tip that was active
-    /// when the node stopped — when no tip carries more work than it.
+    /// [`Self::block_tree`], keeping `last` — the tip that was active when the
+    /// node stopped — when no tip carries more work than it, or none that
+    /// finality lets it leave for. `bound_from`: the height below which
+    /// finality never binds, that of the last anchor.
     ///
     /// # The defect this closes
     ///
@@ -807,16 +883,24 @@ impl Chain {
     /// every payment chained on them was dropped at the reload (1502 in the
     /// load test of 25 October 2026). Which equal-work tip is followed is not
     /// a consensus matter; the validity of blocks is untouched.
-    pub fn block_tree_preferring(
+    ///
+    /// And a branch with more work, but not what its depth asks, is refused by
+    /// a running node, which writes it all the same: it may lead for good one
+    /// day. A start judges it by the rule of the running node, from the same
+    /// tip: a node stopped and started again is on the chain it was on.
+    pub fn block_tree_from(
         headers: &[BlockHeader],
-        preferred: Option<Hash256>,
+        last: Option<LastTip>,
+        bound_from: u64,
     ) -> Result<BlockTree, ResumeError> {
         // 1. Raw index, by id.
         let mut by_id: HashMap<Hash256, BlockHeader> = HashMap::new();
         let mut genesis = None;
         for h in headers {
             let id = h.block_id();
-            if h.height == 0 {
+            // The first one: it is checked against the genesis of the network.
+            // Whatever else says it has no parent is a block of no chain.
+            if h.height == 0 && genesis.is_none() {
                 genesis = Some(id);
             }
             by_id.insert(id, *h);
@@ -863,25 +947,61 @@ impl Chain {
             .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
             .map(|(id, _)| *id)
             .ok_or(ResumeError::NoGenesis)?;
-        if let Some(p) = preferred {
-            if work.get(&p).is_some_and(|w| *w == work[&best]) {
-                best = p;
+        let back_to_genesis = |from: Hash256| {
+            let mut chain = vec![from];
+            let mut current = from;
+            while current != genesis {
+                current = by_id[&current].prev_block;
+                if !by_id.contains_key(&current) {
+                    return Err(ResumeError::InconsistentIndex);
+                }
+                chain.push(current);
+            }
+            chain.reverse();
+            Ok(chain)
+        };
+        if let Some((last, ours)) = last.and_then(|l| Some((l, *work.get(&l.id)?))) {
+            if ours == work[&best] {
+                best = last.id;
+            } else {
+                let chain = back_to_genesis(last.id)?;
+                let held = last
+                    .held
+                    .and_then(|id| Some((id, by_id.get(&id)?.height)))
+                    // Left since for a branch that paid for it, it holds
+                    // nothing; below the last anchor nothing does.
+                    .filter(|(id, h)| chain.get(*h as usize) == Some(id))
+                    .filter(|_| chain.len() as u64 > bound_from);
+                let work_at = |h: u64| work[&chain[h as usize]];
+                // The height where the branch of `id` leaves our chain.
+                let fork_of = |id: &Hash256| {
+                    let mut current = *id;
+                    loop {
+                        let h = &by_id[&current];
+                        if chain.get(h.height as usize) == Some(&current) {
+                            return h.height;
+                        }
+                        current = h.prev_block;
+                    }
+                };
+                let mut more: Vec<_> = work.iter().filter(|(_, w)| **w > ours).collect();
+                more.sort_unstable_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+                let leaves = |id: &Hash256, w: &U256| {
+                    let Some((held, height)) = held else {
+                        return true;
+                    };
+                    let fork = fork_of(id);
+                    let depth = height.saturating_sub(fork);
+                    (held != last.id || depth <= MAX_REORG_DEPTH)
+                        && *w > price_of_leaving(work_at(fork), work_at(height), depth)
+                };
+                best = more
+                    .into_iter()
+                    .find(|(id, w)| leaves(id, w))
+                    .map_or(last.id, |(id, _)| *id);
             }
         }
-
-        let mut active = Vec::new();
-        let mut current = best;
-        loop {
-            active.push(current);
-            if current == genesis {
-                break;
-            }
-            current = by_id[&current].prev_block;
-            if !by_id.contains_key(&current) {
-                return Err(ResumeError::InconsistentIndex);
-            }
-        }
-        active.reverse();
+        let active = back_to_genesis(best)?;
 
         Ok(BlockTree {
             by_id,
@@ -978,8 +1098,8 @@ impl Chain {
         // NEVER by `snapshot.height`: that height comes from a snapshot a peer
         // decodes and controls (it is only validated inside the loop below).
         // An adversarial height of `u64::MAX` overflowed `as usize + 1`, or
-        // attempted an allocation of several terabytes, and made the process
-        // ABORT (overflow-checks, panic=abort): a reliable remote crash of any
+        // attempted an allocation of several terabytes, and stopped the
+        // process (overflow-checks): a reliable remote crash of any
         // node fast-syncing from that peer. Found by the phase 8b red team
         // (2nd campaign). The loop cannot exceed the number of headers present
         // anyway, since each step requires an entry in `by_id`.
@@ -1213,16 +1333,16 @@ impl Chain {
         snapshot: Snapshot,
         headers: &[BlockHeader],
     ) -> Result<Resume, ResumeError> {
-        Self::from_snapshot_preferring(network, snapshot, headers, None)
+        Self::from_snapshot_last(network, snapshot, headers, None)
     }
 
     /// [`Self::from_snapshot`], keeping the tip that was active when the node
-    /// stopped on equal work: see [`Self::block_tree_preferring`].
-    pub fn from_snapshot_preferring(
+    /// stopped: see [`Self::block_tree_from`].
+    pub fn from_snapshot_last(
         network: Network,
         snapshot: Snapshot,
         headers: &[BlockHeader],
-        preferred: Option<Hash256>,
+        last: Option<LastTip>,
     ) -> Result<Resume, ResumeError> {
         if snapshot.network != network {
             return Err(ResumeError::WrongNetwork);
@@ -1233,7 +1353,7 @@ impl Chain {
             work,
             active,
             ..
-        } = Self::block_tree_preferring(headers, preferred)?;
+        } = Self::block_tree_from(headers, last, validate::last_anchor_height(network))?;
 
         // 4. The snapshot must be on this active chain, at its height.
         let pos = snapshot.height as usize;
@@ -1282,10 +1402,14 @@ impl Chain {
                 disconnected: Vec::new(),
                 disconnected_txids: Vec::new(),
                 wanted: HashSet::new(),
+                refused: HashSet::new(),
+                refused_order: VecDeque::new(),
+                held_off: None,
                 finality_hold: default_finality_hold(network),
                 recent_since: Cell::new(None),
                 held_before: Cell::new(0),
                 returning: Cell::new(false),
+                returned_to: Cell::new(None),
                 bound: Cell::new(false),
             },
             to_replay,
@@ -1857,33 +1981,83 @@ impl Chain {
         self.wanted.contains(id)
     }
 
-    /// Forgets every block of the index above the tip, with what is built
-    /// on them: the start-up replay cut the block file below them, so none
-    /// has a body any more. Returns how many were forgotten.
+    /// The tip of a branch that proved more work than our chain and was not
+    /// followed, for how far below our tip it leaves it. `None` once it is
+    /// followed, or behind us again. Its blocks may yet prove wrong: their
+    /// bodies are only judged when it is followed.
     ///
-    /// # The defect this closes (live campaign of 0.6.6, KO-2)
+    /// Said to the holder, never acted upon: a few blocks of one miner are
+    /// enough for it. A branch that leaves our chain below finality is refused
+    /// before its work is looked at, and is not known here; and a restart may
+    /// forget one until its next block comes.
+    pub fn heavier_branch(&self) -> Option<&BlockHeader> {
+        let b = self.index.get(&self.held_off?)?;
+        (b.total_work > self.total_work()).then_some(&b.header)
+    }
+
+    /// Was this block refused for what it holds, or is it built on one that
+    /// was? No node can ever take it: it is neither asked for, nor judged
+    /// again.
     ///
-    /// A restart on a block file with a damaged body cut the replay there,
-    /// but kept the headers above the cut. [`Chain::has_block`] reads the
-    /// index: the peer's headers looked known, no body was asked for, and
-    /// the node said it was up to date hundreds of blocks behind, until the
-    /// next block announced.
-    pub fn forget_above_tip(&mut self) -> usize {
-        let tip = self.height();
-        let above: Vec<Hash256> = self
-            .index
-            .iter()
-            .filter(|(_, b)| b.header.height > tip)
-            .map(|(id, _)| *id)
-            .collect();
-        let before = self.index.len();
-        self.forget_side(&above);
-        before.saturating_sub(self.index.len())
+    /// So a wrong branch is judged once, however long it grows, and a start
+    /// does not follow it.
+    ///
+    /// # What is remembered
+    ///
+    /// Only what this node judged itself ([`ValidationError::is_final`]), its
+    /// proof of work checked first, with a body that is the one of its header:
+    /// another body under the same id condemns nothing (CVE-2012-2459). In
+    /// memory only: another version may judge otherwise.
+    pub fn is_refused(&self, id: &Hash256) -> bool {
+        self.refused.contains(id)
+    }
+
+    /// Those of `headers`, in chain order, that are refused or built on it.
+    pub fn refused_among(&self, headers: &[BlockHeader]) -> HashSet<Hash256> {
+        let mut out = HashSet::new();
+        if self.refused.is_empty() {
+            return out;
+        }
+        for h in headers {
+            let id = h.block_id();
+            if self.is_refused(&id) || self.is_refused(&h.prev_block) || out.contains(&h.prev_block)
+            {
+                out.insert(id);
+            }
+        }
+        out
+    }
+
+    /// Remembers `block`, refused as `why` says, and every known block built
+    /// on it, if that refusal is for good.
+    pub(crate) fn note_refused(&mut self, block: &Block, why: &ValidationError) {
+        if !why.is_final() || !block.is_of_its_header() {
+            return;
+        }
+        let id = block.header.block_id();
+        let mut gone = built_on(
+            id,
+            self.index
+                .iter()
+                .map(|(i, b)| (b.header.height, *i, b.header.prev_block))
+                .filter(|(h, ..)| *h > block.header.height),
+        );
+        gone.push(id);
+        for id in gone {
+            if self.refused.insert(id) {
+                self.refused_order.push_back(id);
+            }
+        }
+        while self.refused_order.len() > MAX_REFUSED_BLOCKS {
+            if let Some(old) = self.refused_order.pop_front() {
+                self.refused.remove(&old);
+            }
+        }
     }
 
     /// Removes side blocks from the index and memory, with every known
     /// block built on them. Never touches the active chain.
-    fn forget_side(&mut self, ids: &[Hash256]) {
+    pub(crate) fn forget_side(&mut self, ids: &[Hash256]) {
         let mut gone: HashSet<Hash256> = ids
             .iter()
             .filter(|id| {
@@ -2052,11 +2226,39 @@ impl Chain {
     /// the node, bound, followed them, and every real block then forked
     /// beyond finality, refused for good. Back after a while, a node follows
     /// the most work for an hour, as a new one does.
+    ///
+    /// # What it keeps
+    ///
+    /// The blocks it had when it stopped were held as final, or about to be.
+    /// A branch that leaves below that tip still pays what its depth asks,
+    /// measured there. What the network did in that day is worth far more, and
+    /// is followed as before, from beyond the finality depth too: a node that
+    /// mined alone for more than a day has no other way back. Below the last
+    /// anchor nothing was held, and the most work is enough.
     pub fn note_start(&self, now: u64) {
         if self.finality_hold.is_some() && now.saturating_sub(self.tip().time) > RECENT_TIP_SECS {
             self.returning.set(true);
             self.held_before.set(0);
+            if self.bound.get() && self.returned_to.get().is_none() {
+                self.returned_to.set(Some(self.tip_id()));
+            }
         }
+    }
+
+    /// The tip this node, which finality bound, came back with after a while
+    /// away, until finality binds it again.
+    pub fn returned_to(&self) -> Option<Hash256> {
+        self.returned_to.get()
+    }
+
+    /// Takes up what the data directory recorded of a node stopped while it
+    /// was back with the tip `tip` for `secs` seconds: still back. A start in
+    /// that hour does not bind it to what it was fed since.
+    pub fn resume_return(&self, tip: Hash256, secs: u64) {
+        self.bound.set(true);
+        self.returning.set(true);
+        self.returned_to.set(Some(tip));
+        self.held_before.set(secs);
     }
 
     /// Whether finality is bound by the hold or the data directory's record,
@@ -2134,6 +2336,7 @@ impl Chain {
         if held >= hold {
             self.bound.set(true);
             self.returning.set(false);
+            self.returned_to.set(None);
         }
         // Held long enough, but below the last anchor finality still waits:
         // say what `finality_binds` says.
@@ -2181,6 +2384,39 @@ impl Chain {
 
     /// Validates a block and attaches it to the current tip.
     pub fn connect(&mut self, block: &Block, now: u64) -> Result<Amount, ValidationError> {
+        let fees = self.connect_keeping_undos(block, now)?;
+        self.trim_undos();
+        Ok(fees)
+    }
+
+    /// Brings the undo window back to its bound.
+    fn trim_undos(&mut self) {
+        while self.undos.len() > BODY_WINDOW {
+            self.undos.pop_front();
+        }
+    }
+
+    /// [`Self::connect`], the oldest undo records kept beyond the window: a
+    /// move to a branch longer than it must be undone whole.
+    fn connect_keeping_undos(
+        &mut self,
+        block: &Block,
+        now: u64,
+    ) -> Result<Amount, ValidationError> {
+        let fees = self.judge_on_tip(block, now, &self.pow)?;
+        let coinbase = block.transactions[0].total_output()?.units();
+        let issued = self.issued + coinbase.saturating_sub(fees.units());
+        self.attach(block, issued);
+        Ok(fees)
+    }
+
+    /// The verdict on `block` as the next of the active chain: its fees.
+    fn judge_on_tip<E: pow::PowEngine>(
+        &self,
+        block: &Block,
+        now: u64,
+        pow: &E,
+    ) -> Result<Amount, ValidationError> {
         let times = self.recent_times();
         let anc = self.recent_ancestors();
         let claimed = self.claimed_uncles()?;
@@ -2202,14 +2438,24 @@ impl Chain {
             cumulative_issued: self.issued,
         };
 
-        let fees = validate::check_block(block, &self.utxo, &ctx, &self.pow)?;
+        validate::check_block(block, &self.utxo, &ctx, pow)
+    }
 
+    /// Would `block`, a template of this node, connect once its work is done?
+    /// The same verdict as [`Self::connect`], but for the proof of work.
+    pub fn judge_template(&self, block: &Block, now: u64) -> Result<(), ValidationError> {
+        self.judge_on_tip(block, now, &pow::NotWorkedYet).map(drop)
+    }
+
+    /// Puts a block judged right on the tip: the state, the index, the undo
+    /// record. `issued`: the total issued with it.
+    fn attach(&mut self, block: &Block, issued: u64) {
         let mut undo = UndoRecord::default();
         for tx in &block.transactions {
-            self.utxo.apply_transaction(tx, height, &mut undo);
+            self.utxo
+                .apply_transaction(tx, block.header.height, &mut undo);
         }
-        let coinbase = block.transactions[0].total_output()?.units();
-        self.issued += coinbase.saturating_sub(fees.units());
+        self.issued = issued;
 
         let id = block.header.block_id();
         let parent_work = self.index[&block.header.prev_block].total_work;
@@ -2227,10 +2473,6 @@ impl Chain {
         self.keep_body(id, block.clone());
         self.active.push(id);
         self.undos.push_back(undo);
-        if self.undos.len() > BODY_WINDOW {
-            self.undos.pop_front();
-        }
-        Ok(fees)
     }
 
     /// Removes the tip block and restores the previous state.
@@ -2315,7 +2557,6 @@ impl Chain {
     /// produced since the point of divergence, on both sides. It is the only
     /// quantity that makes sense: the common past is disputed by nobody.
     fn reorg_threshold(&self, fork: usize, depth: u64) -> U256 {
-        let total = self.total_work();
         // Work common to both branches, up to the point of divergence.
         let common = self
             .active
@@ -2323,16 +2564,31 @@ impl Chain {
             .and_then(|id| self.index.get(id))
             .map(|b| b.total_work)
             .unwrap_or(U256::ZERO);
-        let since_fork = total.checked_sub(common).unwrap_or(U256::ZERO);
+        price_of_leaving(common, self.total_work(), depth)
+    }
 
-        if depth <= REORG_PENALTY_FROM_DEPTH {
-            return total;
+    /// What a branch leaving our chain at `fork` must exceed while finality
+    /// does not bind: the most work, and what it takes to undo blocks that
+    /// this node held when it stopped. See [`Self::note_start`].
+    fn threshold_of_returning(&self, fork: usize) -> U256 {
+        let most = self.total_work();
+        // Finality never binds there, before a stop or after it.
+        if self.height() < validate::last_anchor_height(self.network) {
+            return most;
         }
-        let excess = ((depth - REORG_PENALTY_FROM_DEPTH) * REORG_PENALTY_PCT_PER_BLOCK)
-            .min(REORG_PENALTY_MAX_PCT);
-        // `common + (1 + excess%) * work_of_the_active_branch_since_the_fork`
-        let surcharged = since_fork.mul_div(100 + excess, 100).unwrap_or(since_fork);
-        common.checked_add(surcharged).unwrap_or(total)
+        let Some(held) = self.returned_to.get().and_then(|id| self.index.get(&id)) else {
+            return most;
+        };
+        let height = held.header.height;
+        let ours = self.active_at(height) == Some(held.header.block_id());
+        match self.active.get(fork).and_then(|id| self.index.get(id)) {
+            Some(b) if ours && (fork as u64) < height => most.max(price_of_leaving(
+                b.total_work,
+                held.total_work,
+                height - fork as u64,
+            )),
+            _ => most,
+        }
     }
 
     /// Attachment of a header: known parent, height that follows the parent's.
@@ -2346,6 +2602,9 @@ impl Chain {
     /// epoch. Audit measurement: ~10 s of cache and ~5 min of table on mainnet,
     /// for a 160-byte message. Repeated, the node does nothing else.
     fn check_attachment(&self, header: &BlockHeader) -> Result<u64, ChainError> {
+        if self.is_refused(&header.prev_block) {
+            return Err(ChainError::BuiltOnRefused);
+        }
         let Some(parent) = self.index.get(&header.prev_block) else {
             return Err(ChainError::UnknownParent(header.prev_block));
         };
@@ -2479,8 +2738,12 @@ impl Chain {
     /// An already indexed header is accepted as is: submission will recognize
     /// the body as already seen.
     pub fn check_header(&self, header: &BlockHeader, now: u64) -> Result<(), ChainError> {
-        if self.index.contains_key(&header.block_id()) {
+        let id = header.block_id();
+        if self.index.contains_key(&id) {
             return Ok(());
+        }
+        if self.is_refused(&id) {
+            return Err(ChainError::RefusedBefore);
         }
         let parent_height = self.check_attachment(header)?;
         self.check_context(header, parent_height, now)?;
@@ -2508,7 +2771,7 @@ impl Chain {
         now: u64,
     ) -> Option<(Q21Pow, std::sync::Arc<crate::pow::WorkMemo>)> {
         let id = header.block_id();
-        if self.index.contains_key(&id) {
+        if self.index.contains_key(&id) || self.is_refused(&id) {
             return None;
         }
         let parent_height = self.check_attachment(header).ok()?;
@@ -2533,11 +2796,17 @@ impl Chain {
         if self.index.contains_key(&id) {
             return Ok(Accept::AlreadyKnown);
         }
+        if self.is_refused(&id) {
+            return Err(ChainError::RefusedBefore);
+        }
         let parent_height = self.check_attachment(&block.header)?;
 
         // Simple case: the block extends the tip.
         if block.header.prev_block == self.tip_id() {
-            self.connect(block, now)?;
+            if let Err(e) = self.connect(block, now) {
+                self.note_refused(block, &e);
+                return Err(e.into());
+            }
             return Ok(Accept::Extended);
         }
 
@@ -2607,7 +2876,17 @@ impl Chain {
             return Ok(Accept::SideBranch);
         }
 
-        let depth = self.try_reorg(id, now)?;
+        let moved = self.try_reorg(id, now);
+        if let Err(
+            ChainError::InsufficientWorkForDepth { .. }
+            | ChainError::BeyondFinality { .. }
+            | ChainError::ForkPointNotFound { .. }
+            | ChainError::UndoWindowTooShort { .. },
+        ) = moved
+        {
+            self.held_off = Some(id);
+        }
+        let depth = moved?;
         Ok(Accept::Reorganized { depth })
     }
 
@@ -2624,7 +2903,8 @@ impl Chain {
         //
         // While catching up, finality does not bind yet (see
         // [`FINALITY_HOLD_SECS`]): the fork point is searched further back,
-        // and the most work wins, without depth limit or surcharge.
+        // and the most work wins, without depth limit or surcharge — but for
+        // the blocks a node back after a while had when it stopped.
         let binds = self.finality_binds();
         // Bounded even then: every body of the branch is loaded before it is
         // connected, and the undo window bounds the depth anyway.
@@ -2653,7 +2933,7 @@ impl Chain {
         let required = if binds {
             self.reorg_threshold(fork, depth)
         } else {
-            self.total_work()
+            self.threshold_of_returning(fork)
         };
         if self.index[&new_tip].total_work <= required {
             return Err(ChainError::InsufficientWorkForDepth { depth });
@@ -2726,36 +3006,22 @@ impl Chain {
         }
 
         for b in &branch_bodies {
-            if let Err(e) = self.connect(b, now) {
-                while self.active.len() > fork + 1 {
-                    if !self.disconnect() {
-                        break;
-                    }
-                }
+            if let Err(e) = self.connect_keeping_undos(b, now) {
+                self.note_refused(b, &e);
+                while self.active.len() > fork + 1 && self.disconnect() {}
+                // The former chain as it was: these blocks were active a
+                // moment ago, on this same state. They are put back, not
+                // judged again, so that neither the clock nor the length of
+                // the branch can keep the node from its own chain.
                 for ab in &old_bodies {
-                    if self.connect(ab, now).is_err() {
-                        // The original chain does not revalidate, which should
-                        // never happen, since these blocks were active and valid
-                        // a moment ago. The old version crashed here (`expect`):
-                        // a `panic` in a consensus routine, hence a node
-                        // shutdown. The 8b red team flagged it; we could not
-                        // trigger it (the path is deterministic), but a crash is
-                        // not the right answer. Instead we go back down to the
-                        // fork point (a PROVEN valid ancestor, hence a state that
-                        // is always consistent, just shorter) and return. The
-                        // node will start again from there by resyncing with its
-                        // peers, without ever serving an inconsistent state.
-                        while self.active.len() > fork + 1 {
-                            if !self.disconnect() {
-                                break;
-                            }
-                        }
-                        return Err(ChainError::Validation(e));
-                    }
+                    let issued = self.index[&ab.header.block_id()].issued;
+                    self.attach(ab, issued);
                 }
+                self.trim_undos();
                 return Err(ChainError::Validation(e));
             }
         }
+        self.trim_undos();
         // The abandoned blocks, for their transactions: without this, a
         // payment that only the losing block carried left every mempool (each
         // node had removed it on receiving that block) and never happened.
@@ -3835,6 +4101,85 @@ mod tests {
         assert!(!d.note_live_at(tip + 10, after(1_000)));
         assert!(!d.note_live_at(tip + 10, after(1_599)));
         assert!(d.note_live_at(tip + 10, after(1_600)));
+    }
+
+    /// While finality does not bind, a branch longer than the undo window may
+    /// fork from far below. Its last block is wrong: the node comes back to
+    /// the very state it was in, and goes on.
+    ///
+    /// The blocks of such a branch are easier than ours. Regtest has one
+    /// difficulty: the first one is counted for less than its work instead.
+    #[test]
+    fn a_failed_move_longer_than_the_undo_window_gives_the_chain_back() {
+        let mut c = new_chain();
+        c.set_finality_hold(Some(FINALITY_HOLD_SECS));
+        let n = BODY_WINDOW as u64;
+        let mut bodies = HashMap::from([(c.active[0], genesis_block(NETWORK))]);
+        for _ in 0..n {
+            mine(&mut c, 1);
+            bodies.insert(c.tip_id(), c.blocks[&c.tip_id()].clone());
+        }
+        let mut side = rival_branch(&c, 0, BODY_WINDOW + 2);
+        let last = side.last_mut().expect("a branch");
+        let more = last.transactions[0].outputs[0].value.units() + 1;
+        last.transactions[0].outputs[0].value = Amount::from_units(more);
+        remine(&c, last);
+        let now = last.header.time + 1;
+        bodies.extend(side.iter().map(|b| (b.header.block_id(), b.clone())));
+        c.set_body_source(std::sync::Arc::new(BodiesInMemory(bodies)));
+        let (tip, utxo, issued) = (c.tip_id(), c.utxo.clone(), c.total_issued());
+        let undos = c.undo_window();
+        let unit = pow::block_work(c.tip().bits);
+        for b in &side[..=BODY_WINDOW] {
+            assert_eq!(c.submit(b, now), Ok(Accept::SideBranch));
+            if b.header.height == 1 {
+                let first = c.index.get_mut(&b.header.block_id()).expect("indexed");
+                first.total_work = first.total_work.checked_sub(unit).expect("work");
+            }
+        }
+        // The branch leads now, all at once.
+        let parent = side[BODY_WINDOW].header.block_id();
+        let ours = c.total_work();
+        c.index.get_mut(&parent).expect("indexed").total_work = ours;
+        let r = c.submit(&side[BODY_WINDOW + 1], now);
+        assert!(
+            matches!(
+                r,
+                Err(ChainError::Validation(
+                    ValidationError::ExcessiveSubsidy { .. }
+                ))
+            ),
+            "{r:?}"
+        );
+        assert_eq!((c.height(), c.tip_id()), (n, tip), "given back");
+        assert_eq!(c.utxo, utxo);
+        assert_eq!(c.total_issued(), issued);
+        assert_eq!(c.undo_window(), undos.min(BODY_WINDOW));
+        mine(&mut c, 1);
+        assert!(c.disconnect() && c.disconnect());
+    }
+
+    /// The memory of refused blocks is bounded, and what stands on a block
+    /// refused is found whatever the order it is known in.
+    #[test]
+    fn what_is_remembered_as_refused_is_bounded() {
+        let mut c = new_chain();
+        let mut block = genesis_block(NETWORK);
+        for n in 0..MAX_REFUSED_BLOCKS as u64 + 10 {
+            block.header.nonce = n;
+            c.note_refused(&block, &ValidationError::FeeOverflow);
+            c.note_refused(&block, &ValidationError::FeeOverflow);
+        }
+        assert_eq!(c.refused.len(), MAX_REFUSED_BLOCKS);
+        assert_eq!(c.refused_order.len(), MAX_REFUSED_BLOCKS);
+        assert!(c.is_refused(&block.header.block_id()), "the last one");
+        block.header.nonce = 0;
+        assert!(!c.is_refused(&block.header.block_id()), "the first one");
+        let id = |n: u8| Hash256([n; 32]);
+        let blocks = [(9, id(4), id(3)), (7, id(2), id(1)), (8, id(3), id(2))];
+        let more = [(7, id(5), id(8)), (8, id(6), id(5))];
+        let all = blocks.into_iter().chain(more);
+        assert_eq!(built_on(id(1), all), vec![id(2), id(3), id(4)]);
     }
 
     /// Campaign 10, round 2 (`arch`): side bodies have a budget of their

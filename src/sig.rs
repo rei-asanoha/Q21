@@ -339,6 +339,122 @@ pub fn verify(
     Err(VerifyError::SchemeUnavailable(scheme))
 }
 
+/// Why a message was not signed. Nothing leaves the program then.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum SignError {
+    /// The system random generator is missing.
+    NoRandomness,
+    /// Two signatures in a row did not verify: this computer miscalculates.
+    Faulty,
+}
+
+/// Signs with any ML-DSA key of this program: a wallet's, a channel's, the
+/// identity's.
+#[cfg(feature = "mldsa")]
+pub use mldsa_signer::sign;
+
+/// The one place where ML-DSA signs.
+///
+/// Two rules, each for what a fault of the computer (heat, memory, a bad
+/// power supply) would give away:
+///
+/// - the "hedged" variant of FIPS 204, its `rnd` drawn at random, which the
+///   standard recommends: no two signatures share a mask, those of the same
+///   message included;
+/// - a signature is verified with the public key before anybody sees it. One
+///   that does not verify is thrown away and made once more.
+///
+/// The verifier knows no difference between the variants: nothing changes for
+/// the network. Without the system generator nothing is signed: falling back
+/// to `rnd = 0` would be the variant left behind.
+#[cfg(feature = "mldsa")]
+mod mldsa_signer {
+    use super::{SchemeId, SignError};
+    use crate::hash::Hash256;
+    use ml_dsa::signature::rand_core::{TryCryptoRng, TryRng};
+    use ml_dsa::{MlDsaParams, SigningKey};
+
+    #[cfg(test)]
+    thread_local! {
+        /// This thread signs with `rnd = 0`, so that bytes can be frozen.
+        pub static SAME_BYTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// How many of this thread's next signatures come out wrong.
+        pub static FAULTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The system generator, presented to `ml-dsa` under the trait it
+    /// expects. No state: each call queries [`crate::rng`], which fails
+    /// rather than degrade.
+    struct SystemRng;
+
+    impl TryRng for SystemRng {
+        type Error = crate::rng::RngError;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Ok(u32::from_le_bytes(crate::rng::bytes()?))
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            Ok(u64::from_le_bytes(crate::rng::bytes()?))
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            #[cfg(test)]
+            if SAME_BYTES.with(|s| s.get()) {
+                dst.fill(0);
+                return Ok(());
+            }
+            crate::rng::fill(dst)
+        }
+    }
+
+    impl TryCryptoRng for SystemRng {}
+
+    /// Signs `message` with `key`, whose public key is `pubkey`.
+    pub fn sign<P: MlDsaParams>(
+        key: &SigningKey<P>,
+        scheme: SchemeId,
+        pubkey: &[u8],
+        message: &Hash256,
+    ) -> Result<Vec<u8>, SignError> {
+        let made = || {
+            let signature = key
+                .expanded_key()
+                .sign_randomized(message.as_bytes(), b"", &mut SystemRng)
+                .map_err(|_| SignError::NoRandomness)?;
+            #[allow(unused_mut)]
+            let mut bytes = signature.encode()[..].to_vec();
+            #[cfg(test)]
+            FAULTS.with(|f| {
+                if f.get() > 0 {
+                    f.set(f.get() - 1);
+                    bytes[2_000] ^= 1;
+                }
+            });
+            let right = super::verify(scheme, pubkey, message, &bytes).is_ok();
+            Ok(right.then_some(bytes))
+        };
+        if let Some(signature) = made()? {
+            return Ok(signature);
+        }
+        let again = made()?;
+        eprintln!(
+            "a signature came out wrong and was not sent; {}: this computer miscalculates \
+             (heat, memory or power supply), have it checked",
+            if again.is_some() {
+                "the next one is right"
+            } else {
+                "the next one too, so nothing was signed"
+            }
+        );
+        again.ok_or(SignError::Faulty)
+    }
+}
+
+/// A thread of the tests that signs the same bytes each time.
+#[cfg(all(test, feature = "mldsa"))]
+pub(crate) use mldsa_signer::{FAULTS, SAME_BYTES};
+
 /// Adapter to RustCrypto's `ml-dsa` crate.
 ///
 /// Compiled only with `--features mldsa`. Splitting it into a module fully

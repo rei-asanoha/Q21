@@ -233,6 +233,9 @@ fn main() {
     // A write past a file-size limit returns an error, which the node
     // handles, rather than killing it without a word.
     ignore_file_size_signal();
+    // Before any thread, and for every command: see
+    // `shutdown::not_left_half_changed` for what a running node adds.
+    q21_core::shutdown::stop_when_a_thread_dies();
     // The environment variable is read once, then removed: it must neither
     // pass to child processes nor stay readable in `/proc/<pid>/environ` by
     // another account on the machine.
@@ -1120,7 +1123,7 @@ fn own_sends(datadir: &Path) -> Option<q21_core::own_sends::OwnSends> {
 
 /// The tip this node was on when it last wrote it: kept at the next start over
 /// any other tip of equal work, and the start of what a tip change gives back
-/// to the pool. See `Chain::block_tree_preferring`.
+/// to the pool. See `Chain::block_tree_from`.
 fn active_tip_path(d: &Path) -> PathBuf {
     d.join("tip.dat")
 }
@@ -1150,6 +1153,51 @@ fn finality_path(d: &Path) -> PathBuf {
     d.join("finality.dat")
 }
 
+/// What the record says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Finality {
+    /// Never bound; the seconds its tip has been recent so far.
+    CatchingUp(u64),
+    /// Bound.
+    Bound,
+    /// Bound once, back after a while away with this tip, which it has held
+    /// again for so many seconds: see `Chain::note_start`.
+    Returning(u64, q21_core::hash::Hash256),
+}
+
+/// `None`: no record. Anything but a clear word binds: the rule that held
+/// before is the safe side.
+fn read_finality(d: &Path) -> Option<Finality> {
+    let text = match std::fs::read_to_string(finality_path(d)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(Finality::Bound),
+    };
+    let words: Vec<&str> = text.split_whitespace().collect();
+    Some(match words[..] {
+        ["catching-up"] => Finality::CatchingUp(0),
+        ["catching-up", secs] => secs.parse().map_or(Finality::Bound, Finality::CatchingUp),
+        ["returning", secs, tip] => match (secs.parse(), q21_core::hash::Hash256::from_hex(tip)) {
+            (Ok(secs), Some(tip)) => Finality::Returning(secs, tip),
+            _ => Finality::Bound,
+        },
+        _ => Finality::Bound,
+    })
+}
+
+/// The tip to start from, and what finality holds of it. On a network
+/// without a hold, finality always binds.
+fn read_last_tip(d: &Path, network: Network) -> Option<q21_core::chain::LastTip> {
+    let id = read_active_tip(d)?;
+    let held = match read_finality(d) {
+        _ if network == Network::Regtest => Some(id),
+        Some(Finality::Bound) => Some(id),
+        Some(Finality::Returning(_, tip)) => Some(tip),
+        Some(Finality::CatchingUp(_)) | None => None,
+    };
+    Some(q21_core::chain::LastTip { id, held })
+}
+
 /// Whether the record reached the disk.
 fn write_finality(d: &Path, bound: bool) -> bool {
     let word: &[u8] = if bound { b"bound" } else { b"catching-up" };
@@ -1158,9 +1206,14 @@ fn write_finality(d: &Path, bound: bool) -> bool {
 
 /// Records a node still catching up with the seconds its tip has been
 /// recent so far (see `Chain::held_secs`): `catching-up <seconds>`. A 0.5.10
-/// reading it binds, the safe side.
-fn write_finality_held(d: &Path, secs: u64) -> bool {
-    let text = format!("catching-up {secs}");
+/// reading it binds, the safe side. So does a 0.6.13 reading `returning
+/// <seconds> <tip>`, written for a node back after a while away; it leaves the
+/// word there, and this version, started again after it, ends that hour.
+fn write_finality_held(d: &Path, secs: u64, back_with: Option<q21_core::hash::Hash256>) -> bool {
+    let text = match back_with {
+        Some(tip) => format!("returning {secs} {tip}"),
+        None => format!("catching-up {secs}"),
+    };
     q21_core::channel::journal::atomic_write(&finality_path(d), text.as_bytes()).is_ok()
 }
 
@@ -1175,29 +1228,18 @@ fn write_finality_held(d: &Path, secs: u64) -> bool {
 /// "catching-up" — an unreadable record, unknown content — binds: the rule
 /// that held before is the safe side.
 fn apply_finality_record(d: &Path, chain: &q21_core::chain::Chain) {
-    match std::fs::read_to_string(finality_path(d)) {
-        Ok(text) if text.trim() == "catching-up" => {}
+    match read_finality(d) {
         // The seconds earlier runs held a recent tip.
-        Ok(text)
-            if text
-                .trim()
-                .strip_prefix("catching-up ")
-                .is_some_and(|n| n.parse::<u64>().is_ok()) =>
-        {
-            let n = text.trim()["catching-up ".len()..]
-                .parse::<u64>()
-                .unwrap_or(0);
-            chain.set_held_before(n);
-        }
-        Ok(_) => chain.bind_finality(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Some(Finality::CatchingUp(secs)) => chain.set_held_before(secs),
+        Some(Finality::Bound) => chain.bind_finality(),
+        Some(Finality::Returning(secs, tip)) => chain.resume_return(tip, secs),
+        None => {
             let followed = chain.height() > q21_core::consensus::MAX_REORG_DEPTH;
             if followed {
                 chain.bind_finality();
             }
             write_finality(d, followed);
         }
-        Err(_) => chain.bind_finality(),
     }
 }
 
@@ -2710,8 +2752,8 @@ fn load_state_reporting(
     let state = StateStore::new_sealed(state_path(datadir), key);
     let store = q21_core::store::HeaderStore::new(headers_path(datadir));
     // The tip this node stopped on wins a tie of equal work: see
-    // `Chain::block_tree_preferring`.
-    let last_tip = read_active_tip(datadir);
+    // `Chain::block_tree_from`.
+    let last_tip = read_last_tip(datadir, network);
     report(START_CHECKING_BLOCKS, 0, 0);
     let mut chain = q21_core::pruning::resume_chain_reporting(
         network,
@@ -2869,7 +2911,7 @@ fn load_state_reporting(
         archive,
         datadir: datadir.to_path_buf(),
         wallet_less,
-        last_tip,
+        last_tip: last_tip.map(|t| t.id),
     })
 }
 
@@ -5558,6 +5600,10 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
         eprintln!("warning: this node keeps no seals: {e}");
     }
     let wallet = std::sync::Arc::new(std::sync::Mutex::new(state.wallet));
+    q21_core::shutdown::not_left_half_changed(vec![
+        node.lock_probe(),
+        q21_core::shutdown::probe(&wallet),
+    ]);
     let archive = state.archive.clone();
     // The journal is plugged in before a single block can come in: every
     // accepted block — including those received from the network, and those
@@ -5589,6 +5635,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
         } else {
             Default::default()
         });
+    q21_core::shutdown::not_left_half_changed(vec![held_payments.lock_probe()]);
 
     #[cfg(feature = "mldsa")]
     let channel_manager: Option<std::sync::Arc<q21_core::channel::manager::ChannelManager>> =
@@ -6758,10 +6805,10 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // Attempts per mining round, adjusted to last about a second: see
     // `next_mining_round`.
     let mut mining_round: u64 = MINING_ROUND_MIN;
-    // The Merkle root of the last candidate this node mined that failed to
-    // connect for a reason other than a moved tip. An identical template is
-    // not hashed again: see the rejection handling below.
-    let mut last_rejected_root: Option<Hash256> = None;
+    // The templates, judged before they are mined, and why the last one was
+    // refused as a whole, so the message is printed once.
+    let mut templates = q21_core::template::Templates::default();
+    let mut template_refused = None;
     // Whether the miner is currently waiting for the wall clock to catch up
     // with a chain premined into the future, so the message is printed once.
     let mut waiting_for_clock = false;
@@ -6771,6 +6818,11 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
     // Recorded once, when the node becomes bound: see `finality_path`.
     let mut finality_recorded = node.with_chain(|c| c.finality_binds());
     let mut held_recorded = node.with_chain(|c| c.held_secs());
+    // Back after a while away: written before the first new tip is, so that a
+    // start within the hour does not take that one for a tip it held.
+    if let Some(tip) = node.with_chain(|c| c.returned_to()) {
+        write_finality_held(datadir, held_recorded, Some(tip));
+    }
     loop {
         if duration > 0 && start.elapsed().as_secs() >= duration {
             break;
@@ -6802,8 +6854,8 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
         // Until then, the seconds held, about once a minute: a node run in
         // short sessions binds all the same (campaign 10, `arch`).
         if !finality_recorded {
-            let held = node.with_chain(|c| c.held_secs());
-            if held / 60 != held_recorded / 60 && write_finality_held(datadir, held) {
+            let (held, back_with) = node.with_chain(|c| (c.held_secs(), c.returned_to()));
+            if held / 60 != held_recorded / 60 && write_finality_held(datadir, held, back_with) {
                 held_recorded = held;
             }
         }
@@ -7148,24 +7200,49 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
             }
             let (payee, scheme) = mining_payee.expect("derived just above");
             // The mempool transactions go into the block, in the topological
-            // order imposed by the selection.
-            let selection = node.with_mempool(|m| m.select_for_block(2_000_000));
+            // order imposed by the selection, and the template is judged as a
+            // block before any power is spent on it: see `template`.
+            //
             // The candidate is assembled under the lock; mining happens
             // outside. Mining under the lock froze the node for several
             // seconds per iteration — no block received, no peer served — and
             // building the table, at the epoch change, froze it for minutes.
-            let (mut candidate, epoch, params, table_ready, threads) = node.with_chain(|c| {
-                let t = unix_now().max(c.tip().time + 1);
-                let b = c.mining_candidate(payee, scheme, &selection, t);
-                let epoch = q21_core::memhard::epoch_of(b.header.height);
-                (
-                    b,
-                    epoch,
-                    c.pow_params(),
-                    c.table_if_ready(epoch),
-                    c.mining_threads(),
-                )
-            });
+            let (drawn, epoch, params, table_ready, threads) =
+                node.with_chain_and_mempool(|c, m| {
+                    let now = unix_now();
+                    let t = now.max(c.tip().time + 1);
+                    let drawn = templates.draw(c, m, payee, scheme, t, now);
+                    let epoch = q21_core::memhard::epoch_of(c.height() + 1);
+                    (
+                        drawn,
+                        epoch,
+                        c.pow_params(),
+                        c.table_if_ready(epoch),
+                        c.mining_threads(),
+                    )
+                });
+            if let Some((id, why)) = drawn.dropped.first() {
+                eprintln!(
+                    "warning: {} pending transaction(s) no block can carry left the pool \
+                     before mining; the first, {id}: {why:?}",
+                    drawn.dropped.len()
+                );
+            }
+            if let Some(why) = &drawn.refused {
+                if template_refused.as_ref() != Some(why) {
+                    eprintln!(
+                        "warning: the template of block {} would not connect ({why:?}); {}",
+                        node.height() + 1,
+                        if drawn.hopeless {
+                            "nothing to mine for now"
+                        } else {
+                            "mining it without payments"
+                        }
+                    );
+                }
+            }
+            template_refused = drawn.refused;
+            let (mut candidate, hopeless) = (drawn.block, drawn.hopeless);
             let table = match table_ready {
                 Some(t) => t,
                 None => {
@@ -7186,11 +7263,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                     t
                 }
             };
-            if Some(candidate.header.merkle_root) == last_rejected_root {
-                // The same template that just failed to connect, unchanged.
-                // Hashing it again would only find another nonce for a block
-                // that cannot connect; we wait for the pool or the tip to move
-                // rather than spin on it.
+            if hopeless {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             } else {
                 // The rate shown on screen is a measurement: `attempt` is the
@@ -7258,7 +7331,6 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                     });
                     match outcome {
                         Ok(()) => {
-                            last_rejected_root = None;
                             // What this block earns: the first output of the
                             // coinbase, which consensus requires to pay the
                             // miner — subsidy plus fees. It is the figure the
@@ -7311,10 +7383,10 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                                 // again from the new tip. Nothing to report, and
                                 // the template is not set aside — it will differ.
                             } else {
-                                // Set this template aside so the identical one is
-                                // not hashed again; dropping the culprit already
-                                // changes it when one could be singled out.
-                                last_rejected_root = Some(b.header.merkle_root);
+                                // It had been judged right before the work:
+                                // set aside, so that the identical one is not
+                                // hashed again. See `Templates::set_aside`.
+                                templates.set_aside(b.header.merkle_root, e.clone());
                                 match dropped {
                                     Some(id) => eprintln!(
                                         "warning: the block this node mined at height {} did \
@@ -7324,8 +7396,7 @@ fn cmd_node(datadir: &Path, args: &[String]) -> Result<(), String> {
                                     ),
                                     None => eprintln!(
                                         "warning: the block this node mined at height {} did \
-                                         not connect ({e:?}); the template is set aside until \
-                                         the pool or the tip changes",
+                                         not connect ({e:?}); the template is set aside",
                                         b.header.height
                                     ),
                                 }
@@ -8930,11 +9001,27 @@ mod tests {
         super::apply_finality_record(&d, &again);
         assert!(!again.finality_binds());
         // The seconds held in earlier runs come back (campaign 10, `arch`).
-        assert!(super::write_finality_held(&d, 2_400));
+        assert!(super::write_finality_held(&d, 2_400, None));
         let held = Chain::new(net, genesis_block(net));
         super::apply_finality_record(&d, &held);
         assert!(!held.finality_bound_on_record());
         assert!(held.held_secs() >= 2_400);
+        // Back after a while away: the old tip and the seconds come back, and
+        // the start keeps to that tip.
+        let (tip, old) = (
+            q21_core::hash::Hash256([7; 32]),
+            q21_core::hash::Hash256([9; 32]),
+        );
+        super::write_active_tip(&d, &tip);
+        let held = |net| super::read_last_tip(&d, net).unwrap().held;
+        assert_eq!(held(net), None, "catching up: the most work");
+        assert!(super::write_finality_held(&d, 120, Some(old)));
+        let back = Chain::new(net, genesis_block(net));
+        super::apply_finality_record(&d, &back);
+        assert!(back.finality_bound_on_record() && back.held_secs() >= 120);
+        assert_eq!(back.returned_to(), Some(old));
+        assert_eq!(held(net), Some(old));
+        assert_eq!(held(Network::Regtest), Some(tip), "always bound");
         // Unknown content: the safe side, bound — once past the last anchor.
         std::fs::write(super::finality_path(&d), b"?").unwrap();
         let odd = Chain::new(net, genesis_block(net));
@@ -8943,6 +9030,7 @@ mod tests {
         assert!(!odd.finality_binds(), "below the last anchor");
         // Once bound, bound at every start.
         assert!(super::write_finality(&d, true));
+        assert_eq!(held(net), Some(tip));
         let later = Chain::new(net, genesis_block(net));
         super::apply_finality_record(&d, &later);
         assert!(later.finality_bound_on_record());

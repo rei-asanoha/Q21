@@ -227,11 +227,16 @@ lock it there. Blocks forking that deep are then taken only from peers the
 node dialed itself, a limited number from each.
 
 Once that hour has passed, the node writes `bound` in `finality.dat`, in its
-data directory, and stays bound from then on. A directory used by an earlier
+data directory, and stays bound from then on. Started again with a last block
+more than a day old, it takes that hour once more (`returning` in the file):
+it follows the network from as far as it can undo, 1,008 blocks, but a branch
+that leaves below the last block it had must still be worth what its depth
+asks, up to a quarter more than what it replaces, unless that block is below
+the last anchor. A directory used by an earlier
 version is bound at its first start if its chain is longer than 720 blocks.
 
 Since 0.5.4, each release also carries **anchors**: a few blocks of the
-real chain, by height and id, buried far below the undo window
+real chain, by height and id, buried below the undo window
 (`validate::ANCHORS_TESTNET`). At an anchored height a chain may carry only
 the anchored block, and finality never binds a node whose tip is below the
 last anchor. A first peer handing a new node a chain of its own can no
@@ -501,6 +506,46 @@ and why, how high the work is proven, how many peers show it.
 
 A new proof of work, or a message it cannot read at all, is not seen this way;
 nor is anything by a node that calls nobody.
+
+## Blocks between two nodes
+
+A new block travels as its header and a short identifier for each transaction;
+the node that receives it takes the transactions from its own pool, asks for
+those it lacks, and checks the whole against the header. From protocol 9 on
+(0.6.14), two nodes that both speak it make these identifiers from the
+transactions with their signatures, so that a payment held in another valid
+form is asked for alone, and not the whole block. The message is the same, to
+the byte. With a node of an earlier protocol, both sides use the identifiers
+without signatures, as before: nothing else changes, and no node is turned
+away ([`src/compact.rs`](src/compact.rs)).
+
+## What a node says of what it sees
+
+`getsyncstatus` says whether a node is up to date with its peers, and, from
+0.6.14 on, two things more. Both are said and nothing is done of them: the node
+follows the same rules whatever they say.
+
+```
+curl -s -H "Authorization: Bearer $(cat rpc.token)" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getsyncstatus"}' http://127.0.0.1:21122/rpc
+```
+
+- **`few_sources`**: for ten minutes, few others have confirmed what this node
+  has. Among the peers it called, fewer than two are of different address
+  groups, or none is an entry point or had answered it before this start. Those
+  who call in do not count. A node at home behind one other is often in this
+  case, and is right all the same.
+- **`another_chain`**: a branch with more proven work than this node's chain
+  exists, and was not followed because it would undo too many blocks for what
+  it is worth. Its blocks are not all checked: it may be wrong. It may come
+  from a part of the network that was cut off, or from a single miner a few
+  blocks ahead. Wait before relying on a recent payment. It is no longer said
+  once the branch is followed or behind again; and a restart may forget it
+  until the next block of that branch. A branch that leaves below the finality is
+  refused before its work is counted, and is not said here: compare the height
+  and the work with the explorer's, as above.
+
+`note` says the same in a sentence.
 
 ## The testnet entry points, today
 
