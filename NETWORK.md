@@ -535,6 +535,8 @@ curl -s -H "Authorization: Bearer $(cat rpc.token)" \
   groups, or none is an entry point or had answered it before this start. Those
   who call in do not count. A node at home behind one other is often in this
   case, and is right all the same.
+- **`seconds_since_block`**: the age of the last block by this computer's
+  clock. The page says it from an hour on.
 - **`another_chain`**: a branch with more proven work than this node's chain
   exists, and was not followed because it would undo too many blocks for what
   it is worth. Its blocks are not all checked: it may be wrong. It may come

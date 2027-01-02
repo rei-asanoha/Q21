@@ -7450,7 +7450,10 @@ impl RpcContext {
             .max(height);
         let remaining = target.saturating_sub(height);
         let few = self.node.few_sources();
-        let another = self.node.with_chain(|c| c.heavier_branch().is_some());
+        let (another, tip_time) = self
+            .node
+            .with_chain(|c| (c.heavier_branch().is_some(), c.tip().time));
+        let since_block = crate::net::unix_now().saturating_sub(tip_time);
         let refused_group = self
             .node
             .entry_refusal(crate::net::REFUSED_GROUP_FULL)
@@ -7467,6 +7470,8 @@ impl RpcContext {
             .set("too_old", Json::Bool(too_old.is_some()))
             .set("few_sources", Json::Bool(few))
             .set("another_chain", Json::Bool(another))
+            // By this computer's clock; 0 for a block dated a little ahead.
+            .set("seconds_since_block", Json::u64(since_block))
             // Alone because an entry point turned this node away, and said
             // why: the reason code, else null.
             .set(

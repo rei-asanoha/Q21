@@ -89,8 +89,11 @@ says more plainly what it sees.
 | | 0.6.13 | 0.6.14 |
 |---|---|---|
 | The simple mode of the wallet | A person added there stayed in the list | A person with no channel left can be removed: **Remove**, or the bin on a phone, beside their name when you add somebody, then one question. Your Q21 and your history do not change |
+| A transfer received | "Confirmed" from its first block | "Being confirmed: block 1 of 6" until six blocks hold it. If the network takes it back meanwhile, the wallet says so |
+| The network, when it deserves care | "Connected", whatever happened | One quiet line: no block for more than an hour, part of the network on another chain, or few computers that confirm |
 | The flags of the languages | Two letters on Windows | Drawn, the same on every system, in the wallet and the explorer |
 | A power cut or a full disk while a block is written | The blocks written after it could have to be asked for again at each start | The file is cut at its last whole block, once, and the network gives the rest again. What was cut is copied to `blocks.dat.cut`, up to 64 MB and if there is room |
+| The blocks this release knows by itself | One every thousand, up to 5,000 | One every thousand, up to 14,000: a new node cannot be kept on a false chain below it |
 | A start | — | The node is on the chain it was on when it stopped, unless another one passes the rule of a running node |
 | A wrong block | — | Judged once; what is built on it is not asked for |
 | A block that arrives damaged | — | Asked for at once from another neighbor |
@@ -98,7 +101,7 @@ says more plainly what it sees.
 | Old branches in the block file | Kept | Removed at a start, when no node could follow them any more and they weigh at least 256 MB and a tenth of the file |
 | The signatures of channels and of the identity | — | Made with fresh randomness, like the wallet's; and every signature is verified before it leaves the program. A payment in a channel takes a few thousandths of a second more on a computer, longer on a small board |
 | A part of the program that fails | The program stopped | A page that fails is given up alone. Anything else stops the program with one line that says to start it again; what is on disk is whole |
-| `getsyncstatus` | — | `few_sources`: few others confirm what this node has. `another_chain`: part of the network follows another chain, so wait before relying on a recent payment. See [NETWORK.md](NETWORK.md#what-a-node-says-of-what-it-sees) |
+| `getsyncstatus` | — | `few_sources`: few others confirm what this node has. `another_chain`: part of the network follows another chain, so wait before relying on a recent payment. `seconds_since_block`: the age of the last block. See [NETWORK.md](NETWORK.md#what-a-node-says-of-what-it-sees) |
 | Between nodes | Protocol 8 | Protocol 9: between two nodes of this version, a block is rebuilt from the payments each already has in more cases. Nothing changes with older nodes |
 | A neighbor that did not answer about the seals | Not asked again while it stayed connected | Asked again, about a quarter of an hour later |
 
