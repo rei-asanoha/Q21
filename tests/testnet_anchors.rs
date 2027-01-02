@@ -16,7 +16,7 @@ fn h(s: &str) -> Hash256 {
 
 /// The headers of the anchored blocks, field by field as `getblockheader`
 /// gave them on the France entry point (blocks 2,500 and 5,000 also read on
-/// a wallet's own explorer, identical). None has an uncle.
+/// a wallet's own explorer, identical).
 fn headers() -> Vec<BlockHeader> {
     vec![
         BlockHeader {
@@ -84,6 +84,105 @@ fn headers() -> Vec<BlockHeader> {
             bits: 0x1d14_dcdb,
             height: 5_000,
             nonce: 380_850,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("ed7a341a0d99ac2b3cdc92e19c9ce49b1d50d5b4ae335381b9ce3d8ac12cdb5f"),
+            merkle_root: h("56a6ecba59d3518ce884553fbe9a57f7cc257e0561388072871c6d94dde142b9"),
+            uncles_root: Hash256::ZERO,
+            miner: h("9f4b390e41b2fd7bf113650dca9b11a4273418b9d3e83e5978e06e194801a404"),
+            time: 1_793_565_038, // 2026-11-01 20:30:38 UTC
+            bits: 0x1d21_f704,
+            height: 6_000,
+            nonce: 320_895,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("0b7734d50a4bf39135311a868c3ea8ec1adb275fb5fccbe3c7324dfdfb7daded"),
+            merkle_root: h("22e20891a5c643e6af4af0475c790e9c49b6dcf18e7d6a8438d93650d904e35d"),
+            uncles_root: Hash256::ZERO,
+            miner: h("77ffe333d08072e8ea09798a233de4b4c08570e1d6c1346bcdc28765ff3a8c2a"),
+            time: 1_794_170_025, // 2026-11-08 20:33:45 UTC
+            bits: 0x1d19_5dbe,
+            height: 7_000,
+            nonce: 506_453,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("c9fcc43efadb7b5e2696c8cba8e3003b498ffac2284200064e86433575277dc3"),
+            merkle_root: h("65d2ff0ec41638098a60c5ab3e7fd6ea51a04cfba38fa427de620e11d636b177"),
+            uncles_root: Hash256::ZERO,
+            miner: h("26431a1a428a837e552a64769fd1798b1a2aa07630e90ff518609ee65cacfa9d"),
+            time: 1_794_649_290, // 2026-11-14 09:41:30 UTC
+            bits: 0x1d27_0239,
+            height: 8_000,
+            nonce: 339_490,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("d47ffaf6786d871cac734c2909be0baecdd898c7b282e92ab906d8183adb8915"),
+            merkle_root: h("bfe9cde56c09145c6c63fad7517575576fa58af212d768847aa631db29ac7427"),
+            uncles_root: Hash256::ZERO,
+            miner: h("2a667f397069e725108e3265c7f5e1356e19401045126d52d0e8f049935ed80e"),
+            time: 1_795_184_520, // 2026-11-20 14:22:00 UTC
+            bits: 0x1e00_be03,
+            height: 9_000,
+            nonce: 183_202,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("3f1b4325890ebbb0e94b945617e1a7e0ee2f6804b1510a69c9277deae471ab48"),
+            merkle_root: h("0298265b9cafc78795294be7a2f260bf2cbf8564d72013b0ceca36fbe292ab3c"),
+            uncles_root: Hash256::ZERO,
+            miner: h("a9c6059f8e320c7292c16bb51a6b0deb6ac3ee718556b64fbd871076968aaddb"),
+            time: 1_797_728_099, // 2026-12-20 00:54:59 UTC
+            bits: 0x1d1a_e5f5,
+            height: 10_000,
+            nonce: 731_985,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("aa48a572e861af1b6ef8badc8b23262206190a29bbd790abb8779c8a81732afe"),
+            merkle_root: h("2d7d94824a8b6c9ccf5754313e70f14ae5e57e4b52888c129d8d9e9359d61fbe"),
+            uncles_root: Hash256::ZERO,
+            miner: h("6d01c7eac98854194206018cc48d790b809206c1ef65dd442f9824468fea3519"),
+            time: 1_798_056_934, // 2026-12-23 20:15:34 UTC
+            bits: 0x1d24_61e4,
+            height: 11_000,
+            nonce: 625_218,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("54b939d45a00044a6a3a14f79ccb03e77b6d44fca43926ba88ab425e69ae4240"),
+            merkle_root: h("31fe7788852b18ef8a8d0cde2917c0c8aac6d702e3a01d1c1d6f4ff1152768f4"),
+            uncles_root: Hash256::ZERO,
+            miner: h("c5a90f966495376a06d28b28f2daad4b958c2ded4882674b9dbb71ba1c58da08"),
+            time: 1_798_219_418, // 2026-12-25 17:23:38 UTC
+            bits: 0x1d12_17b4,
+            height: 12_000,
+            nonce: 1_587_094,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("6b1f3012dee42b6c8470ea3fdc868e47ecee2eaf3f8ece21aa1d749bf2a5d920"),
+            merkle_root: h("7b2fd19da0698ae86d8b64c4c1f8ca56e25975e224bf389317d579caeb9d4fa2"),
+            uncles_root: Hash256::ZERO,
+            miner: h("d5f0680b67e06886ac5ee9c82e941b206b9765cdf7a7eb3e6675c27998968d62"),
+            time: 1_798_389_366, // 2026-12-27 16:36:06 UTC
+            bits: 0x1d1a_9e7b,
+            height: 13_000,
+            nonce: 408_325,
+        },
+        BlockHeader {
+            version: 1,
+            prev_block: h("32e7aefa8640d189485dbf217fe0cdcc938c02072d9acd0c0abc6d3e9ed4d7b9"),
+            merkle_root: h("34d13f3efb2f6d9acae0d35657b3947473ede30f5737b2234a07613d574c69b3"),
+            uncles_root: Hash256::ZERO,
+            miner: h("8a11f183e442af48da2241ced54379149a91f57770ecf0cdfbd1f0365e21b22c"),
+            time: 1_798_585_725, // 2026-12-29 23:08:45 UTC
+            bits: 0x1d1b_46b8,
+            height: 14_000,
+            nonce: 72_632,
         },
     ]
 }

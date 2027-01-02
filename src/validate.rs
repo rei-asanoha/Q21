@@ -335,11 +335,47 @@ pub const ANCHORS_TESTNET: &[(u64, &str)] = &[
         5_000,
         "e5f33ab0bc15f5d7b159cceda8b50526e46cf52983c4f08b868fa6e037fcd5db",
     ),
+    (
+        6_000,
+        "41dd874cdad117de3bf3f5164686cac187a22ff9b6bf37b1ec9ec189ad6dc91b",
+    ),
+    (
+        7_000,
+        "c7e4077b0e2dbcca3aa1c0a89bcff8f35e01840eeaecdb7c7ad8f9ed60d7001f",
+    ),
+    (
+        8_000,
+        "607cc73265ff2968937bd3f2ca5bbdc9c1031b0fc68416a05eba4bcd68b1a028",
+    ),
+    (
+        9_000,
+        "10d234ff5c0c74c581df067e3ece5ca7d2a3be5904be5b39123c6ce20d45ba1c",
+    ),
+    (
+        10_000,
+        "356a2fe68b3d560da0f34823dea2a3b4a32ebad3f427fa87bea096ae0b10ab0e",
+    ),
+    (
+        11_000,
+        "d18e65654e2462143650f4fcd2e80c3a6265e2d49a15d44a6c1bcf2db8605b35",
+    ),
+    (
+        12_000,
+        "0c769be034a3244cc12e7d042162ff031f16995d4841aa984bc32af6a484e361",
+    ),
+    (
+        13_000,
+        "f7317b57f488504b5481fbe881b8bf65b10d1aa6030ef5c15c54e050eb8603d4",
+    ),
+    (
+        14_000,
+        "1d1754a92bc404c0837ba4822a7c57521d019384e457b1e2559cb074cc83ea62",
+    ),
 ];
 
 /// Where the testnet was when this release was prepared. Set with the anchors
 /// above.
-pub const RELEASE_HEIGHT_TESTNET: u64 = 14_950;
+pub const RELEASE_HEIGHT_TESTNET: u64 = 15_209;
 
 /// How many blocks of the network's past a release may leave unanchored: two
 /// steps of a thousand, less than three days.
